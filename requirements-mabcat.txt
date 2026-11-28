@@ -17,7 +17,9 @@ pytesseract>=0.3.10        # + apt install tesseract-ocr tesseract-ocr-mal tesse
 webrtcvad-wheels>=2.0.14
 faster-whisper>=1.1        # STT (CTranslate2)
 transformers>=4.45         # IndicConformer (trust_remote_code)
-torchaudio>=2.7            # IndicConformer audio utils (install with the cu128 torch index)
+# torchaudio is only needed for IndicConformer. Install it from the SAME index and version as torch, e.g.
+#   pip install "torchaudio==<your torch version>" --index-url https://download.pytorch.org/whl/cu128
+# A plain PyPI torchaudio does not match a cu128 torch and breaks `import diffusers`.
 # optional
 # silero-vad>=5.1          # better VAD in noise (torch)
 # noisereduce>=3.0         # MABCAT_NOISE_REDUCTION=spectral

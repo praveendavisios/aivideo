@@ -10,6 +10,8 @@ python3.12 -m venv .venv && . .venv/bin/activate   # Python 3.12: Kokoro does no
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt -r requirements-mabcat.txt
 pip install kokoro "piper-tts==1.2.0" silero-vad   # optional voice engines / VAD
+# only for IndicConformer — must match torch exactly, from the same index:
+# pip install "torchaudio==$(python -c 'import torch;print(torch.__version__.split("+")[0])')" --index-url https://download.pytorch.org/whl/cu128
 cp -n .env.example .env                           # edit it
 ollama pull llama3                                # teaching LLM (or set MABCAT_LLM_PROVIDER=openai|gemini)
 uvicorn mabixai.backend.main:app --host 0.0.0.0 --port 8000
@@ -76,3 +78,9 @@ the build environment) — build and smoke-test it once before relying on it.
   `GET /api/v1/analytics/overview` (`cloud_cost_usd`).
 * Run with several uvicorn workers only after moving the device hub to Redis pub/sub — today live
   WebSocket state is per process, so use **one worker** (`--workers 1`).
+
+## Troubleshooting
+
+* **`Could not load this library: …/torchaudio/lib/libtorchaudio.so`** when generating video — torchaudio
+  does not match torch (e.g. torch `2.11.0+cu128` with a PyPI torchaudio `2.11.1`). Uninstall it
+  (`pip uninstall -y torchaudio`; video generation does not need it) or reinstall the matching cu128 build.
