@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ 'Tutorial library' if user_role == 'admin' else 'Tutorials' }}{% endblock %}
+{% block crumb %}Help & Reports{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">{% if user_role == 'admin' %}Add tutorial videos (YouTube link, any video URL, or a video from your library) and choose which roles see them. Views and completions are tracked.
+  {% else %}Short videos that show how to use each part of Mabix.{% endif %}</p></div>
+  {% if user_role == 'admin' %}<button class="btn primary" id="new">{{ icon('plus', 'sm') }} Add tutorial</button>{% endif %}</div>
+<div class="filters" id="cats" style="margin-bottom:14px"></div>
+<div class="vgrid" id="grid"><div class="skeleton" style="height:160px"></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const admin = mc.role() === 'admin';
+  const ROLES = { teacher: 'Teachers', parent: 'Parents', admin: 'Admins' };
+  let data = { tutorials: [], categories: [] }, cat = '';
+  const yt = (u) => { const m = String(u).match(/(?:youtu\.be\/|v=|shorts\/|embed\/)([\w-]{6,})/); return m ? m[1] : null; };
+  function render() {
+    const cats = [...new Set(data.tutorials.map((t) => t.category))];
+    $('#cats').innerHTML = `<button class="pill${cat ? '' : ' on'}" data-c="">All</button>` + cats.map((c) => `<button class="pill${c === cat ? ' on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+    const list = data.tutorials.filter((t) => !cat || t.category === cat);
+    $('#grid').innerHTML = list.length ? list.map((t) => { const id = yt(t.url);
+      return `<article class="card card-pad stack" style="gap:8px">
+        <button class="thumb-btn" data-play="${t.id}" aria-label="Play ${esc(t.title)}" style="border:0;padding:0;border-radius:12px;overflow:hidden;aspect-ratio:16/9;background:#0f1430;cursor:pointer;display:grid;place-items:center">
+          ${id ? `<img src="https://i.ytimg.com/vi/${esc(id)}/hqdefault.jpg" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span style="color:#fff">${ui.icon('play')}</span>`}</button>
+        <div class="row"><h3 style="flex:1">${esc(t.title)}</h3>${t.completed ? '<span class="badge good">Watched</span>' : ''}${admin && !t.published ? '<span class="badge">Draft</span>' : ''}</div>
+        <p class="subtle">${esc(t.category)}${t.roles.length ? ' · ' + t.roles.map((r) => ROLES[r] || r).join(', ') : ' · Everyone'}${admin ? ` · ${t.views} views, ${t.completions} completed` : ''}</p>
+        ${t.description ? `<p>${esc(t.description)}</p>` : ''}
+        ${admin ? `<div class="row"><button class="btn sm" data-edit="${t.id}">${ui.icon('edit', 'sm')} Edit</button><button class="btn ghost sm danger" data-del="${t.id}">${ui.icon('trash', 'sm')} Delete</button></div>` : ''}</article>`; }).join('')
+      : `<div class="card" style="grid-column:1/-1">${ui.empty('play', 'No tutorials yet', admin ? 'Add the first tutorial video.' : 'Tutorials will appear here.')}</div>`;
+  }
+  async function load() { data = await mc.api('/tutorials'); render(); }
+  function play(t) {
+    const id = yt(t.url);
+    const media = id ? `<iframe src="https://www.youtube-nocookie.com/embed/${esc(id)}?autoplay=1" style="width:100%;aspect-ratio:16/9;border:0;border-radius:12px" allow="autoplay; encrypted-media; fullscreen" allowfullscreen title="${esc(t.title)}"></iframe>`
+      : `<video src="${esc(t.url)}" controls autoplay style="width:100%;border-radius:12px"></video>`;
+    const m = ui.modal({ title: t.title, wide: true, body: media + (t.description ? `<p style="margin-top:10px">${esc(t.description)}</p>` : ''),
+      footer: '<button class="btn" data-x>Close</button><button class="btn primary" id="done">Mark as watched</button>' });
+    mc.api(`/tutorials/${t.id}/view`, { method: 'POST' }).catch(() => {});
+    const v = $('video', m.el); if (v) v.onended = () => mc.api(`/tutorials/${t.id}/view?completed=true`, { method: 'POST' }).then(load);
+    $('#done', m.el).onclick = () => mc.api(`/tutorials/${t.id}/view?completed=true`, { method: 'POST' }).then(() => { m.close(); load(); });
+  }
+  async function form(t) {
+    const vids = await fetch('/api/videos?filter=completed&per_page=60', { headers: { Accept: 'application/json' } }).then((r) => r.ok ? r.json() : { items: [] }).catch(() => ({ items: [] }));
+    const items = vids.items || vids.videos || [];
+    const m = ui.modal({ title: t ? 'Edit tutorial' : 'Add tutorial', body: `<div class="form-grid">
+      <div class="field" style="grid-column:1/-1"><label for="t-title">Title</label><input type="text" id="t-title" value="${esc(t ? t.title : '')}"></div>
+      <div class="field" style="grid-column:1/-1"><label for="t-url">Video URL (YouTube or .mp4)</label><input type="url" id="t-url" value="${esc(t ? t.url : '')}" placeholder="https://youtu.be/…"></div>
+      ${items.length ? `<div class="field" style="grid-column:1/-1"><label for="t-lib">…or a video from the library</label><select id="t-lib">${mc.opts(items.map((v) => ({ id: '/media/video/' + v.id, label: v.title })), '', '—')}</select></div>` : ''}
+      <div class="field"><label for="t-cat">Category</label><select id="t-cat">${data.categories.map((c) => `<option ${t && t.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="field"><label>Shown to</label><div class="row">${Object.entries(ROLES).map(([k, l]) => `<label class="check"><input type="checkbox" data-role="${k}" ${t && t.roles.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+        <span class="subtle">None ticked = everyone.</span></div>
+      <div class="field" style="grid-column:1/-1"><label for="t-desc">Description</label><textarea id="t-desc" rows="3">${esc(t ? t.description : '')}</textarea></div>
+      <label class="check"><input type="checkbox" id="t-pub" ${!t || t.published ? 'checked' : ''}> Published</label></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="t-save">Save</button>' });
+    const lib = $('#t-lib', m.el); if (lib) lib.onchange = () => { if (lib.value) $('#t-url', m.el).value = lib.value; };
+    $('#t-save', m.el).onclick = (ev) => mc.guard(async () => {
+      const body = { title: $('#t-title', m.el).value.trim(), url: $('#t-url', m.el).value.trim(), category: $('#t-cat', m.el).value, description: $('#t-desc', m.el).value,
+        roles: [...m.el.querySelectorAll('[data-role]:checked')].map((x) => x.dataset.role), published: $('#t-pub', m.el).checked };
+      await mc.api(t ? '/tutorials/' + t.id : '/tutorials', { method: t ? 'PATCH' : 'POST', body }); m.close(); ui.toast('Saved'); load();
+    }, ev.currentTarget, 'Saving…');
+  }
+  $('#cats').addEventListener('click', (e) => { const b = e.target.closest('[data-c]'); if (b) { cat = b.dataset.c; render(); } });
+  $('#grid').addEventListener('click', async (e) => {
+    const find = (id) => data.tutorials.find((t) => t.id === id);
+    const p = e.target.closest('[data-play]'); if (p) return play(find(p.dataset.play));
+    const ed = e.target.closest('[data-edit]'); if (ed) return form(find(ed.dataset.edit));
+    const d = e.target.closest('[data-del]');
+    if (d && await ui.confirmDialog({ title: 'Delete tutorial?', confirmText: 'Delete', danger: true })) mc.guard(async () => { await mc.api('/tutorials/' + d.dataset.del, { method: 'DELETE' }); load(); });
+  });
+  const n = $('#new'); if (n) n.onclick = () => form(null);
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

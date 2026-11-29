@@ -61,8 +61,8 @@
         <h1 style="font-size:17px">{% block heading %}{{ self.title() }}{% endblock %}</h1>
       </div>
       <a class="badge info live" id="top-active" href="{{ url_for('pages.history_page') }}" hidden><span class="dot"></span><span></span></a>
-      <a class="btn ghost icon-only" href="{{ url_for('pages.planned_page', slug='notifications') }}" title="Notifications" aria-label="Notifications">{{ icon('bell') }}</a>
-      <a class="btn ghost icon-only" href="{{ url_for('pages.planned_page', slug='tutorials') }}" title="Help & tutorials" aria-label="Help and tutorials">{{ icon('help') }}</a>
+      {% if mabcat_enabled %}<a class="btn ghost icon-only bell" href="{{ url_for('pages.notifications_page') }}" title="Notifications" aria-label="Notifications">{{ icon('bell') }}<span class="bell-count" id="bellCount" hidden></span></a>
+      <a class="btn ghost icon-only" href="{{ url_for('pages.tutorials_page') }}" title="Help & tutorials" aria-label="Help and tutorials">{{ icon('help') }}</a>{% endif %}
       <button class="btn ghost icon-only" type="button" id="theme-toggle" aria-label="Toggle dark mode">
         <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
       </button>

@@ -5,14 +5,14 @@ import logging
 import secrets
 from datetime import timedelta
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .config import settings
 from .db import get_db, utcnow
-from .models import ApiToken, AuditLog, ClassGroup, ClassMember, Device, Student, User
+from .models import ApiKey, ApiToken, AuditLog, ClassGroup, ClassMember, Device, Student, User
 
 log = logging.getLogger("mabcat.security")
 ROLES = ("admin", "teacher", "parent")
@@ -80,8 +80,75 @@ def user_from_token(db, raw):
     return u if u and u.active else None
 
 
-def current_user(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
-    user = user_from_token(db, _bearer(authorization))
+# --- API keys (Developer section) -------------------------------------------------------------
+# A key acts as its owner, limited to its scopes. Test keys are the sandbox: read-only.
+API_SCOPES = {
+    "curriculum:read": "Read curricula, topics, lesson plans and materials",
+    "curriculum:write": "Upload curricula, generate lesson plans and materials",
+    "students:read": "Read students, classes and centers",
+    "students:write": "Create and edit students and classes",
+    "school:read": "Read attendance, exams, fees, enquiries, circulars and reports",
+    "school:write": "Mark attendance, grade, create invoices, enquiries and circulars",
+    "mabcat:read": "Read robots, teaching sessions and analytics",
+    "mabcat:control": "Register robots and rotate device tokens",
+    "speech:use": "Speech-to-text and text-to-speech",
+}
+_SCOPE_PATHS = (
+    (("/api/v1/curricula", "/api/v1/nodes", "/api/v1/materials", "/api/v1/assignments"), "curriculum"),
+    (("/api/v1/students", "/api/v1/classes", "/api/v1/centers"), "students"),  # never /users (emails)
+    (("/api/v1/attendance", "/api/v1/exams", "/api/v1/invoices", "/api/v1/enquiries", "/api/v1/circulars",
+      "/api/v1/reports", "/api/v1/tutorials"), "school"),
+    (("/api/v1/devices", "/api/v1/sessions", "/api/v1/analytics", "/api/v1/health"), "mabcat"),
+    (("/api/v1/stt", "/api/v1/audio"), "speech"),
+)
+
+
+def new_api_key(mode):
+    raw = f"mbx_{mode}_" + secrets.token_urlsafe(30)
+    return raw, raw[:13]
+
+
+def scope_for(method, path):
+    """The scope a request needs, or None when API keys may not call it at all."""
+    for prefixes, group in _SCOPE_PATHS:
+        if path.startswith(prefixes):
+            if group == "speech":
+                return "speech:use"
+            if group == "mabcat":
+                return "mabcat:read" if method == "GET" else "mabcat:control"
+            return f"{group}:{'read' if method == 'GET' else 'write'}"
+    return None
+
+
+def user_from_api_key(db, raw, request):
+    k = db.scalar(select(ApiKey).where(ApiKey.key_hash == sha256(raw)))
+    if not k or k.revoked_at:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or revoked API key")
+    if request is not None:
+        request.state.api_key_id = k.id  # logged in API usage, including refused calls
+    method = request.method if request else "GET"
+    path = request.url.path if request else ""
+    need = scope_for(method, path)
+    if need is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This endpoint cannot be called with an API key")
+    if k.mode == "test" and method not in ("GET", "HEAD") and need != "speech:use":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Test keys are read-only (sandbox). Use a live key to write.")
+    if need not in (k.scopes or []):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"API key is missing scope '{need}'")
+    u = db.get(User, k.owner_id)
+    if not u or not u.active:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API key owner is inactive")
+    k.last_used_at = utcnow()
+    db.commit()
+    return u
+
+
+def current_user(request: Request, authorization: str | None = Header(default=None),
+                 x_api_key: str | None = Header(default=None), db: Session = Depends(get_db)):
+    raw = x_api_key or _bearer(authorization)
+    if raw and raw.startswith("mbx_"):
+        return user_from_api_key(db, raw, request)
+    user = user_from_token(db, raw)
     if not user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authentication required",
                             headers={"WWW-Authenticate": "Bearer"})

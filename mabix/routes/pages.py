@@ -151,6 +151,72 @@ def audit_page():
     return _mabcat_page("mabcat/audit.html", "audit")
 
 
+# ---- institute operations, messaging, help (data from /api/v1; access enforced there too)
+def _school(template, active):
+    return _mabcat_page("school/" + template, active)
+
+
+@bp.route("/attendance")
+@auth.role_required("teacher", "parent")
+def attendance_page():
+    return _school("attendance.html", "attendance")
+
+
+@bp.route("/exams")
+@auth.role_required("teacher", "parent")
+def exams_page():
+    return _school("exams.html", "exams")
+
+
+@bp.route("/fees")
+@auth.role_required("parent")
+def fees_page():
+    return _school("fees.html", "fees")
+
+
+@bp.route("/admissions")
+@auth.role_required("admin")
+def admissions_page():
+    return _school("admissions.html", "admissions")
+
+
+@bp.route("/circulars")
+def circulars_page():
+    return _school("circulars.html", "circulars")
+
+
+@bp.route("/messages")
+def messages_page():
+    return _school("messages.html", "messages")
+
+
+@bp.route("/notifications")
+def notifications_page():
+    return _school("notifications.html", "notifications")
+
+
+@bp.route("/tutorials")
+def tutorials_page():
+    return _school("tutorials.html", "tutorials")
+
+
+@bp.route("/reports")
+def reports_page():
+    return _school("reports.html", "reports")
+
+
+@bp.route("/developer/keys")
+@auth.role_required("admin")
+def dev_keys():
+    return _mabcat_page("developer/keys.html", "dev-keys")
+
+
+@bp.route("/developer/docs")
+@auth.role_required("teacher")
+def dev_docs():
+    return _mabcat_page("developer/docs.html", "dev-docs")
+
+
 @bp.route("/planned/<slug>")
 def planned_page(slug):
     if slug not in navigation.PLANNED:

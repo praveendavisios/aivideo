@@ -308,6 +308,7 @@ def handle_render(ctx):
         if old and old != out:
             storage.remove_file(old)
     ctx.log(f"Rendered {info['width']}x{info['height']}, {info['duration']}s → {os.path.basename(out)}")
+    _video_webhook(video, info)
 
 
 @handler("news")
@@ -345,3 +346,16 @@ def handle_publish(ctx):
                          progress_fn=lambda f: ctx.progress(5 + 90 * f, "Uploading to YouTube…"))
     repo.update_video(video["id"], publish_status="published", publish_url=res["url"])
     ctx.log(f"Published: {res['url']}")
+
+
+def _video_webhook(video, info):
+    """video.generated webhook when the studio runs inside the Mabix platform (MABCAT_MOUNTED)."""
+    if os.environ.get("MABCAT_MOUNTED") != "1":
+        return
+    try:
+        from mabixai.backend import events
+        events.fire("video.generated", {"video_id": video["id"], "title": video.get("title"), "type": video.get("type"),
+                                        "duration": info.get("duration"), "width": info.get("width"),
+                                        "height": info.get("height")})
+    except Exception:
+        log.exception("video.generated webhook failed")

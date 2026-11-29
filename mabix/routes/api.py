@@ -589,9 +589,30 @@ media_bp = Blueprint("media", __name__, url_prefix="/media")
 
 @media_bp.before_request
 @auth.login_required
-@auth.role_required(*auth.STUDIO_ROLES)
 def _media_guard():
-    return None
+    if auth.current_role() in auth.STUDIO_ROLES or _tutorial_video(request.path):
+        return None
+    return err("You don't have access to this section", 403)
+
+
+def _tutorial_video(path):
+    """Parents may play a library video that is published as a tutorial for them."""
+    import re
+    m = re.fullmatch(r"/media/(video|thumb)/(\d+)", path)
+    if not m or not auth.mabcat_enabled():
+        return False
+    try:
+        from sqlalchemy import select
+        from mabixai.backend import db as mdb
+        from mabixai.backend.models import Tutorial
+        with mdb.session_scope() as s:
+            for t in s.scalars(select(Tutorial).where(Tutorial.url == f"/media/video/{m.group(2)}",
+                                                      Tutorial.published.is_(True))):
+                if not t.roles or auth.current_role() in t.roles:
+                    return True
+    except Exception:
+        return False
+    return False
 
 
 def _send(path, mimetype=None, download_name=None):

@@ -33,6 +33,14 @@ router = APIRouter()
 AUTH_TIMEOUT = 10
 
 
+def _status_event(device_id, online):
+    try:
+        from .. import events
+        events.fire("mabcat.status_changed", {"device_id": device_id, "online": online})
+    except Exception:  # webhooks must never break the robot connection
+        log.exception("status webhook failed")
+
+
 class Hub:
     """Live connections per device (robot, consoles, audio sockets)."""
 
@@ -40,10 +48,16 @@ class Hub:
         self.conns = {}
 
     def add(self, device_id, conn):
+        first = not self.conns.get(device_id)
         self.conns.setdefault(device_id, set()).add(conn)
+        if first:
+            _status_event(device_id, True)
 
     def remove(self, device_id, conn):
+        had = bool(self.conns.get(device_id))
         self.conns.get(device_id, set()).discard(conn)
+        if had and not self.conns.get(device_id):
+            _status_event(device_id, False)
 
     def peers(self, device_id, kind=None):
         return [c for c in self.conns.get(device_id, set()) if kind is None or c.kind == kind]

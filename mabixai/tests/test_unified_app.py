@@ -163,7 +163,7 @@ def test_menus_follow_the_permission_matrix(client, people):
     assert 'href="/roles"' not in html and 'href="/audit"' not in html and "Audit logs" not in html
     assert client.get("/roles", follow_redirects=False).status_code == 302
     assert client.get("/audit", follow_redirects=False).status_code == 302
-    page = client.get("/planned/attendance")  # planned modules are honest placeholders
+    page = client.get("/planned/chatbot")  # planned modules are honest placeholders
     assert page.status_code == 200 and "Not built yet" in page.text
     assert client.get("/planned/nope").status_code == 404
     web_login(client, "admin", "admin")

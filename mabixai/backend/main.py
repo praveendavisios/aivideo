@@ -10,15 +10,17 @@ Run:  uvicorn mabixai.backend.main:app --host 0.0.0.0 --port 8000
 import asyncio
 import logging
 import os
+import time
 
 from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import db
-from .api import accounts, audio, curriculum, stt, teaching, websocket
+from .api import accounts, audio, curriculum, developer, school, stt, teaching, websocket
 from .config import settings
 from .curriculum import materials
+from .models import ApiRequestLog
 from .security import bootstrap_admin
 from .speech.audio import recorder
 
@@ -35,7 +37,7 @@ def create_app(mount_studio=True, database_url=None):
     with db.session_scope() as s:
         bootstrap_admin(s)
 
-    for r in (accounts.router, curriculum.router, teaching.router, stt.router, audio.router, websocket.router):
+    for r in (accounts.router, school.router, developer.router, curriculum.router, teaching.router, stt.router, audio.router, websocket.router):
         app.include_router(r)
 
     @app.get("/healthz", tags=["health"])
@@ -79,6 +81,35 @@ def create_app(mount_studio=True, database_url=None):
         warm = os.environ.get("MABCAT_WARMUP", "")
         if warm:
             asyncio.create_task(asyncio.to_thread(_warmup, warm))
+
+    @app.middleware("http")
+    async def _public_cors(request, call_next):
+        """Website forms on other domains may call /api/v1/public/* (no credentials)."""
+        public = request.url.path.startswith("/api/v1/public/")
+        if public and request.method == "OPTIONS":
+            response = Response(status_code=204)
+        else:
+            response = await call_next(request)
+        if public:
+            response.headers["Access-Control-Allow-Origin"] = "*"
+            response.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        return response
+
+    @app.middleware("http")
+    async def _api_key_usage(request, call_next):
+        """Log every call made with an API key (Developer → API usage & logs)."""
+        t0 = time.time()
+        response = await call_next(request)
+        key_id = getattr(request.state, "api_key_id", None)
+        if key_id:
+            try:
+                with db.session_scope() as s:
+                    s.add(ApiRequestLog(key_id=key_id, method=request.method, path=request.url.path[:300],
+                                        status=response.status_code, ms=int((time.time() - t0) * 1000)))
+            except Exception:
+                log.exception("could not log API key request")
+        return response
 
     @app.middleware("http")
     async def _console_no_cache(request, call_next):

@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}API keys & webhooks{% endblock %}
+{% block crumb %}Developer & API{% endblock %}
+{% block content %}
+<div class="filters" id="tabs" style="margin-bottom:16px"><button class="pill on" data-t="keys">API keys</button><button class="pill" data-t="hooks">Webhooks</button>
+  <button class="pill" data-t="usage">Usage & logs</button><a class="pill" href="{{ url_for('pages.dev_docs') }}">{{ icon('book', 'sm') }} API documentation</a></div>
+
+<section data-tab="keys">
+  <div class="page-head"><div><p class="muted"><b>Test keys</b> are the sandbox — read-only, safe to give a developer. <b>Live keys</b> can write within their scopes.
+    A key is shown once, then masked. Send it as <code>X-API-Key: mbx_…</code> or <code>Authorization: Bearer mbx_…</code>.</p></div>
+    <button class="btn primary" id="newKey">{{ icon('plus', 'sm') }} Create key</button></div>
+  <div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Key</th><th>Mode</th><th>Scopes</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+    <tbody id="keys"></tbody></table></div></div>
+</section>
+
+<section data-tab="hooks" hidden>
+  <div class="page-head"><div><p class="muted">We POST JSON to your URL when events happen. Verify the <code>X-Mabix-Signature</code> header:
+    <code>sha256=HMAC_SHA256(secret, raw_body)</code>. Every delivery is logged.</p></div>
+    <button class="btn primary" id="newHook">{{ icon('plus', 'sm') }} Add webhook</button></div>
+  <div class="stack" id="hooks"></div>
+</section>
+
+<section data-tab="usage" hidden>
+  <div class="grid grid-4" id="uTiles" style="margin-bottom:16px"></div>
+  <div class="grid grid-2" style="margin-bottom:16px">
+    <section class="card"><div class="card-head"><h2>Calls per day</h2><span class="subtle">last 14 days</span></div><div class="card-body" id="uChart"></div></section>
+    <section class="card"><div class="card-head"><h2>Top endpoints</h2></div><div class="card-body stack" style="gap:6px" id="uPaths"></div></section></div>
+  <div class="card"><div class="card-head"><h2>Recent calls</h2></div><div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>Key</th><th>Request</th><th>Status</th><th>Time</th></tr></thead>
+    <tbody id="uRows"></tbody></table></div></div>
+</section>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  let meta = null;
+  const tab = (t) => { document.querySelectorAll('[data-tab]').forEach((s) => { s.hidden = s.dataset.tab !== t; });
+    $('#tabs').querySelectorAll('[data-t]').forEach((p) => p.classList.toggle('on', p.dataset.t === t)); ({ keys, hooks, usage })[t]().catch((e) => ui.toast(e.message, 'bad')); };
+  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-t]'); if (b) tab(b.dataset.t); });
+  const showSecret = (title, value, note) => ui.modal({ title, body: `<div class="notice warn">${ui.icon('alert')}<div>${esc(note)}</div></div>
+    <pre class="code" style="margin-top:12px">${esc(value)}</pre>`, footer: '<button class="btn" data-x>Done</button><button class="btn primary" id="cp">Copy</button>' })
+    .el.querySelector('#cp').onclick = () => navigator.clipboard.writeText(value).then(() => ui.toast('Copied'));
+
+  async function keys() {
+    meta = meta || await mc.api('/developer/scopes');
+    const list = await mc.api('/developer/keys');
+    $('#keys').innerHTML = list.length ? list.map((k) => `<tr><td><b>${esc(k.name)}</b></td><td><code>${esc(k.masked)}</code></td>
+      <td><span class="badge ${k.mode === 'live' ? 'brand' : 'info'}">${k.mode === 'live' ? 'Live' : 'Test'}</span></td>
+      <td>${k.scopes.map((s) => `<span class="badge" style="margin:1px">${esc(s)}</span>`).join('')}</td><td class="subtle">${esc(mc.when(k.last_used_at) || 'never')}</td>
+      <td>${k.revoked ? '<span class="badge bad">Revoked</span>' : '<span class="badge good">Active</span>'}</td>
+      <td class="row" style="gap:6px;justify-content:flex-end">${k.revoked ? '' : `<button class="btn sm" data-rot="${k.id}">${ui.icon('refresh', 'sm')} Rotate</button>
+        <button class="btn ghost sm danger" data-rev="${k.id}">Revoke</button>`}</td></tr>`).join('')
+      : `<tr><td colspan="7">${ui.empty('shield', 'No API keys', 'Create a test key to try the API in the documentation console.')}</td></tr>`;
+  }
+  $('#newKey').onclick = async () => {
+    meta = meta || await mc.api('/developer/scopes');
+    const m = ui.modal({ title: 'Create API key', body: `<div class="stack">
+      <div class="field"><label for="k-name">Name</label><input type="text" id="k-name" placeholder="e.g. School website"></div>
+      <div class="field"><label>Mode</label><div class="row">${Object.entries(meta.modes).map(([k, d], i) => `<label class="check"><input type="radio" name="k-mode" value="${k}" ${i ? '' : 'checked'}> <b>${k}</b> — ${esc(d)}</label>`).join('')}</div></div>
+      <div class="field"><label>Scopes</label><div class="stack" style="gap:4px">${Object.entries(meta.scopes).map(([k, d]) => `<label class="check"><input type="checkbox" data-scope="${k}"> <code>${k}</code> <span class="subtle">${esc(d)}</span></label>`).join('')}</div></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="k-save">Create</button>' });
+    $('#k-save', m.el).onclick = (ev) => mc.guard(async () => {
+      const r = await mc.api('/developer/keys', { body: { name: $('#k-name', m.el).value.trim(), mode: $('input[name=k-mode]:checked', m.el).value,
+        scopes: [...m.el.querySelectorAll('[data-scope]:checked')].map((x) => x.dataset.scope) } });
+      m.close(); try { sessionStorage.setItem('mabix-try-key', r.key); } catch (e) {}
+      showSecret('Your new API key', r.key, r.note + ' It is also pre-filled in the documentation console for this browser tab.'); keys();
+    }, ev.currentTarget, 'Creating…');
+  };
+  $('#keys').addEventListener('click', async (e) => {
+    const rot = e.target.closest('[data-rot]');
+    if (rot && await ui.confirmDialog({ title: 'Rotate this key?', message: 'The old key stops working immediately.', confirmText: 'Rotate' }))
+      return mc.guard(async () => { const r = await mc.api(`/developer/keys/${rot.dataset.rot}/rotate`, { method: 'POST' }); showSecret('Rotated key', r.key, r.note); keys(); });
+    const rev = e.target.closest('[data-rev]');
+    if (rev && await ui.confirmDialog({ title: 'Revoke this key?', message: 'Apps using it stop working immediately.', confirmText: 'Revoke', danger: true }))
+      mc.guard(async () => { await mc.api(`/developer/keys/${rev.dataset.rev}/revoke`, { method: 'POST' }); keys(); });
+  });
+
+  async function hooks() {
+    meta = meta || await mc.api('/developer/scopes');
+    const list = await mc.api('/developer/webhooks');
+    $('#hooks').innerHTML = list.length ? list.map((h) => `<article class="card card-pad stack" style="gap:8px">
+      <div class="row"><code style="flex:1;overflow-wrap:anywhere">${esc(h.url)}</code>${mc.pill(h.active, 'Active', 'Paused')}</div>
+      <div>${h.events.map((ev) => `<span class="badge info" style="margin:1px">${esc(ev)}</span>`).join('')}</div>
+      <p class="subtle">${h.last_delivery ? `Last: ${esc(h.last_delivery.event)} → ${h.last_delivery.status_code || esc(h.last_delivery.error)} · ${esc(mc.when(h.last_delivery.at))}` : 'No deliveries yet'}</p>
+      <div class="row"><button class="btn sm primary" data-test="${h.id}">${ui.icon('send', 'sm')} Send test</button><button class="btn sm" data-log="${h.id}">Deliveries</button>
+        <button class="btn sm" data-sec="${h.id}">${ui.icon('eye', 'sm')} Secret</button><button class="btn sm" data-tog="${h.id}">${h.active ? 'Pause' : 'Resume'}</button>
+        <button class="btn ghost sm danger" data-delh="${h.id}">${ui.icon('trash', 'sm')} Delete</button></div></article>`).join('')
+      : `<div class="card">${ui.empty('send', 'No webhooks', 'Add a URL to receive events like lead.created or video.generated.')}</div>`;
+    hooks.list = list;
+  }
+  $('#newHook').onclick = async () => {
+    meta = meta || await mc.api('/developer/scopes');
+    const m = ui.modal({ title: 'Add webhook', body: `<div class="stack"><div class="field"><label for="h-url">Endpoint URL</label><input type="url" id="h-url" placeholder="https://example.com/mabix-webhook"></div>
+      <div class="field"><label>Events</label><div class="stack" style="gap:4px">${Object.entries(meta.events).filter(([k]) => k !== 'ping').map(([k, d]) => `<label class="check"><input type="checkbox" data-ev="${k}"> <code>${k}</code> <span class="subtle">${esc(d)}</span></label>`).join('')}</div></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="h-save">Add</button>' });
+    $('#h-save', m.el).onclick = (ev) => mc.guard(async () => {
+      const r = await mc.api('/developer/webhooks', { body: { url: $('#h-url', m.el).value.trim(), events: [...m.el.querySelectorAll('[data-ev]:checked')].map((x) => x.dataset.ev) } });
+      m.close(); showSecret('Signing secret', r.secret, 'Use this secret to verify the X-Mabix-Signature header.'); hooks();
+    }, ev.currentTarget, 'Adding…');
+  };
+  $('#hooks').addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); if (!b) return; const id = Object.values(b.dataset)[0];
+    if (b.dataset.test) return mc.guard(async () => { const r = await mc.api(`/developer/webhooks/${id}/test`, { method: 'POST' });
+      ui.toast(r.ok ? `Delivered (HTTP ${r.status_code})` : `Failed: ${r.error || 'HTTP ' + r.status_code}`, r.ok ? 'good' : 'bad'); hooks(); }, b, '…');
+    if (b.dataset.sec) return mc.guard(async () => { const r = await mc.api(`/developer/webhooks/${id}/secret`); showSecret('Signing secret', r.secret, 'Keep this secret private.'); });
+    if (b.dataset.tog) { const h = hooks.list.find((x) => x.id === id); return mc.guard(async () => { await mc.api('/developer/webhooks/' + id, { method: 'PATCH', body: { url: h.url, events: h.events, active: !h.active } }); hooks(); }); }
+    if (b.dataset.log) return mc.guard(async () => { const d = await mc.api(`/developer/webhooks/${id}/deliveries`);
+      ui.modal({ title: 'Deliveries', wide: true, body: `<div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>Event</th><th>Result</th><th>Time</th></tr></thead><tbody>
+        ${d.map((x) => `<tr><td class="subtle">${esc(mc.when(x.at))}</td><td>${esc(x.event)}</td><td>${x.status_code && x.status_code < 300 ? `<span class="badge good">${x.status_code}</span>` : `<span class="badge bad">${esc(x.status_code || x.error)}</span>`}</td><td>${x.ms} ms</td></tr>`).join('') || '<tr><td colspan="4" class="subtle">None yet</td></tr>'}</tbody></table></div>`,
+        footer: '<button class="btn" data-x>Close</button>' }); });
+    if (b.dataset.delh && await ui.confirmDialog({ title: 'Delete webhook?', confirmText: 'Delete', danger: true }))
+      mc.guard(async () => { await mc.api('/developer/webhooks/' + id, { method: 'DELETE' }); hooks(); });
+  });
+
+  async function usage() {
+    const u = await mc.api('/developer/usage?days=14');
+    $('#uTiles').innerHTML = mc.stats([['API calls (14 days)', u.total, 'zap'], ['Errors', u.errors, 'alert', u.errors ? 'bad' : 'good'],
+      ['Error rate', u.total ? Math.round(100 * u.errors / u.total) + '%' : '—', 'grid'], ['Keys used', u.by_key.length, 'shield']]);
+    const max = Math.max(1, ...u.by_day.map((d) => d.calls));
+    $('#uChart').innerHTML = `<div style="display:flex;align-items:flex-end;gap:4px;height:120px">${u.by_day.map((d) => `<div title="${d.day}: ${d.calls}" style="flex:1;background:var(--brand);border-radius:4px 4px 0 0;height:${Math.max(2, 100 * d.calls / max)}%;opacity:${d.calls ? 1 : .25}"></div>`).join('')}</div>
+      <div class="row subtle" style="justify-content:space-between;font-size:11px;margin-top:4px"><span>${u.by_day[0].day}</span><span>${u.by_day[u.by_day.length - 1].day}</span></div>`;
+    $('#uPaths').innerHTML = u.top_paths.map((p) => `<div class="row"><code style="flex:1">${esc(p.path)}</code><b>${p.calls}</b></div>`).join('') || '<p class="subtle">No calls yet.</p>';
+    $('#uRows').innerHTML = u.recent.map((r) => `<tr><td class="subtle">${esc(mc.when(r.at))}</td><td>${esc(r.key)}</td><td><span class="method ${r.method}">${r.method}</span> <code>${esc(r.path)}</code></td>
+      <td><span class="badge ${r.status < 400 ? 'good' : 'bad'}">${r.status}</span></td><td>${r.ms} ms</td></tr>`).join('') || `<tr><td colspan="5">${ui.empty('zap', 'No API calls yet', 'Calls made with API keys appear here.')}</td></tr>`;
+  }
+  tab(location.hash === '#webhooks' ? 'hooks' : location.hash === '#usage' ? 'usage' : 'keys');
+})();
+</script>{% endblock %}

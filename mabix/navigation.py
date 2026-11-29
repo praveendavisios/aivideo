@@ -108,15 +108,6 @@ PLANNED = {
     "organizations": ("Organizations", "layers", "Institutes (tuition centers / schools) and businesses as "
                       "separate organizations, with an org switcher for people who belong to several. Today "
                       "the Centers page covers institutes.", "§1, §5"),
-    "attendance": ("Attendance", "check-circle", "Teachers mark attendance per class or batch; absence alerts "
-                   "go to parents.", "§5"),
-    "exams": ("Assignments & Exams", "edit", "Teachers post homework and exams, students submit, teachers grade "
-              "and results reach parents. (Curriculum assignments for the robot already exist in the API.)", "§5"),
-    "fees": ("Fees & Billing", "hdd", "Fee structures, online payment by parents, receipts and dues reminders.", "§5"),
-    "admissions": ("Admissions & Enquiries", "user", "Leads from the website bot or enquiry form, follow-ups, "
-                   "demo bookings and conversion into a student with an automatic parent invite.", "§5"),
-    "circulars": ("Circulars / Announcements", "news", "Announcements to parents and students, synced into the "
-                  "chatbot knowledge base.", "§5"),
     "avatar": ("Robotic / Avatar Studio", "cpu", "Presenter videos with a robotic or avatar host, voice and "
                "branding. Needs a lip-sync / talking-head model, which is not integrated yet.", "§7"),
     "campaigns": ("Auto-Video Campaigns", "refresh", "Topic lists turned into videos on a schedule, with an "
@@ -125,19 +116,10 @@ PLANNED = {
                 "Today one channel can be connected for the whole studio with a token file (see Settings).", "§8"),
     "chatbot": ("Chatbot & Mascot", "help", "Website, parent, student and business bots trained on your "
                 "documents, with a mascot, embed script and leads.", "§9"),
-    "api-keys": ("API Keys & Webhooks", "shield", "Per-organization test and live API keys with scopes, "
-                 "webhooks and usage logs. The REST API itself is documented under API documentation.", "§11"),
     "plans": ("Subscriptions & Plans", "layers", "Plans, credit wallets and feature gating "
               "(permission AND plan AND usage limit).", "§6, §12"),
     "payments": ("Payments & Payouts", "hdd", "Payment gateway, invoices and payouts.", "§6"),
-    "tutorials": ("Tutorials", "play", "Role- and page-tagged tutorial videos, first-login welcome video and the "
-                  "help center.", "§4"),
-    "notifications": ("Notifications", "bell", "In-app notifications (job finished, approvals, absences, fee "
-                      "reminders). Today running and finished video jobs show in Generation history.", "§2"),
-    "messages": ("Messages", "send", "Messages between teachers, parents and students.", "§2"),
     "certificates": ("Certificates", "check-circle", "Course completion certificates with a verification link.", "§6"),
-    "reports": ("Reports & Analytics", "grid", "Organization, class and child reports. Teaching analytics are "
-                "already available per class on the Classes page.", "§2"),
 }
 
 
@@ -178,12 +160,12 @@ def _sections(role):
                "pages.mc_classes", mc=True, active="mc-classes"),
             _i("Course content" if teacher else "Courses & curricula", "book", "courses.manage",
                "pages.mc_curriculum", mc=True, active="mc-curriculum"),
-            _i("Assignments & exams", "edit", "exams.manage", planned="exams"),
-            _i("Attendance", "check-circle", "students.view" if parent else "attendance.manage", planned="attendance"),
+            _i("Assignments & exams", "edit", "students.view" if parent else "exams.manage", "pages.exams_page", mc=True, active="exams"),
+            _i("Attendance", "check-circle", "students.view" if parent else "attendance.manage", "pages.attendance_page", mc=True, active="attendance"),
             _i("Fees & payments" if parent else "Fees & billing", "hdd",
-               "fees.pay" if parent else "fees.manage", planned="fees"),
-            _i("Admissions & enquiries", "user", "admissions.manage", planned="admissions"),
-            _i("Circulars", "news", "circulars.view" if parent else "circulars.manage", planned="circulars"),
+               "fees.pay" if parent else "fees.manage", "pages.fees_page", mc=True, active="fees"),
+            _i("Admissions & enquiries", "user", "admissions.manage", "pages.admissions_page", mc=True, active="admissions"),
+            _i("Circulars", "news", "circulars.view" if parent else "circulars.manage", "pages.circulars_page", mc=True, active="circulars"),
         ]),
         ("AI Video Studio", studio + [
             _i("News feed videos", "news", "video.create", "pages.news_page", active="news"),
@@ -204,18 +186,18 @@ def _sections(role):
             _i("Robot devices", "cpu", "mabcat.devices", "pages.mc_devices", mc=True, active="mc-devices"),
         ]),
         ("Developer & API", [
-            _i("API documentation", "external", "api.docs", href="/api/docs", mc=True),
-            _i("API keys & webhooks", "shield", "api.manage", planned="api-keys"),
+            _i("API documentation", "book", "api.docs", "pages.dev_docs", mc=True, active="dev-docs"),
+            _i("API keys, webhooks & usage", "shield", "api.manage", "pages.dev_keys", mc=True, active="dev-keys"),
         ]),
         ("Billing", [
             _i("Subscriptions & plans", "layers", "billing.plans", planned="plans"),
             _i("Payments & payouts", "hdd", "billing.plans", planned="payments"),
         ]),
         ("Help & Reports", [
-            _i("Messages", "send", "messages.use", planned="messages"),
-            _i("Reports & analytics", "grid", "reports.view", planned="reports"),
+            _i("Messages", "send", "messages.use", "pages.messages_page", mc=True, active="messages"),
+            _i("Reports & analytics", "grid", "reports.view", "pages.reports_page", mc=True, active="reports"),
             _i("Audit logs", "eye", "audit.view", "pages.audit_page", mc=True, active="audit"),
-            _i("Tutorial library" if role == "admin" else "Tutorials", "play", "tutorials.view", planned="tutorials"),
+            _i("Tutorial library" if role == "admin" else "Tutorials", "play", "tutorials.view", "pages.tutorials_page", mc=True, active="tutorials"),
         ]),
         ("System", [
             _i("System settings", "settings", "settings.system", "pages.settings_page", active="settings"),

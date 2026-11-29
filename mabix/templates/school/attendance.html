@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Attendance{% endblock %}
+{% block crumb %}Courses & Academics{% endblock %}
+{% block content %}
+{% if user_role == 'parent' %}
+<div class="toolbar"><div class="field" style="min-width:220px"><label for="child">Child</label><select id="child"></select></div></div>
+<div class="grid grid-4" id="sum" style="margin-bottom:16px"></div>
+<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Date</th><th>Class</th><th>Status</th><th>Note</th></tr></thead>
+  <tbody id="rows"></tbody></table></div></div>
+{% else %}
+<div class="card card-pad" style="margin-bottom:16px"><div class="form-grid">
+  <div class="field"><label for="cls">Class / batch</label><select id="cls"></select></div>
+  <div class="field"><label for="day">Date</label><input type="date" id="day"></div>
+  <div class="field" style="justify-content:flex-end"><div class="row"><button class="btn" id="allP">{{ icon('check', 'sm') }} Mark all present</button>
+    <button class="btn primary" id="save">Save attendance</button></div></div>
+</div><p class="subtle" id="state" style="margin-top:8px"></p></div>
+<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Status</th><th>Note</th></tr></thead>
+  <tbody id="rows"><tr><td colspan="3"><div class="skeleton" style="height:80px"></div></td></tr></tbody></table></div></div>
+<p class="subtle" style="margin-top:10px">Parents get a notification when their child is marked absent.</p>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const ST = { present: ['good', 'Present'], absent: ['bad', 'Absent'], late: ['warn', 'Late'], excused: ['info', 'Excused'] };
+  const chip = (s) => s ? `<span class="badge ${ST[s][0]}">${ST[s][1]}</span>` : '<span class="subtle">—</span>';
+  if (mc.role() === 'parent') {
+    async function child() {
+      const id = $('#child').value; if (!id) return;
+      const a = await mc.api(`/students/${id}/attendance?days=90`); const s = a.summary;
+      $('#sum').innerHTML = mc.stats([['Attendance (90 days)', s.rate == null ? '—' : s.rate + '%', 'check-circle', 'good'], ['Present', s.present, 'check'], ['Absent', s.absent, 'x', 'bad'], ['Late', s.late, 'clock', 'warn']]);
+      $('#rows').innerHTML = a.records.length ? a.records.map((r) => `<tr><td>${esc(r.day)}</td><td>${esc(r.class)}</td><td>${chip(r.status)}</td><td class="subtle">${esc(r.note)}</td></tr>`).join('')
+        : `<tr><td colspan="4">${ui.empty('check-circle', 'No attendance yet', 'Records appear here once the teacher marks attendance (last 90 days).')}</td></tr>`;
+    }
+    mc.childPicker($('#child'), child).catch((e) => ui.toast(e.message, 'bad'));
+    return;
+  }
+  let roster = [];
+  $('#day').value = new Date().toISOString().slice(0, 10);
+  function render() {
+    $('#rows').innerHTML = roster.length ? roster.map((s, i) => `<tr><td><b>${esc(s.display_name)}</b>${s.grade ? ` <span class="subtle">grade ${esc(s.grade)}</span>` : ''}</td>
+      <td><div class="filters" role="radiogroup" aria-label="Status for ${esc(s.display_name)}">${Object.entries(ST).map(([k, [, l]]) =>
+        `<button class="pill${s.status === k ? ' on' : ''}" data-i="${i}" data-s="${k}">${l}</button>`).join('')}</div></td>
+      <td><input type="text" data-note="${i}" value="${esc(s.note)}" placeholder="optional" aria-label="Note"></td></tr>`).join('')
+      : `<tr><td colspan="3">${ui.empty('grid', 'No students in this class', 'Add students on the Classes page.')}</td></tr>`;
+  }
+  async function load() {
+    if (!$('#cls').value) return;
+    const a = await mc.api(`/attendance?class_id=${$('#cls').value}&day=${$('#day').value}`);
+    roster = a.students; $('#state').textContent = a.marked ? 'Attendance already saved for this day — you can change it.' : 'Not marked yet for this day.'; render();
+  }
+  $('#rows').addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (!b) return; roster[b.dataset.i].status = b.dataset.s; render(); });
+  $('#rows').addEventListener('input', (e) => { const n = e.target.closest('[data-note]'); if (n) roster[n.dataset.note].note = n.value; });
+  $('#allP').onclick = () => { roster.forEach((s) => { s.status = 'present'; }); render(); };
+  $('#cls').onchange = $('#day').onchange = () => load().catch((e) => ui.toast(e.message, 'bad'));
+  $('#save').onclick = (e) => mc.guard(async () => {
+    const missing = roster.filter((s) => !s.status).length; if (missing) throw new Error(`Choose a status for ${missing} student(s)`);
+    const r = await mc.api('/attendance', { method: 'PUT', body: { class_id: $('#cls').value, day: $('#day').value,
+      records: roster.map((s) => ({ student_id: s.id, status: s.status, note: s.note || '' })) } });
+    ui.toast(`Saved ${r.saved} — ${r.absent_alerts} absence alert(s) sent`); load();
+  }, e.currentTarget, 'Saving…');
+  mc.api('/classes').then((cls) => {
+    $('#cls').innerHTML = mc.opts(cls.map((c) => ({ id: c.id, label: `${c.name} (${c.students.length})` })));
+    if (!cls.length) $('#rows').innerHTML = `<tr><td colspan="3">${ui.empty('grid', 'No classes yet', 'Create a class on the Classes page first.')}</td></tr>`;
+    return load();
+  }).catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

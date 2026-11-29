@@ -27,5 +27,26 @@ window.mc = (() => {
   const opts = (items, value, empty) => (empty !== undefined ? `<option value="">${ui.esc(empty)}</option>` : '') +
     items.map((i) => `<option value="${ui.esc(i.id)}" ${i.id === value ? 'selected' : ''}>${ui.esc(i.label)}</option>`).join('');
   const pill = (ok, yes, no) => `<span class="badge ${ok ? 'good' : ''}"><span class="dot"></span>${ok ? yes : no}</span>`;
-  return { api, role, guard, centers, centerName, opts, pill, resetCenters: () => { centersCache = null; } };
+  /* stat tiles: [[label, value, icon, tone], …] */
+  const stats = (list) => list.map(([l, v, ic = 'grid', tone = '']) => `<div class="card stat ${tone}"><div class="ico">${ui.icon(ic)}</div>
+    <div><div class="val">${ui.esc(v ?? '—')}</div><div class="lbl">${ui.esc(l)}</div></div></div>`).join('');
+  const money = (n, cur = 'INR') => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur, maximumFractionDigits: 2 }).format(n || 0); } catch (e) { return cur + ' ' + (n || 0); } };
+  const when = (t) => { if (!t) return ''; const d = new Date(String(t).match(/Z|[+-]\d\d:?\d\d$/) ? t : t + 'Z'); return isNaN(d) ? String(t) : d.toLocaleString(); };
+  /* fill a <select> with the parent's children (or visible students) and call fn on change */
+  async function childPicker(sel, fn) {
+    const kids = await api('/students'); sel.innerHTML = opts(kids.map((k) => ({ id: k.id, label: k.display_name })));
+    sel.onchange = () => fn(sel.value).catch((e) => ui.toast(e.message, 'bad'));
+    if (kids.length) await fn(sel.value); return kids;
+  }
+  return { api, role, guard, centers, centerName, opts, pill, stats, money, when, childPicker, resetCenters: () => { centersCache = null; } };
+})();
+
+/* unread notification badge in the top bar */
+(() => {
+  const el = document.getElementById('bellCount'); if (!el || !window.mc) return;
+  async function tick() {
+    try { const r = await mc.api('/notifications?limit=1'); el.hidden = !r.unread; el.textContent = r.unread > 99 ? '99+' : r.unread;
+      document.querySelector('.bell')?.setAttribute('aria-label', `Notifications (${r.unread} unread)`); } catch (e) { /* offline */ }
+  }
+  window.mcBell = tick; tick(); setInterval(() => { if (!document.hidden) tick(); }, 60000);
 })();
