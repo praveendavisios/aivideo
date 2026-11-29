@@ -48,7 +48,7 @@ def test_landing_pages_per_role(client, people):
 def test_admin_sees_every_section(client, people):
     web_login(client, "admin@mabix.local", "admin")
     html = client.get("/dashboard").text
-    for label in ("Users &amp; Roles", "Students", "Institutes / Centers", "AI Video Studio", "Video library",
+    for label in ("Users &amp; Roles", "Students", "Institutes &amp; businesses", "AI Video Studio", "Video library",
                   "Courses &amp; curricula", "Classes &amp; batches", "Teaching console", "Robot devices",
                   "System settings", "Roles &amp; permissions", "Audit logs", "Developer &amp; API"):
         assert label in html, label
@@ -168,7 +168,7 @@ def test_menus_follow_the_permission_matrix(client, people):
     assert client.get("/planned/nope").status_code == 404
     web_login(client, "admin", "admin")
     roles = client.get("/roles").text
-    assert "Institute Owner / Principal · planned" in roles and "<code>video.publish</code>" not in roles
+    assert "Institute Owner / Principal" in roles and "· planned" not in roles and "<code>video.publish</code>" not in roles
     assert "<code>mabcat.devices</code>" in roles
     # every entry in a role's sidebar opens for that role (no dead or forbidden links)
     for email, pw, home in (("t@school.in", "new-secret", "/curriculum"), ("p@home.in", "secret-pass", "/students")):

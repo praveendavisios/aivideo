@@ -68,6 +68,13 @@ MIGRATIONS = [
         value TEXT NOT NULL
     );
     """,
+    # v2 — workspaces: each organization / individual sees only its own videos and jobs (NULL = admin only)
+    """
+    ALTER TABLE videos ADD COLUMN workspace TEXT;
+    ALTER TABLE jobs ADD COLUMN workspace TEXT;
+    CREATE INDEX IF NOT EXISTS idx_videos_workspace ON videos(workspace);
+    CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs(workspace);
+    """,
 ]
 
 

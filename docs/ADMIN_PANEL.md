@@ -28,11 +28,28 @@ Menus come from `mabix/navigation.py` (roles → permissions → sidebar). Data 
 Events: lead.created, attendance.absent, circular.published, exam.graded, invoice.created, invoice.paid,
 message.created, mabcat.status_changed, video.generated. No automatic retries yet.
 
+## Roles and organizations
+
+All nine roles sign in at `/login`. `/signup` creates an **Education institute** (owner), a **Business**
+(business owner) or an **Individual** account; everyone else is created by their organization on the Users page:
+
+| Creator | Can create |
+|---|---|
+| Super Admin | every role, in any organization |
+| Institute owner | institute admins, teachers, parents, students (logins linked to a student profile) |
+| Institute admin | parents, students |
+| Business owner | team members |
+
+Every institute / business is an organization (`centers` table, `kind` = institute | business, `subtype` =
+tuition | school). The API scopes every query to the caller's organization; parents see only their children
+and a student login only its own record. The AI video studio keeps one **workspace** per organization (individuals
+have their own): videos, jobs, stats and media are only visible inside it; the Super Admin sees all. Videos made
+before this change have no workspace and are visible to the Super Admin only. Models, voices, storage, music and
+the YouTube channel stay Super Admin settings. Self sign-up can be turned off with `MABIX_ALLOW_SIGNUP=0`.
+
 ## Still planned (shown with a lock in the menu)
 
-* **More roles** — Institute Owner, Institute Admin, Student, Business Owner, Team Member, Regular User need
-  organizations and plans first. Today: Super Admin, Teacher, Parent.
-* **Organizations / Businesses**, **Subscriptions, plans, credits, payment gateway & payouts** (fees are recorded
+* **Subscriptions, plans, credits (no usage limits yet), payment gateway & payouts** (fees are recorded
   manually; no online payment yet), **Certificates**.
 * **Chatbot & mascot** (website / parent / student bots), **Auto-video campaigns & content calendar**,
   **YouTube per organization** (today one channel via a token file), **Robotic / avatar videos** (needs a

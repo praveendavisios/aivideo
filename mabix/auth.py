@@ -99,7 +99,21 @@ def _mabcat_session_user(identifier, password):
         if u is None:
             return None
         return {"user": u.email, "name": u.name or u.email.split("@")[0], "role": u.role,
-                "mc_token": issue_token(db, u), "mc_user_id": u.id}
+                "mc_token": issue_token(db, u), "mc_user_id": u.id, "center_id": u.center_id,
+                "workspace": workspace_for(u.role, u.center_id, u.id)}
+
+
+def workspace_for(role, center_id, user_id):
+    """Studio workspace: None = everything (Super Admin); an organization shares one; individuals their own."""
+    if role == "admin":
+        return None
+    return f"org:{center_id}" if center_id else f"user:{user_id}"
+
+
+def current_workspace():
+    if current_role() == "admin":
+        return None
+    return session.get("workspace") or f"user:{session.get('mc_user_id') or session.get('user')}"
 
 
 def is_logged_in():
@@ -110,7 +124,28 @@ def current_role():
     return session.get("role", "admin")
 
 
-STUDIO_ROLES = ("admin", "teacher")
+# roles that can use the AI video studio (each in its own workspace)
+STUDIO_ROLES = ("admin", "owner", "teacher", "business_owner", "team_member", "user")
+
+
+def _deny():
+    if request.path.startswith(("/api/", "/media/")) or request.is_json:
+        return jsonify(error="You don't have access to this section"), 403
+    flash("That section is not available for your account.")
+    return redirect(url_for("pages.home_for_role"))
+
+
+def perm_required(*perms):
+    """Allow roles holding any of these permissions (see navigation.ROLE_PERMISSIONS)."""
+    def deco(view):
+        @functools.wraps(view)
+        def wrapped(*a, **kw):
+            from . import navigation
+            if not any(navigation.can(current_role(), p) for p in perms):
+                return _deny()
+            return view(*a, **kw)
+        return wrapped
+    return deco
 
 
 def role_required(*roles):
@@ -119,10 +154,7 @@ def role_required(*roles):
         @functools.wraps(view)
         def wrapped(*a, **kw):
             if current_role() != "admin" and current_role() not in roles:
-                if request.path.startswith(("/api/", "/media/")) or request.is_json:
-                    return jsonify(error="You don't have access to this section"), 403
-                flash("That section is not available for your account.")
-                return redirect(url_for("pages.home_for_role"))
+                return _deny()
             return view(*a, **kw)
         return wrapped
     return deco
@@ -173,9 +205,56 @@ def login():
             _attempts.setdefault(ip, []).append(time.time())
             current_app.logger.warning("Failed login from %s", ip)
             error = "Invalid username or password."
-    return render_template("login.html", error=error, next=request.args.get("next", ""),
+    return render_template("login.html", error=error, next=request.args.get("next", ""), signup=signup_enabled(),
                            dev_hint=not Config.IS_PRODUCTION and credentials_source().startswith("Development")), \
         (401 if error else 200)
+
+
+def signup_enabled():
+    import os
+    return mabcat_enabled() and os.environ.get("MABIX_ALLOW_SIGNUP", "1") != "0"
+
+
+ACCOUNT_TYPES = {
+    "institute": ("Education institute", "Tuition center or school: students, parents, teachers, attendance, fees, MabCat."),
+    "business": ("Business", "AI videos for your brand, team members, API and integrations."),
+    "individual": ("Individual", "Create AI videos for yourself."),
+}
+
+
+@bp.route("/signup", methods=["GET", "POST"])
+def signup():
+    """Self sign-up for institute owners, business owners and individuals (spec §4).
+
+    Teachers, parents, students and team members are invited: their owner creates their account."""
+    if not signup_enabled():
+        abort(404)
+    if is_logged_in():
+        return redirect(url_for("pages.home_for_role"))
+    error, form = None, request.form
+    if request.method == "POST":
+        check_csrf()
+        ip = request.remote_addr or "?"
+        if _throttled(ip):
+            error = "Too many attempts. Please wait a few minutes."
+        else:
+            _attempts.setdefault(ip, []).append(time.time())
+            try:
+                from mabixai.backend.db import session_scope
+                from mabixai.backend.security import register_account
+                with session_scope() as db:
+                    register_account(db, form.get("account_type", ""), form.get("name", ""), form.get("email", ""),
+                                     form.get("password", ""), form.get("org_name", ""), form.get("subtype", ""))
+                info = _mabcat_session_user(form.get("email", "").strip().lower(), form.get("password", ""))
+                session.clear()
+                session.permanent = True
+                session.update(info)
+                csrf_token()
+                flash("Welcome to Mabix AI — your account is ready.")
+                return redirect(url_for("pages.home_for_role"))
+            except ValueError as exc:
+                error = str(exc)
+    return render_template("signup.html", error=error, form=form, types=ACCOUNT_TYPES), (400 if error else 200)
 
 
 @bp.route("/logout", methods=["POST"])
@@ -210,7 +289,12 @@ def configure(app):
 
     @app.before_request
     def _csrf_guard():
-        if request.endpoint in ("auth.login", "static"):
+        if request.endpoint in ("auth.login", "auth.signup", "static"):
             return
         if is_logged_in():
             check_csrf()
+
+    @app.before_request
+    def _workspace():
+        from flask import g
+        g.workspace = current_workspace() if is_logged_in() else None

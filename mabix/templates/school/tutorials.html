@@ -13,7 +13,7 @@
 (() => {
   const { $, esc } = ui;
   const admin = mc.role() === 'admin';
-  const ROLES = { teacher: 'Teachers', parent: 'Parents', admin: 'Admins' };
+  const ROLES = { owner: 'Institute owners', institute_admin: 'Institute admins', teacher: 'Teachers', student: 'Students', parent: 'Parents', business_owner: 'Business owners', team_member: 'Team members', user: 'Individuals', admin: 'Admins' };
   let data = { tutorials: [], categories: [] }, cat = '';
   const yt = (u) => { const m = String(u).match(/(?:youtu\.be\/|v=|shorts\/|embed\/)([\w-]{6,})/); return m ? m[1] : null; };
   function render() {
@@ -49,7 +49,7 @@
       <div class="field" style="grid-column:1/-1"><label for="t-url">Video URL (YouTube or .mp4)</label><input type="url" id="t-url" value="${esc(t ? t.url : '')}" placeholder="https://youtu.be/…"></div>
       ${items.length ? `<div class="field" style="grid-column:1/-1"><label for="t-lib">…or a video from the library</label><select id="t-lib">${mc.opts(items.map((v) => ({ id: '/media/video/' + v.id, label: v.title })), '', '—')}</select></div>` : ''}
       <div class="field"><label for="t-cat">Category</label><select id="t-cat">${data.categories.map((c) => `<option ${t && t.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
-      <div class="field"><label>Shown to</label><div class="row">${Object.entries(ROLES).map(([k, l]) => `<label class="check"><input type="checkbox" data-role="${k}" ${t && t.roles.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+      <div class="field"><label>Shown to</label><div class="row" style="flex-wrap:wrap">${Object.entries(ROLES).map(([k, l]) => `<label class="check"><input type="checkbox" data-role="${k}" ${t && t.roles.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
         <span class="subtle">None ticked = everyone.</span></div>
       <div class="field" style="grid-column:1/-1"><label for="t-desc">Description</label><textarea id="t-desc" rows="3">${esc(t ? t.description : '')}</textarea></div>
       <label class="check"><input type="checkbox" id="t-pub" ${!t || t.published ? 'checked' : ''}> Published</label></div>`,

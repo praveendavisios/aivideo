@@ -1,5 +1,5 @@
 """Server-rendered pages. Data is loaded client-side from /api."""
-from flask import Blueprint, abort, redirect, render_template, session, url_for
+from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 
 from .. import auth, navigation, repo
 from ..pipelines import studio
@@ -10,6 +10,10 @@ bp = Blueprint("pages", __name__)
 @bp.before_request
 @auth.login_required
 def _guard():
+    """Page access follows the permission table in navigation.PAGE_PERMS (same source as the sidebar)."""
+    if not navigation.can_open(auth.current_role(), request.endpoint):
+        flash("That section is not available for your account.")
+        return redirect(url_for("pages.home_for_role"))
     return None
 
 
@@ -25,11 +29,11 @@ def index():
 def home_for_role():
     """Where each role lands after signing in."""
     role = auth.current_role()
-    if role == "teacher" and auth.mabcat_enabled():
-        return redirect(url_for("pages.mc_curriculum"))
-    if role == "parent":
-        return redirect(url_for("pages.mc_students"))
-    return redirect(url_for("pages.dashboard"))
+    target = navigation.HOME.get(role, "pages.dashboard") if auth.mabcat_enabled() else "pages.dashboard"
+    if not navigation.can_open(role, target):
+        return redirect(url_for("pages.tutorials_page")) if auth.mabcat_enabled() else render_template(
+            "error.html", code=403, message="Your account has no pages here"), 403
+    return redirect(url_for(target))
 
 
 def _mabcat_page(template, active, **kw):
@@ -39,61 +43,51 @@ def _mabcat_page(template, active, **kw):
 
 
 @bp.route("/users")
-@auth.role_required("admin")
 def mc_users():
     return _mabcat_page("mabcat/users.html", "mc-users")
 
 
 @bp.route("/students")
-@auth.role_required("teacher", "parent")
 def mc_students():
     return _mabcat_page("mabcat/students.html", "mc-students")
 
 
 @bp.route("/centers")
-@auth.role_required("admin")
 def mc_centers():
     return _mabcat_page("mabcat/centers.html", "mc-centers")
 
 
 @bp.route("/curriculum")
-@auth.role_required("teacher", "parent")
 def mc_curriculum():
     return _mabcat_page("mabcat/curriculum.html", "mc-curriculum")
 
 
 @bp.route("/classes")
-@auth.role_required("teacher")
 def mc_classes():
     return _mabcat_page("mabcat/classes.html", "mc-classes")
 
 
 @bp.route("/devices")
-@auth.role_required("parent")
 def mc_devices():
     return _mabcat_page("mabcat/devices.html", "mc-devices")
 
 
 @bp.route("/mabcat/console")
-@auth.role_required("teacher", "parent")
 def mc_console():
     return _mabcat_page("mabcat/console_link.html", "mc-console", target="/console/", title="Teaching console")
 
 
 @bp.route("/mabcat/speech")
-@auth.role_required("teacher", "parent")
 def mc_speech():
     return _mabcat_page("mabcat/console_link.html", "mc-speech", target="/console/stt.html", title="Speech console")
 
 
 @bp.route("/dashboard")
-@auth.role_required(*STUDIO)
 def dashboard():
     return render_template("dashboard.html", active="dashboard")
 
 
 @bp.route("/studio/<module>")
-@auth.role_required(*STUDIO)
 def studio_page(module):
     spec = studio.MODULES.get(module)
     if not spec:
@@ -103,14 +97,12 @@ def studio_page(module):
 
 
 @bp.route("/news-videos")
-@auth.role_required(*STUDIO)
 def news_page():
     from .api import NEWS_CATEGORIES
     return render_template("news.html", active="news", categories=NEWS_CATEGORIES)
 
 
 @bp.route("/upload")
-@auth.role_required(*STUDIO)
 def upload_page():
     from ..config import Config
     return render_template("upload.html", active="upload", max_mb=Config.MAX_UPLOAD_MB,
@@ -118,13 +110,11 @@ def upload_page():
 
 
 @bp.route("/library")
-@auth.role_required(*STUDIO)
 def library_page():
     return render_template("library.html", active="library")
 
 
 @bp.route("/videos/<int:video_id>")
-@auth.role_required(*STUDIO)
 def video_page(video_id):
     v = repo.get_video(video_id)
     if not v:
@@ -133,20 +123,17 @@ def video_page(video_id):
 
 
 @bp.route("/history")
-@auth.role_required(*STUDIO)
 def history_page():
     return render_template("history.html", active="history")
 
 
 @bp.route("/roles")
-@auth.role_required("admin")
 def roles_page():
     return render_template("roles.html", active="roles", roles=navigation.ROLES, matrix=navigation.matrix(),
                            menus={r: navigation.menu(r, auth.mabcat_enabled()) for r in navigation.ROLES})
 
 
 @bp.route("/audit")
-@auth.role_required("admin")
 def audit_page():
     return _mabcat_page("mabcat/audit.html", "audit")
 
@@ -157,25 +144,21 @@ def _school(template, active):
 
 
 @bp.route("/attendance")
-@auth.role_required("teacher", "parent")
 def attendance_page():
     return _school("attendance.html", "attendance")
 
 
 @bp.route("/exams")
-@auth.role_required("teacher", "parent")
 def exams_page():
     return _school("exams.html", "exams")
 
 
 @bp.route("/fees")
-@auth.role_required("parent")
 def fees_page():
     return _school("fees.html", "fees")
 
 
 @bp.route("/admissions")
-@auth.role_required("admin")
 def admissions_page():
     return _school("admissions.html", "admissions")
 
@@ -206,13 +189,11 @@ def reports_page():
 
 
 @bp.route("/developer/keys")
-@auth.role_required("admin")
 def dev_keys():
     return _mabcat_page("developer/keys.html", "dev-keys")
 
 
 @bp.route("/developer/docs")
-@auth.role_required("teacher")
 def dev_docs():
     return _mabcat_page("developer/docs.html", "dev-docs")
 
@@ -227,6 +208,5 @@ def planned_page(slug):
 
 
 @bp.route("/settings")
-@auth.role_required("admin")
 def settings_page():
     return render_template("settings.html", active="settings")

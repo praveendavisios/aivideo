@@ -33,9 +33,10 @@ def transcript(session_id: str, db: Session = Depends(get_db), user=Depends(curr
 
 
 @router.get("/classes/{class_id}/analytics", tags=["analytics"])
-def class_analytics(class_id: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def class_analytics(class_id: str, db: Session = Depends(get_db), user=Depends(require("teacher", "owner", "institute_admin"))):
     c = db.get(ClassGroup, class_id)
-    if not c or (c.teacher_id != user.id and user.role != "admin"):
+    if not c or (c.teacher_id != user.id and user.role != "admin" and
+                 not (user.role in ("owner", "institute_admin") and user.center_id and c.center_id == user.center_id)):
         raise HTTPException(404, "Class not found")
     students = db.scalars(select(Student).join(ClassMember, ClassMember.student_id == Student.id)
                           .where(ClassMember.class_id == c.id)).all()
@@ -63,6 +64,11 @@ def overview(db: Session = Depends(get_db), user=Depends(require("admin"))):
 
 
 @router.get("/audit", tags=["analytics"])
-def audit_log(limit: int = 100, db: Session = Depends(get_db), user=Depends(require("admin"))):
-    rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(min(limit, 500))).all()
+def audit_log(limit: int = 100, db: Session = Depends(get_db), user=Depends(require("owner", "business_owner"))):
+    """Admin: everything. Owners: actions by people of their own organization."""
+    q = select(AuditLog).order_by(AuditLog.id.desc())
+    if user.role != "admin":
+        members = list(db.scalars(select(User.id).where(User.center_id == user.center_id))) if user.center_id else [user.id]
+        q = q.where(AuditLog.actor.in_(members or [user.id]))
+    rows = db.scalars(q.limit(min(limit, 500))).all()
     return [{"at": r.created_at, "actor": r.actor, "action": r.action, "target": r.target, "detail": r.detail} for r in rows]

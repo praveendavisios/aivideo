@@ -31,6 +31,9 @@ class Center(TimestampMixin, Base):
     location: Mapped[str] = mapped_column(String(200), default="")
     contact: Mapped[str] = mapped_column(String(200), default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    kind: Mapped[str | None] = mapped_column(String(20), nullable=True, default="institute")  # institute | business (NULL = institute)
+    subtype: Mapped[str | None] = mapped_column(String(20), nullable=True, default="tuition")  # tuition | school
+    owner_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class User(TimestampMixin, Base):
@@ -38,7 +41,7 @@ class User(TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("usr"))
     email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(200), default="")
-    role: Mapped[str] = mapped_column(String(20))  # admin | teacher | parent
+    role: Mapped[str] = mapped_column(String(20))  # see security.ROLES
     password_hash: Mapped[str] = mapped_column(String(300))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
@@ -69,6 +72,7 @@ class Student(TimestampMixin, Base):
     daily_limit_minutes: Mapped[int] = mapped_column(Integer, default=60)
     level: Mapped[str] = mapped_column(String(20), default="beginner")
     center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # the student's own login
 
 
 class ClassGroup(TimestampMixin, Base):

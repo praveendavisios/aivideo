@@ -138,8 +138,10 @@ def studio_create(video_type):
     if cfg["motion"] == "i2v" and not (models.engine_supports_image() or models.svd_model_id()):
         return err("Keyframe → video needs Wan 2.2 (Settings → AI models → engine) or Stable Video Diffusion.")
     since = (datetime.now(timezone.utc) - timedelta(seconds=30)).replace(microsecond=0).isoformat()
+    ws = repo.current_workspace()
     dup = db.query("SELECT id FROM videos WHERE video_type=? AND prompt=? AND created_at>=? AND status IN "
-                   "('scripting','queued','processing')", (video_type, prompt, since), one=True)
+                   "('scripting','queued','processing') AND (workspace IS ? OR ? IS NULL)",
+                   (video_type, prompt, since, ws, ws), one=True)
     if dup:
         return err("This request is already being processed.", 409, video_id=dup["id"])
     try:
@@ -300,6 +302,7 @@ def video_regenerate(video_id):
 
 
 @bp.post("/videos/<int:video_id>/publish")
+@auth.role_required()  # Super Admin only: shared models, voices, storage, the YouTube channel
 def video_publish(video_id):
     from ..publishing import youtube
     v, e = _video_or_404(video_id)
@@ -461,6 +464,7 @@ def music_list():
 
 
 @bp.post("/music")
+@auth.role_required()  # Super Admin only: shared models, voices, storage, the YouTube channel
 def music_upload():
     f = request.files.get("file")
     if not f or storage.ext_of(f.filename or "") not in Config.ALLOWED_AUDIO_EXT:
@@ -471,6 +475,7 @@ def music_upload():
 
 
 @bp.delete("/music/<name>")
+@auth.role_required()  # Super Admin only: shared models, voices, storage, the YouTube channel
 def music_delete(name):
     p = storage.music_path(name)
     if not p:
@@ -517,11 +522,13 @@ def _settings_payload():
 
 
 @bp.get("/settings")
+@auth.role_required()  # Super Admin only: shared models, voices, storage, the YouTube channel
 def settings_get():
     return jsonify(_settings_payload())
 
 
 @bp.put("/settings/<section>")
+@auth.role_required()  # Super Admin only: shared models, voices, storage, the YouTube channel
 def settings_put(section):
     d = request.get_json(silent=True) or {}
     if section == "models":
@@ -561,6 +568,7 @@ def settings_put(section):
 
 
 @bp.post("/settings/password")
+@auth.role_required()  # Super Admin only: shared models, voices, storage, the YouTube channel
 def settings_password():
     d = request.get_json(silent=True) or {}
     try:
@@ -590,7 +598,11 @@ media_bp = Blueprint("media", __name__, url_prefix="/media")
 @media_bp.before_request
 @auth.login_required
 def _media_guard():
-    if auth.current_role() in auth.STUDIO_ROLES or _tutorial_video(request.path):
+    if auth.current_role() in auth.STUDIO_ROLES:
+        return None
+    if _tutorial_video(request.path):
+        from flask import g
+        g.workspace = None  # a published tutorial video is visible to its audience whoever made it
         return None
     return err("You don't have access to this section", 403)
 

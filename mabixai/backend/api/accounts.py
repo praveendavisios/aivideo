@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db, utcnow
 from ..models import Center, ClassGroup, ClassMember, Device, Student, User
-from ..security import (ROLES, audit, authenticate, current_user, get_student_for, hash_password, issue_token,
-                        new_device_token, require, revoke_token, sha256, visible_student_ids)
+from ..security import (BUSINESS_ROLES, CAN_CREATE, INSTITUTE_ROLES, OFFICE, ORG_ADMINS, ROLES, STAFF, audit,
+                        authenticate, current_user, get_student_for, hash_password, issue_token, new_device_token,
+                        require, revoke_token, sha256, visible_student_ids)
 from ..teaching import student_engine
 
 router = APIRouter(prefix="/api/v1")
@@ -25,6 +26,7 @@ class UserIn(BaseModel):
     role: str
     password: str = Field(min_length=6)
     center_id: str | None = None
+    student_id: str | None = None  # role "student": the student profile this login belongs to
 
 
 class UserEdit(BaseModel):
@@ -40,6 +42,8 @@ class CenterIn(BaseModel):
     location: str = ""
     contact: str = ""
     active: bool = True
+    kind: str = "institute"   # institute | business
+    subtype: str | None = "tuition"  # tuition | school
 
 
 class StudentIn(BaseModel):
@@ -68,6 +72,34 @@ class DeviceIn(BaseModel):
 def user_out(u):
     return {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "center_id": u.center_id,
             "active": u.active, "created_at": u.created_at}
+
+
+def _check_role_for_org(db, role, center_id):
+    """Institute roles belong to institutes, business roles to businesses."""
+    if not center_id:
+        if role in ("owner", "institute_admin", "business_owner", "team_member"):
+            raise HTTPException(400, "Choose the organization this account belongs to")
+        return
+    c = db.get(Center, center_id)
+    if not c:
+        raise HTTPException(400, "Organization not found")
+    kind = c.kind or "institute"
+    if role in BUSINESS_ROLES and kind != "business":
+        raise HTTPException(400, "Business roles must belong to a business")
+    if role in INSTITUTE_ROLES and kind != "institute":
+        raise HTTPException(400, "Institute roles must belong to an institute")
+
+
+def _managed_user(db, actor, user_id):
+    """A user the actor may edit: anyone for admin; for org admins, people of their organization they could create."""
+    u = db.get(User, user_id)
+    if not u:
+        raise HTTPException(404, "User not found")
+    if actor.role == "admin":
+        return u
+    if not actor.center_id or u.center_id != actor.center_id or u.role not in CAN_CREATE.get(actor.role, ()):
+        raise HTTPException(404, "User not found")
+    return u
 
 
 def student_out(s):
@@ -109,23 +141,46 @@ def me(user=Depends(current_user)):
 
 
 @router.post("/users", tags=["auth"])
-def create_user(body: UserIn, db: Session = Depends(get_db), admin=Depends(require("admin"))):
+def create_user(body: UserIn, db: Session = Depends(get_db), admin=Depends(require(*OFFICE, "business_owner"))):
+    """Admin: any account. Institute owner: admins, teachers, parents, students. Institute admin: parents,
+    students. Business owner: team members. Non-admins always create inside their own organization."""
     if body.role not in ROLES:
         raise HTTPException(400, f"role must be one of {ROLES}")
+    if admin.role != "admin":
+        if body.role not in CAN_CREATE.get(admin.role, ()):
+            raise HTTPException(403, f"You can create: {', '.join(CAN_CREATE.get(admin.role, ())) or 'nobody'}")
+        body.center_id = admin.center_id
+    if "@" not in body.email:
+        raise HTTPException(400, "Enter a valid email")
     if db.scalar(select(User).where(User.email == body.email.lower())):
         raise HTTPException(409, "Email already registered")
-    if body.center_id and not db.get(Center, body.center_id):
-        raise HTTPException(400, "Center not found")
-    u = User(email=body.email.lower(), name=body.name, role=body.role, password_hash=hash_password(body.password),
-             center_id=body.center_id)
+    _check_role_for_org(db, body.role, body.center_id)
+    st = None
+    if body.role == "student":
+        if not body.student_id:
+            raise HTTPException(400, "Choose the student profile this login is for")
+        st = get_student_for(db, admin, body.student_id, write=True)
+        if st.user_id:
+            raise HTTPException(409, "This student already has a login")
+        body.center_id = body.center_id or st.center_id
+    u = User(email=body.email.lower(), name=body.name or (st.display_name if st else ""), role=body.role,
+             password_hash=hash_password(body.password), center_id=body.center_id)
     db.add(u)
-    audit(db, admin.id, "user.create", u.email, role=body.role)
+    db.flush()
+    if st:
+        st.user_id = u.id
+    if body.role in ("owner", "business_owner") and body.center_id:
+        c = db.get(Center, body.center_id)
+        if c and not c.owner_id:
+            c.owner_id = u.id
+    audit(db, admin.id, "user.create", u.email, role=body.role, center=body.center_id)
     db.commit()
     return user_out(u)
 
 
 @router.get("/users", tags=["auth"])
-def list_users(role: str | None = None, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def list_users(role: str | None = None, db: Session = Depends(get_db),
+               user=Depends(require(*STAFF, "business_owner"))):
     """Admin: everyone. Teacher: parents/teachers of their own center (to link students)."""
     q = select(User).order_by(User.created_at.desc())
     if role:
@@ -136,13 +191,16 @@ def list_users(role: str | None = None, db: Session = Depends(get_db), user=Depe
 
 
 @router.patch("/users/{user_id}", tags=["auth"])
-def edit_user(user_id: str, body: UserEdit, db: Session = Depends(get_db), admin=Depends(require("admin"))):
-    u = db.get(User, user_id)
-    if not u:
-        raise HTTPException(404, "User not found")
+def edit_user(user_id: str, body: UserEdit, db: Session = Depends(get_db),
+              admin=Depends(require(*OFFICE, "business_owner"))):
+    u = _managed_user(db, admin, user_id)
+    if admin.role != "admin":
+        body.center_id = None  # organization admins cannot move people to another organization
     if body.role is not None:
         if body.role not in ROLES:
             raise HTTPException(400, f"role must be one of {ROLES}")
+        if admin.role != "admin" and body.role not in CAN_CREATE.get(admin.role, ()):
+            raise HTTPException(403, "You cannot give that role")
         if u.id == admin.id and body.role != "admin":
             raise HTTPException(400, "You cannot remove your own admin role")
         u.role = body.role
@@ -154,6 +212,8 @@ def edit_user(user_id: str, body: UserEdit, db: Session = Depends(get_db), admin
         if body.center_id and not db.get(Center, body.center_id):
             raise HTTPException(400, "Center not found")
         u.center_id = body.center_id or None
+    if body.role is not None or body.center_id is not None:
+        _check_role_for_org(db, u.role, u.center_id)
     if body.name is not None:
         u.name = body.name[:200]
     if body.password:
@@ -167,8 +227,17 @@ def edit_user(user_id: str, body: UserEdit, db: Session = Depends(get_db), admin
 # ---------------------------------------------------------------- centers
 def center_out(db, c):
     return {"id": c.id, "name": c.name, "location": c.location, "contact": c.contact, "active": c.active,
+            "kind": c.kind or "institute", "subtype": c.subtype or ("tuition" if (c.kind or "institute") == "institute" else None),
+            "owner_id": c.owner_id,
             "teachers": db.query(User).filter(User.center_id == c.id, User.role == "teacher").count(),
+            "members": db.query(User).filter(User.center_id == c.id).count(),
             "students": db.query(Student).filter(Student.center_id == c.id).count()}
+
+
+def _clean_center(body):
+    if body.kind not in ("institute", "business"):
+        raise HTTPException(400, "kind must be institute or business")
+    body.subtype = (body.subtype if body.subtype in ("tuition", "school") else "tuition") if body.kind == "institute" else None
 
 
 @router.get("/centers", tags=["centers"])
@@ -181,6 +250,7 @@ def list_centers(db: Session = Depends(get_db), user=Depends(current_user)):
 
 @router.post("/centers", tags=["centers"])
 def create_center(body: CenterIn, db: Session = Depends(get_db), admin=Depends(require("admin"))):
+    _clean_center(body)
     c = Center(**body.model_dump())
     db.add(c)
     audit(db, admin.id, "center.create", c.id, name=c.name)
@@ -189,10 +259,14 @@ def create_center(body: CenterIn, db: Session = Depends(get_db), admin=Depends(r
 
 
 @router.patch("/centers/{center_id}", tags=["centers"])
-def edit_center(center_id: str, body: CenterIn, db: Session = Depends(get_db), admin=Depends(require("admin"))):
+def edit_center(center_id: str, body: CenterIn, db: Session = Depends(get_db), admin=Depends(require(*ORG_ADMINS))):
+    """Admin: any organization. Owners: their own (name, location, contact, sub-type)."""
     c = db.get(Center, center_id)
-    if not c:
+    if not c or (admin.role != "admin" and c.id != admin.center_id):
         raise HTTPException(404, "Center not found")
+    if admin.role != "admin":
+        body.kind, body.active = c.kind or "institute", c.active
+    _clean_center(body)
     for k, v in body.model_dump().items():
         setattr(c, k, v)
     audit(db, admin.id, "center.update", c.id)
@@ -222,15 +296,20 @@ def list_students(db: Session = Depends(get_db), user=Depends(current_user)):
 
 
 @router.post("/students", tags=["students"])
-def create_student(body: StudentIn, db: Session = Depends(get_db), user=Depends(require("parent"))):
+def create_student(body: StudentIn, db: Session = Depends(get_db), user=Depends(require("parent", *OFFICE))):
     data = body.model_dump()
     parent_id = data.pop("parent_id") or user.id
-    if user.role != "admin":
+    if user.role == "parent":
         parent_id = user.id  # parents can only add their own children
     else:
+        if user.role in OFFICE:
+            data["center_id"] = user.center_id  # the institute office adds students to its own institute
         p = db.get(User, parent_id)
-        if not p or p.role not in ("parent", "admin"):
-            raise HTTPException(400, "parent_id must be a parent account")
+        if not p or p.role not in ("parent", "admin") or (user.role in OFFICE and p.center_id != user.center_id
+                                                           and p.role != "admin"):
+            raise HTTPException(400, "parent_id must be a parent account of your institute")
+        if user.role in OFFICE and p.role == "admin":
+            raise HTTPException(400, "Choose the child's parent (create the parent account first)")
     if data.get("center_id") and not db.get(Center, data["center_id"]):
         raise HTTPException(400, "Center not found")
     s = Student(parent_id=parent_id, **data)
@@ -245,11 +324,13 @@ def update_student(student_id: str, body: StudentIn, db: Session = Depends(get_d
     s = get_student_for(db, user, student_id, write=True)
     data = body.model_dump()
     parent_id = data.pop("parent_id")
-    if user.role == "admin" and parent_id:
+    if user.role in ("admin", *OFFICE) and parent_id:
         p = db.get(User, parent_id)
-        if not p or p.role not in ("parent", "admin"):
+        if not p or p.role not in ("parent", "admin") or (user.role in OFFICE and p.center_id != user.center_id):
             raise HTTPException(400, "parent_id must be a parent account")
         s.parent_id = parent_id
+    if user.role in OFFICE:
+        data["center_id"] = user.center_id
     for k, v in data.items():
         setattr(s, k, v)
     audit(db, user.id, "student.update", s.id)
@@ -287,17 +368,30 @@ def student_progress(student_id: str, db: Session = Depends(get_db), user=Depend
 
 # ---------------------------------------------------------------- classes
 @router.post("/classes", tags=["classes"])
-def create_class(name: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
-    c = ClassGroup(teacher_id=user.id, name=name[:100])
+def create_class(name: str, teacher_id: str | None = None, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
+    """Teachers create their own classes; the institute office creates classes for a teacher of the institute."""
+    tid = user.id
+    if user.role in ("admin", *OFFICE) and teacher_id:
+        t = db.get(User, teacher_id)
+        if not t or t.role != "teacher" or (user.role != "admin" and t.center_id != user.center_id):
+            raise HTTPException(400, "teacher_id must be a teacher of your institute")
+        tid = t.id
+    c = ClassGroup(teacher_id=tid, name=name[:100], center_id=db.get(User, tid).center_id)
     db.add(c)
     db.commit()
     return {"id": c.id, "name": c.name, "join_code": c.join_code}
 
 
 @router.get("/classes", tags=["classes"])
-def list_classes(db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def list_classes(db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     out = []
-    for c in db.scalars(select(ClassGroup).where(ClassGroup.teacher_id == user.id) if user.role != "admin" else select(ClassGroup)):
+    if user.role == "admin":
+        q = select(ClassGroup)
+    elif user.role in OFFICE:
+        q = select(ClassGroup).where(ClassGroup.center_id == user.center_id) if user.center_id else select(ClassGroup).where(ClassGroup.id == "")
+    else:
+        q = select(ClassGroup).where(ClassGroup.teacher_id == user.id)
+    for c in db.scalars(q):
         members = db.scalars(select(Student).join(ClassMember, ClassMember.student_id == Student.id)
                              .where(ClassMember.class_id == c.id)).all()
         out.append({"id": c.id, "name": c.name, "join_code": c.join_code, "students": [student_out(s) for s in members]})
@@ -325,7 +419,7 @@ def device_out(d):
 
 
 @router.post("/devices", tags=["devices"])
-def register_device(body: DeviceIn, db: Session = Depends(get_db), user=Depends(require("parent"))):
+def register_device(body: DeviceIn, db: Session = Depends(get_db), user=Depends(require("parent", *ORG_ADMINS))):
     """Register a RoboCat. The device token is returned ONCE — store it in the robot's secure storage."""
     if db.get(Device, body.device_id):
         raise HTTPException(409, "Device id already registered")

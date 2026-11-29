@@ -30,7 +30,7 @@
     <div class="auth-card">
       <div class="brand" style="padding:0 0 24px"><img src="{{ logo_url }}" alt="Mabix AI" class="brand-logo" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="wordmark" hidden>Mabix<b>AI</b></span></div>
       <h2>Welcome back</h2>
-      <p class="muted">Admins, teachers and parents sign in here.</p>
+      <p class="muted">Everyone signs in here — admins, institute owners and staff, teachers, students, parents, businesses and their teams, and individual creators.</p>
       {% with msgs = get_flashed_messages() %}{% for m in msgs %}
       <div class="notice info" style="margin-top:18px">{{ icon('info') }}<div>{{ m }}</div></div>{% endfor %}{% endwith %}
       {% if error %}<div class="notice bad" role="alert" style="margin-top:18px">{{ icon('alert') }}<div>{{ error }}</div></div>{% endif %}
@@ -45,6 +45,8 @@
               onclick="var p=document.getElementById('password');p.type=p.type==='password'?'text':'password'">{{ icon('eye', 'sm') }}</button></div></div>
         <button class="btn primary" type="submit">Sign in</button>
       </form>
+      {% if signup %}<p class="muted" style="margin-top:18px">New to Mabix? <a href="{{ url_for('auth.signup') }}"><b>Create an account</b></a> for your institute, business or yourself.
+        <br><span class="subtle">Teachers, parents, students and team members: ask your institute or business for your login.</span></p>{% endif %}
       {% if dev_hint %}<p class="subtle" style="margin-top:18px">Development mode: default credentials are active. Set <span class="mono">MABIX_ADMIN_PASSWORD_HASH</span> before deploying.</p>{% endif %}
     </div>
   </section>

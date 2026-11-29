@@ -1,0 +1,71 @@
+{% from "_macros.html" import icon %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create account · Mabix AI</title>
+<link rel="icon" href="{{ logo_url }}">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v={{ app_version }}">
+<script>(function(){try{var t=localStorage.getItem('mabix-theme')||'{{ theme_pref }}';if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+</head>
+<body>
+{% include "_icons.html" %}
+<div class="auth">
+  <section class="auth-art" aria-hidden="true">
+    <div></div>
+    <div class="auth-logo"><img src="{{ logo_url }}" alt="Mabix AI" onerror="this.parentNode.innerHTML='<b>Mabix<span>AI</span></b>'"></div>
+    <div>
+      <h1>Your AI learning companion — and the studio behind it.</h1>
+      <p>Train Mab Cat on your curriculum, manage students and centers, and create AI learning videos.</p>
+    </div>
+    <div class="feats">
+      <div>{{ icon('mic', 'sm') }} AI Voice Chat</div>
+      <div>{{ icon('book', 'sm') }} AI Tutor from your curriculum</div>
+      <div>{{ icon('film', 'sm') }} AI Video Studio</div>
+      <div>{{ icon('user', 'sm') }} Teacher & parent dashboards</div>
+    </div>
+  </section>
+  <section class="auth-form">
+    <div class="auth-card">
+      <div class="brand" style="padding:0 0 24px"><img src="{{ logo_url }}" alt="Mabix AI" class="brand-logo" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="wordmark" hidden>Mabix<b>AI</b></span></div>
+      <h2>Create your account</h2>
+      <p class="muted">Already have one? <a href="{{ url_for('auth.login') }}">Sign in</a></p>
+      {% if error %}<div class="notice bad" role="alert" style="margin-top:18px">{{ icon('alert') }}<div>{{ error }}</div></div>{% endif %}
+      <form method="post" autocomplete="on" id="signup">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <fieldset class="field" style="border:0;padding:0;margin:0"><legend style="font-weight:600;margin-bottom:6px">Account type</legend>
+          <div class="stack" style="gap:8px">{% for key, t in types.items() %}
+          <label class="card card-pad" style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;padding:12px">
+            <input type="radio" name="account_type" value="{{ key }}" {{ 'checked' if (form.get('account_type') or 'institute') == key }} required>
+            <span><b>{{ t[0] }}</b><br><span class="subtle">{{ t[1] }}</span></span></label>{% endfor %}</div></fieldset>
+        <div class="field" id="orgWrap"><label for="org_name" id="orgLabel">Institute name</label>
+          <input type="text" id="org_name" name="org_name" value="{{ form.get('org_name', '') }}" maxlength="200"></div>
+        <div class="field" id="subWrap"><label for="subtype">Institute type</label>
+          <select id="subtype" name="subtype"><option value="tuition">Tuition center (batches)</option>
+            <option value="school" {{ 'selected' if form.get('subtype') == 'school' }}>School (classes &amp; sections)</option></select></div>
+        <div class="field"><label for="name">Your name</label><input type="text" id="name" name="name" value="{{ form.get('name', '') }}" autocomplete="name" required></div>
+        <div class="field"><label for="email">Email (your login)</label><input type="email" id="email" name="email" value="{{ form.get('email', '') }}" autocomplete="email" required></div>
+        <div class="field"><label for="password">Password (min 8 characters)</label>
+          <input type="password" id="password" name="password" minlength="8" autocomplete="new-password" required></div>
+        <button class="btn primary" type="submit">Create account</button>
+      </form>
+      <p class="subtle" style="margin-top:14px">Teachers, parents, students and team members don't sign up here — the owner of the institute or business creates their login.</p>
+      <script>
+        (function () {
+          var f = document.getElementById('signup');
+          function sync() {
+            var t = (f.querySelector('input[name=account_type]:checked') || {}).value;
+            document.getElementById('orgWrap').hidden = t === 'individual';
+            document.getElementById('subWrap').hidden = t !== 'institute';
+            document.getElementById('orgLabel').textContent = t === 'business' ? 'Business name' : 'Institute name';
+            document.getElementById('org_name').required = t !== 'individual';
+          }
+          f.addEventListener('change', sync); sync();
+        })();
+      </script>
+    </div>
+  </section>
+</div>
+</body>
+</html>

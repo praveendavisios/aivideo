@@ -30,7 +30,7 @@ def _cur_out(c):
 def readable_curricula(db, user):
     if user.role == "admin":
         return None
-    if user.role == "teacher":
+    if user.role in ("teacher", "owner", "institute_admin"):
         ids = set(db.scalars(select(Curriculum.id).where(Curriculum.owner_id == user.id)))
         if user.center_id:
             ids |= set(db.scalars(select(Curriculum.id).where(Curriculum.center_id == user.center_id)))
@@ -45,6 +45,8 @@ def get_curriculum(db, user, cid, write=False):
         raise HTTPException(404, "Curriculum not found")
     if user.role == "admin" or c.owner_id == user.id:
         return c
+    if user.role == "owner" and user.center_id and c.center_id == user.center_id:
+        return c  # the institute owner manages all of the institute's curricula
     if not write and cid in (readable_curricula(db, user) or set()):
         return c
     raise HTTPException(404, "Curriculum not found")
@@ -84,7 +86,7 @@ async def _save_upload(f: UploadFile, cur_id):
 @router.post("/curricula", tags=["curriculum"])
 async def upload_curriculum(title: str = Form(...), subject: str = Form(""), grade: str = Form(""),
                             language: str = Form("en"), center_id: str | None = Form(None), files: list[UploadFile] = File(...),
-                            db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+                            db: Session = Depends(get_db), user=Depends(require("teacher", "parent", "owner"))):
     """Upload one or more documents (PDF, DOCX, PPTX, TXT, images). Processing runs in the background."""
     c = Curriculum(owner_id=user.id, title=title[:200], subject=subject[:100], grade=grade[:20], language=language[:10],
                    center_id=center_id or user.center_id)
@@ -164,7 +166,7 @@ class NodeEdit(BaseModel):
 
 
 @router.patch("/nodes/{node_id}", tags=["curriculum"])
-def edit_node(node_id: str, body: NodeEdit, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def edit_node(node_id: str, body: NodeEdit, db: Session = Depends(get_db), user=Depends(require("teacher", "owner"))):
     n = get_node(db, user, node_id, write=True)
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(n, k, v)
@@ -179,7 +181,7 @@ def _plan_out(p):
 
 
 @router.post("/nodes/{node_id}/plans", tags=["lesson plans"])
-def generate_plan(node_id: str, persona: str | None = None, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+def generate_plan(node_id: str, persona: str | None = None, db: Session = Depends(get_db), user=Depends(require("teacher", "parent", "owner"))):
     n = get_node(db, user, node_id, write=True)
     c = db.get(Curriculum, n.curriculum_id)
     content, gen, persona = lesson_planner.generate(db, n, persona, c.grade, c.language, c.subject)
@@ -196,7 +198,7 @@ class PlanEdit(BaseModel):
 
 
 @router.patch("/plans/{plan_id}", tags=["lesson plans"])
-def edit_plan(plan_id: str, body: PlanEdit, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+def edit_plan(plan_id: str, body: PlanEdit, db: Session = Depends(get_db), user=Depends(require("teacher", "parent", "owner"))):
     p = db.get(LessonPlan, plan_id)
     if not p:
         raise HTTPException(404, "Plan not found")
@@ -220,7 +222,7 @@ def _mat_out(m):
 
 @router.post("/nodes/{node_id}/materials", tags=["materials"])
 def create_material(node_id: str, kind: str, device_id: str | None = None, db: Session = Depends(get_db),
-                    user=Depends(require("teacher", "parent"))):
+                    user=Depends(require("teacher", "parent", "owner"))):
     n = get_node(db, user, node_id, write=True)
     if kind in ("flashcards", "worksheet", "quiz"):
         m = materials.create_text_material(db, n, kind)
@@ -257,7 +259,7 @@ def material_file(material_id: str, db: Session = Depends(get_db), user=Depends(
 # ------------------------------------------------------------ assignments
 @router.post("/assignments", tags=["assignments"])
 def assign(student_id: str, curriculum_id: str, node_id: str | None = None, db: Session = Depends(get_db),
-           user=Depends(require("teacher", "parent"))):
+           user=Depends(require("teacher", "parent", "owner"))):
     get_curriculum(db, user, curriculum_id)
     st = get_student_for(db, user, student_id)
     if not db.scalar(select(Assignment).where(Assignment.student_id == st.id, Assignment.curriculum_id == curriculum_id,

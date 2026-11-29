@@ -4,7 +4,8 @@
 {% block crumb %}Users & Roles{% endblock %}
 {% block content %}
 <div class="page-head"><div><p class="muted">Menus are built from these permissions: a role sees a menu entry only if it holds that entry's permission.
-  Roles marked <b>planned</b> are defined but cannot sign in yet. Accounts today use Super Admin, Teacher or Parent (create them under Users).</p></div></div>
+  Every role can sign in: owners and individuals sign up themselves, everyone else is created by their organization (Users page).
+  A locked entry is a module that is not built yet.</p></div></div>
 <div class="filters" id="roleTabs" style="margin-bottom:14px">
   {% for key, r in roles.items() %}<button class="pill{{ ' on' if loop.first }}" data-role="{{ key }}">{{ r[0] }}{% if not r[2] %} · planned{% endif %}</button>{% endfor %}
 </div>

@@ -1,11 +1,12 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
-{% block title %}Centers{% endblock %}
-{% block crumb %}User management{% endblock %}
+{% block title %}{{ 'Institutes & businesses' if user_role == 'admin' else ('Business settings' if user_role == 'business_owner' else 'Institute settings') }}{% endblock %}
+{% block crumb %}Organizations{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><p class="muted">Schools and learning centers. Teachers see the students and curricula of their own center.</p></div>
-  <button class="btn primary" id="newCenter">{{ icon('plus', 'sm') }} New center</button>
+  <div><p class="muted">{% if user_role == 'admin' %}Every institute (tuition center or school) and business. Their people see only their own organization's data.
+    {% else %}Your organization's details.{% endif %}</p></div>
+  {% if user_role == 'admin' %}<button class="btn primary" id="newCenter">{{ icon('plus', 'sm') }} New organization</button>{% endif %}
 </div>
 <div class="vgrid" id="grid"></div>
 {% endblock %}
@@ -18,25 +19,29 @@
     $('#grid').innerHTML = centers.length ? centers.map((c) => `<article class="card card-pad stack" style="gap:8px">
         <div class="row"><h2 style="flex:1">${esc(c.name)}</h2>${mc.pill(c.active, 'Active', 'Inactive')}</div>
         <p class="subtle">${esc(c.location || 'No location')}${c.contact ? ' · ' + esc(c.contact) : ''}</p>
-        <div class="row"><span class="badge info">${c.teachers} teacher${c.teachers === 1 ? '' : 's'}</span><span class="badge good">${c.students} student${c.students === 1 ? '' : 's'}</span></div>
+        <div class="row"><span class="badge brand">${c.kind === 'business' ? 'Business' : c.subtype === 'school' ? 'School' : 'Tuition center'}</span>
+          ${c.kind === 'business' ? `<span class="badge info">${c.members} member${c.members === 1 ? '' : 's'}</span>` : `<span class="badge info">${c.teachers} teacher${c.teachers === 1 ? '' : 's'}</span><span class="badge good">${c.students} student${c.students === 1 ? '' : 's'}</span>`}</div>
         <div class="row"><button class="btn sm" data-edit="${c.id}">${ui.icon('edit', 'sm')} Edit</button>
-          <button class="btn ghost sm danger" data-del="${c.id}">${ui.icon('trash', 'sm')} Delete</button></div></article>`).join('')
-      : `<div class="card" style="grid-column:1/-1">${ui.empty('layers', 'No centers yet', 'Create a center, then assign teachers and students to it.')}</div>`;
+          ${mc.role() === 'admin' ? `<button class="btn ghost sm danger" data-del="${c.id}">${ui.icon('trash', 'sm')} Delete</button>` : ''}</div></article>`).join('')
+      : `<div class="card" style="grid-column:1/-1">${ui.empty('layers', 'No organizations yet', 'Create an institute or business, then add its people under Users.')}</div>`;
   }
   function form(c) {
     const m = ui.modal({ title: c ? 'Edit center' : 'New center', body: `<div class="stack">
       <div class="field"><label for="c-name">Name</label><input type="text" id="c-name" value="${esc(c ? c.name : '')}" placeholder="e.g. Mabix Learning Center, Kochi"></div>
       <div class="field"><label for="c-loc">Location</label><input type="text" id="c-loc" value="${esc(c ? c.location : '')}"></div>
       <div class="field"><label for="c-contact">Contact</label><input type="text" id="c-contact" value="${esc(c ? c.contact : '')}" placeholder="phone or email"></div>
+      ${mc.role() === 'admin' ? `<div class="field"><label for="c-kind">Type</label><select id="c-kind"><option value="institute" ${!c || c.kind !== 'business' ? 'selected' : ''}>Education institute</option><option value="business" ${c && c.kind === 'business' ? 'selected' : ''}>Business</option></select></div>` : ''}
+      ${!c || c.kind !== 'business' ? `<div class="field"><label for="c-sub">Institute type</label><select id="c-sub"><option value="tuition" ${!c || c.subtype !== 'school' ? 'selected' : ''}>Tuition center (batches)</option><option value="school" ${c && c.subtype === 'school' ? 'selected' : ''}>School (classes &amp; sections)</option></select></div>` : ''}
       <label class="check"><input type="checkbox" id="c-active" ${!c || c.active ? 'checked' : ''}> Active</label></div>`,
       footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="c-save">Save</button>' });
     $('#c-save', m.el).onclick = (e) => mc.guard(async () => {
-      const body = { name: $('#c-name', m.el).value.trim(), location: $('#c-loc', m.el).value, contact: $('#c-contact', m.el).value, active: $('#c-active', m.el).checked };
+      const body = { name: $('#c-name', m.el).value.trim(), location: $('#c-loc', m.el).value, contact: $('#c-contact', m.el).value, active: $('#c-active', m.el).checked,
+        kind: $('#c-kind', m.el) ? $('#c-kind', m.el).value : (c ? c.kind : 'institute'), subtype: $('#c-sub', m.el) ? $('#c-sub', m.el).value : null };
       await mc.api(c ? '/centers/' + c.id : '/centers', { method: c ? 'PATCH' : 'POST', body });
       m.close(); ui.toast('Center saved'); load();
     }, e.currentTarget, 'Saving…');
   }
-  $('#newCenter').onclick = () => form(null);
+  if ($('#newCenter')) $('#newCenter').onclick = () => form(null);
   $('#grid').addEventListener('click', async (e) => {
     const ed = e.target.closest('[data-edit]'); if (ed) return form(centers.find((c) => c.id === ed.dataset.edit));
     const d = e.target.closest('[data-del]');

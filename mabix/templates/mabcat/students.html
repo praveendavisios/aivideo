@@ -4,16 +4,16 @@
 {% block crumb %}User management{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><p class="muted">{% if user_role == 'parent' %}Your children's profiles, consent, daily limits and learning progress.{% elif user_role == 'teacher' %}Students in your center and classes (read-only — parents and admins manage profiles).{% else %}All student profiles. Link each child to a parent account and a center.{% endif %}</p></div>
+  <div><p class="muted">{% if user_role == 'parent' %}Your children's profiles, consent, daily limits and learning progress.{% elif user_role == 'teacher' %}Students in your center and classes (read-only — parents and admins manage profiles).{% elif user_role in ('owner', 'institute_admin') %}Students of your institute. Create the parent account first (Users), then add the student and link the parent.{% else %}All student profiles. Link each child to a parent account and a center.{% endif %}</p></div>
   <div class="row">{% if user_role == 'parent' %}<button class="btn" id="joinClass">Join a class</button>{% endif %}
-  {% if user_role in ('admin', 'parent') %}<button class="btn primary" id="newStudent">{{ icon('plus', 'sm') }} {{ 'Add child' if user_role == 'parent' else 'New student' }}</button>{% endif %}</div>
+  {% if user_role in ('admin', 'parent', 'owner', 'institute_admin') %}<button class="btn primary" id="newStudent">{{ icon('plus', 'sm') }} {{ 'Add child' if user_role == 'parent' else 'New student' }}</button>{% endif %}</div>
 </div>
 <div class="toolbar">
   <div class="search">{{ icon('search', 'sm') }}<input type="search" id="q" placeholder="Search by name" aria-label="Search students"></div>
   {% if user_role == 'admin' %}<select id="centerFilter" style="width:auto" aria-label="Center"></select>{% endif %}
 </div>
 <div class="card"><div class="table-wrap"><table class="table">
-  <thead><tr><th>Student</th><th>Grade</th><th>Center</th>{% if user_role == 'admin' %}<th>Parent</th>{% endif %}<th>Consent</th><th>Daily limit</th><th>Level</th><th></th></tr></thead>
+  <thead><tr><th>Student</th><th>Grade</th><th>Center</th>{% if user_role in ('admin', 'owner', 'institute_admin') %}<th>Parent</th>{% endif %}<th>Consent</th><th>Daily limit</th><th>Level</th><th></th></tr></thead>
   <tbody id="rows"><tr><td colspan="8"><div class="skeleton" style="height:120px"></div></td></tr></tbody>
 </table></div></div>
 <p class="subtle" style="margin-top:12px">Mab Cat teaches a child only after a parent (or admin) gives learning consent; voice is processed only with voice consent. Raw voice recordings are not kept by default.</p>
@@ -21,12 +21,12 @@
 {% block scripts %}<script>
 (() => {
   const { $, esc } = ui;
-  const ROLE = mc.role(), canEdit = ROLE !== 'teacher';
+  const ROLE = mc.role(), canEdit = ROLE !== 'teacher', OFFICE = ['admin', 'owner', 'institute_admin'].includes(ROLE), canConsent = ROLE === 'parent' || ROLE === 'admin';
   let students = [], parents = [], centers = [];
   async function load() {
     [students, centers] = await Promise.all([mc.api('/students'), mc.centers()]);
+    if (OFFICE) parents = await mc.api('/users?role=parent');
     if (ROLE === 'admin') {
-      parents = await mc.api('/users?role=parent');
       const cf = $('#centerFilter');
       if (!cf.options.length) cf.innerHTML = mc.opts(centers.map((c) => ({ id: c.id, label: c.name })), '', 'All centers');
     }
@@ -36,8 +36,8 @@
     $('#rows').innerHTML = list.length ? list.map((s) => `<tr>
       <td><b>${esc(s.display_name)}</b><div class="subtle">${esc(s.preferred_language)}${s.age ? ' · age ' + s.age : ''}</div></td>
       <td>${esc(s.grade || '—')}</td><td>${esc(mc.centerName(centers, s.center_id))}</td>
-      ${ROLE === 'admin' ? `<td class="subtle">${esc(pname(s.parent_id))}</td>` : ''}
-      <td>${canEdit ? `<label class="check"><input type="checkbox" data-cl="${s.id}" ${s.consent_learning ? 'checked' : ''}> learning</label><br>
+      ${OFFICE ? `<td class="subtle">${esc(pname(s.parent_id))}</td>` : ''}
+      <td>${canConsent ? `<label class="check"><input type="checkbox" data-cl="${s.id}" ${s.consent_learning ? 'checked' : ''}> learning</label><br>
           <label class="check"><input type="checkbox" data-ca="${s.id}" ${s.consent_audio ? 'checked' : ''}> voice</label>`
           : `${mc.pill(s.consent_learning, 'learning', 'no learning consent')} ${mc.pill(s.consent_audio, 'voice', 'no voice')}`}</td>
       <td>${s.daily_limit_minutes ? s.daily_limit_minutes + ' min' : 'No limit'}</td><td><span class="badge brand">${esc(s.level)}</span></td>
@@ -56,13 +56,13 @@
         <div class="field"><label for="s-limit">Daily limit (minutes, 0 = none)</label><input type="number" id="s-limit" min="0" max="600" value="${s ? s.daily_limit_minutes : 60}"></div>
         <div class="field"><label for="s-persona">Teacher persona</label><select id="s-persona">${['friendly', 'storyteller', 'math', 'science', 'language', 'coding']
           .map((p) => `<option ${s && s.persona === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
-        <div class="field"><label for="s-center">Center</label><select id="s-center">${mc.opts(centers.map((c) => ({ id: c.id, label: c.name })), s && s.center_id, '(none)')}</select></div>
-        ${ROLE === 'admin' ? `<div class="field"><label for="s-parent">Parent account</label><select id="s-parent">${mc.opts(parents.map((p) => ({ id: p.id, label: p.email })), s && s.parent_id, '(managed by admin)')}</select></div>` : ''}
+        ${ROLE === 'admin' || ROLE === 'parent' ? `<div class="field"><label for="s-center">Center</label><select id="s-center">${mc.opts(centers.filter((c) => c.kind !== 'business').map((c) => ({ id: c.id, label: c.name })), s && s.center_id, '(none)')}</select></div>` : ''}
+        ${OFFICE ? `<div class="field"><label for="s-parent">Parent account</label><select id="s-parent">${mc.opts(parents.map((p) => ({ id: p.id, label: (p.name ? p.name + ' · ' : '') + p.email })), s && s.parent_id, ROLE === 'admin' ? '(managed by admin)' : 'Choose the parent')}</select></div>` : ''}
       </div></div>`, footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="s-save">Save</button>' });
     $('#s-save', m.el).onclick = (e) => mc.guard(async () => {
       const body = { display_name: $('#s-name', m.el).value.trim(), grade: $('#s-grade', m.el).value.trim(), age: +$('#s-age', m.el).value || null,
         preferred_language: $('#s-lang', m.el).value, daily_limit_minutes: +$('#s-limit', m.el).value || 0, persona: $('#s-persona', m.el).value,
-        center_id: $('#s-center', m.el).value || null, parent_id: $('#s-parent', m.el) ? $('#s-parent', m.el).value || null : null };
+        center_id: $('#s-center', m.el) ? $('#s-center', m.el).value || null : (s ? s.center_id : null), parent_id: $('#s-parent', m.el) ? $('#s-parent', m.el).value || null : null };
       await mc.api(s ? '/students/' + s.id : '/students', { method: s ? 'PATCH' : 'POST', body });
       m.close(); ui.toast('Student saved'); load();
     }, e.currentTarget, 'Saving…');

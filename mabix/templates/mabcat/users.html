@@ -4,14 +4,15 @@
 {% block crumb %}User management{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><p class="muted">Create accounts for teachers, parents and administrators, and assign them to a center.</p></div>
+  <div><p class="muted">{% if user_role == 'admin' %}Create accounts for every role and assign them to an institute or business. Owners and individuals can also sign up themselves.
+    {% elif user_role == 'business_owner' %}Invite your team: team members can create videos and campaigns, and use the API docs.
+    {% else %}Create accounts for your institute: {{ 'institute admins, teachers, ' if user_role == 'owner' }}parents and student logins.{% endif %}</p></div>
   <button class="btn primary" id="newUser">{{ icon('plus', 'sm') }} New user</button>
 </div>
 <div class="toolbar">
   <div class="search">{{ icon('search', 'sm') }}<input type="search" id="q" placeholder="Search name or email" aria-label="Search users"></div>
   <div class="filters" id="roleFilter">
-    <button class="pill on" data-role="">All</button><button class="pill" data-role="admin">Admins</button>
-    <button class="pill" data-role="teacher">Teachers</button><button class="pill" data-role="parent">Parents</button>
+    <button class="pill on" data-role="">All</button>
   </div>
 </div>
 <div class="card"><div class="table-wrap"><table class="table">
@@ -23,7 +24,13 @@
 (() => {
   const { $, esc, fmt } = ui;
   let users = [], role = '';
-  const ROLE = { admin: 'brand', teacher: 'info', parent: 'good' };
+  const LABEL = { admin: 'Super Admin', owner: 'Institute owner', institute_admin: 'Institute admin', teacher: 'Teacher', student: 'Student',
+    parent: 'Parent', business_owner: 'Business owner', team_member: 'Team member', user: 'Individual' };
+  const ROLE = { admin: 'brand', owner: 'brand', business_owner: 'brand', teacher: 'info', institute_admin: 'info', parent: 'good', student: 'good', team_member: 'info', user: '' };
+  const ME = mc.role();
+  const CREATE = { admin: Object.keys(LABEL), owner: ['institute_admin', 'teacher', 'parent', 'student'], institute_admin: ['parent', 'student'], business_owner: ['team_member'] }[ME] || [];
+  const INSTITUTE = ['owner', 'institute_admin', 'teacher', 'student', 'parent'], BUSINESS = ['business_owner', 'team_member'];
+  $('#roleFilter').innerHTML += CREATE.filter((r) => r !== 'user' || ME === 'admin').map((r) => `<button class="pill" data-role="${r}">${LABEL[r]}</button>`).join('');
   async function load() {
     const [u, centers] = await Promise.all([mc.api('/users'), mc.centers()]);
     users = u;
@@ -31,25 +38,37 @@
     const list = users.filter((x) => (!role || x.role === role) && (!q || (x.name + ' ' + x.email).toLowerCase().includes(q)));
     $('#rows').innerHTML = list.length ? list.map((x) => `<tr>
       <td><b>${esc(x.name || '—')}</b></td><td>${esc(x.email)}</td>
-      <td><span class="badge ${ROLE[x.role]}">${esc(x.role)}</span></td><td>${esc(mc.centerName(centers, x.center_id))}</td>
+      <td><span class="badge ${ROLE[x.role] || ''}">${esc(LABEL[x.role] || x.role)}</span></td><td>${esc(mc.centerName(centers, x.center_id))}</td>
       <td>${mc.pill(x.active, 'Active', 'Disabled')}</td><td class="subtle">${fmt.date(x.created_at)}</td>
-      <td style="white-space:nowrap"><button class="btn ghost sm" data-edit="${x.id}">${ui.icon('edit', 'sm')} Edit</button></td></tr>`).join('')
-      : `<tr><td colspan="7">${ui.empty('user', 'No users found', 'Create teacher and parent accounts with “New user”.')}</td></tr>`;
+      <td style="white-space:nowrap">${CREATE.includes(x.role) && (ME === 'admin' || x.role !== ME) ? `<button class="btn ghost sm" data-edit="${x.id}">${ui.icon('edit', 'sm')} Edit</button>` : ''}</td></tr>`).join('')
+      : `<tr><td colspan="7">${ui.empty('user', 'No users found', 'Create accounts with “New user”.')}</td></tr>`;
   }
   async function form(u) {
     const centers = await mc.centers();
+    const students = CREATE.includes('student') && !u ? await mc.api('/students').catch(() => []) : [];
     const m = ui.modal({ title: u ? 'Edit user' : 'New user', body: `<div class="stack">
       <div class="form-grid" style="grid-template-columns:1fr 1fr">
         <div class="field"><label for="f-name">Name</label><input type="text" id="f-name" value="${esc(u ? u.name : '')}"></div>
         <div class="field"><label for="f-email">Email (login)</label><input type="text" id="f-email" value="${esc(u ? u.email : '')}" ${u ? 'disabled' : ''}></div>
-        <div class="field"><label for="f-role">Role</label><select id="f-role">${['teacher', 'parent', 'admin'].map((r) => `<option ${u && u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
-        <div class="field"><label for="f-center">Center</label><select id="f-center">${mc.opts(centers.map((c) => ({ id: c.id, label: c.name })), u && u.center_id, '(none)')}</select></div>
+        <div class="field"><label for="f-role">Role</label><select id="f-role">${CREATE.map((r) => `<option value="${r}" ${u && u.role === r ? 'selected' : ''}>${LABEL[r]}</option>`).join('')}</select></div>
+        ${ME === 'admin' ? `<div class="field"><label for="f-center">Organization</label><select id="f-center">${mc.opts(centers.map((c) => ({ id: c.id, label: `${c.name} (${c.kind})` })), u && u.center_id, '(none)')}</select></div>` : ''}
       </div>
+      <div class="field" id="f-stu-wrap" hidden><label for="f-stu">Student profile</label><select id="f-stu">${mc.opts(students.map((x) => ({ id: x.id, label: x.display_name + (x.grade ? ' · grade ' + x.grade : '') })), '', 'Choose the student')}</select>
+        <span class="subtle">The login sees this student's courses, homework, marks, attendance and fees. Create the student profile first (Students page).</span></div>
       <div class="field"><label for="f-pw">${u ? 'Reset password (leave empty to keep)' : 'Password (min 6 characters)'}</label><input type="password" id="f-pw" autocomplete="new-password"></div>
       ${u ? `<label class="check"><input type="checkbox" id="f-active" ${u.active ? 'checked' : ''}> Account active (can sign in)</label>` : ''}</div>`,
       footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="f-save">Save</button>' });
+    const syncRole = () => { $('#f-stu-wrap', m.el).hidden = u || $('#f-role', m.el).value !== 'student'; };
+    $('#f-role', m.el).onchange = syncRole; syncRole();
     $('#f-save', m.el).onclick = (e) => mc.guard(async () => {
-      const body = { name: $('#f-name', m.el).value.trim(), role: $('#f-role', m.el).value, center_id: $('#f-center', m.el).value };
+      const r = $('#f-role', m.el).value;
+      const cen = $('#f-center', m.el);
+      if (cen && cen.value) { const c = centers.find((x) => x.id === cen.value);
+        if (c && BUSINESS.includes(r) && c.kind !== 'business') throw new Error('Business roles belong to a business');
+        if (c && INSTITUTE.includes(r) && c.kind !== 'institute') throw new Error('Institute roles belong to an institute'); }
+      const body = { name: $('#f-name', m.el).value.trim(), role: r };
+      if (cen) body.center_id = cen.value;
+      if (r === 'student' && !u) body.student_id = $('#f-stu', m.el).value || null;
       const pw = $('#f-pw', m.el).value;
       if (u) {
         if (pw) body.password = pw;

@@ -12,10 +12,22 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from .config import settings
 from .db import get_db, utcnow
-from .models import ApiKey, ApiToken, AuditLog, ClassGroup, ClassMember, Device, Student, User
+from .models import ApiKey, ApiToken, AuditLog, Center, ClassGroup, ClassMember, Device, Student, User
 
 log = logging.getLogger("mabcat.security")
-ROLES = ("admin", "teacher", "parent")
+# Super Admin, institute roles, business roles, individuals (Admin Panel spec §1)
+ROLES = ("admin", "owner", "institute_admin", "teacher", "student", "parent", "business_owner", "team_member", "user")
+OFFICE = ("owner", "institute_admin")          # institute office: sees the whole institute
+STAFF = ("teacher", "owner", "institute_admin")  # runs classes, attendance, exams
+ORG_ADMINS = ("owner", "business_owner")       # manages their organization's people, keys and settings
+INSTITUTE_ROLES = ("owner", "institute_admin", "teacher", "student", "parent")
+BUSINESS_ROLES = ("business_owner", "team_member")
+# which accounts each role may create (always inside its own organization)
+CAN_CREATE = {
+    "owner": ("institute_admin", "teacher", "parent", "student"),
+    "institute_admin": ("parent", "student"),
+    "business_owner": ("team_member",),
+}
 
 
 def sha256(s):
@@ -168,6 +180,12 @@ def visible_student_ids(db, user):
         return None  # all
     if user.role == "parent":
         return set(db.scalars(select(Student.id).where(Student.parent_id == user.id)))
+    if user.role == "student":
+        return set(db.scalars(select(Student.id).where(Student.user_id == user.id)))
+    if user.role in OFFICE:
+        return set(db.scalars(select(Student.id).where(Student.center_id == user.center_id))) if user.center_id else set()
+    if user.role != "teacher":
+        return set()  # business and individual accounts have no students
     # teacher: students in their classes, plus students of their center
     q = select(ClassMember.student_id).join(ClassGroup, ClassGroup.id == ClassMember.class_id) \
         .where(ClassGroup.teacher_id == user.id)
@@ -177,16 +195,58 @@ def visible_student_ids(db, user):
     return ids
 
 
-def get_student_for(db, user, student_id, write=False):
-    """Fetch a student enforcing isolation. Teachers may read, only parents/admin may write."""
+def get_student_for(db, user, student_id, write=False, allow_self=False):
+    """Fetch a student enforcing isolation.
+
+    Read: admin, the parent, the institute office, teachers of the student, the student themself.
+    Write: admin, the parent, the institute office of the student's institute; the student only where
+    allow_self (e.g. handing in homework)."""
     st = db.get(Student, student_id)
     if not st:
         raise HTTPException(404, "Student not found")
     if user.role == "admin" or st.parent_id == user.id:
         return st
+    if user.role in OFFICE and user.center_id and st.center_id == user.center_id:
+        return st
+    if user.role == "student" and st.user_id == user.id and (allow_self or not write):
+        return st
     if not write and user.role == "teacher" and student_id in visible_student_ids(db, user):
         return st
     raise HTTPException(404, "Student not found")
+
+
+def org_kind(db, user):
+    c = db.get(Center, user.center_id) if user.center_id else None
+    return (c.kind or "institute") if c else None
+
+
+def register_account(db, account_type, name, email, password, org_name="", subtype="tuition"):
+    """Self sign-up: an institute owner, a business owner or an individual. Raises ValueError."""
+    email = (email or "").strip().lower()
+    if account_type not in ("institute", "business", "individual"):
+        raise ValueError("Choose an account type")
+    if "@" not in email or "." not in email.split("@")[-1] or len(email) > 200:
+        raise ValueError("Enter a valid email address")
+    if len(password or "") < 8:
+        raise ValueError("Password must be at least 8 characters")
+    if db.scalar(select(User).where(User.email == email)):
+        raise ValueError("An account with this email already exists — sign in instead")
+    name = (name or "").strip()[:200] or email.split("@")[0]
+    role = {"institute": "owner", "business": "business_owner", "individual": "user"}[account_type]
+    user = User(email=email, name=name, role=role, password_hash=generate_password_hash(password))
+    db.add(user)
+    db.flush()
+    if account_type != "individual":
+        org_name = (org_name or "").strip()[:200]
+        if len(org_name) < 2:
+            raise ValueError("Enter the name of your institute or business")
+        c = Center(name=org_name, kind=account_type, owner_id=user.id,
+                   subtype=(subtype if subtype in ("tuition", "school") else "tuition") if account_type == "institute" else None)
+        db.add(c)
+        db.flush()
+        user.center_id = c.id
+    audit(db, user.id, "account.signup", email, type=account_type)
+    return user
 
 
 def new_device_token():

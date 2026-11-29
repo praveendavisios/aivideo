@@ -13,6 +13,7 @@ import os
 import time
 
 from fastapi import FastAPI
+from sqlalchemy import text
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -36,6 +37,9 @@ def create_app(mount_studio=True, database_url=None):
     db.configure(database_url)
     with db.session_scope() as s:
         bootstrap_admin(s)
+        # classes created before organizations existed: they belong to their teacher's institute
+        s.execute(text("UPDATE classes SET center_id = (SELECT center_id FROM users WHERE users.id = classes.teacher_id) "
+                       "WHERE center_id IS NULL"))
 
     for r in (accounts.router, school.router, developer.router, curriculum.router, teaching.router, stt.router, audio.router, websocket.router):
         app.include_router(r)

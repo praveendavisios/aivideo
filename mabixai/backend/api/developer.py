@@ -18,7 +18,7 @@ from .. import events
 from ..config import settings
 from ..db import get_db, utcnow
 from ..models import ApiKey, ApiRequestLog, Webhook, WebhookDelivery
-from ..security import API_SCOPES, audit, new_api_key, require, sha256
+from ..security import API_SCOPES, ORG_ADMINS, audit, new_api_key, require, sha256
 
 router = APIRouter(prefix="/api/v1/developer", tags=["developer"])
 
@@ -49,19 +49,22 @@ def _owned(db, model, obj_id, user):
 
 
 @router.get("/scopes")
-def scopes(user=Depends(require("teacher"))):
+def scopes(user=Depends(require("teacher", *ORG_ADMINS, "team_member"))):
     return {"scopes": API_SCOPES, "events": events.EVENTS, "modes": {
         "test": "Sandbox — read-only, safe to share with a developer",
         "live": "Production — can write within its scopes; keep secret"}}
 
 
 @router.get("/keys")
-def list_keys(db: Session = Depends(get_db), user=Depends(require("admin"))):
-    return [_key_out(k) for k in db.scalars(select(ApiKey).order_by(ApiKey.created_at.desc()))]
+def list_keys(db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
+    q = select(ApiKey).order_by(ApiKey.created_at.desc())
+    if user.role != "admin":
+        q = q.where(ApiKey.owner_id == user.id)
+    return [_key_out(k) for k in db.scalars(q)]
 
 
 @router.post("/keys")
-def create_key(body: KeyIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def create_key(body: KeyIn, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     if body.mode not in ("test", "live"):
         raise HTTPException(400, "mode must be test or live")
     bad = [s for s in body.scopes if s not in API_SCOPES]
@@ -77,7 +80,7 @@ def create_key(body: KeyIn, db: Session = Depends(get_db), user=Depends(require(
 
 
 @router.post("/keys/{key_id}/revoke")
-def revoke_key(key_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def revoke_key(key_id: str, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     k = _owned(db, ApiKey, key_id, user)
     if not k.revoked_at:
         k.revoked_at = utcnow()
@@ -87,7 +90,7 @@ def revoke_key(key_id: str, db: Session = Depends(get_db), user=Depends(require(
 
 
 @router.post("/keys/{key_id}/rotate")
-def rotate_key(key_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def rotate_key(key_id: str, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     """Revoke this key and issue a new one with the same name, mode and scopes."""
     old = _owned(db, ApiKey, key_id, user)
     if old.revoked_at:
@@ -121,12 +124,15 @@ def _hook_out(h, db, secret=False):
 
 
 @router.get("/webhooks")
-def list_hooks(db: Session = Depends(get_db), user=Depends(require("admin"))):
-    return [_hook_out(h, db) for h in db.scalars(select(Webhook).order_by(Webhook.created_at.desc()))]
+def list_hooks(db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
+    q = select(Webhook).order_by(Webhook.created_at.desc())
+    if user.role != "admin":
+        q = q.where(Webhook.owner_id == user.id)
+    return [_hook_out(h, db) for h in db.scalars(q)]
 
 
 @router.post("/webhooks")
-def create_hook(body: HookIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def create_hook(body: HookIn, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     _check_url(body.url)
     bad = [e for e in body.events if e not in events.EVENTS]
     if bad or not body.events:
@@ -140,7 +146,7 @@ def create_hook(body: HookIn, db: Session = Depends(get_db), user=Depends(requir
 
 
 @router.patch("/webhooks/{hook_id}")
-def edit_hook(hook_id: str, body: HookIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def edit_hook(hook_id: str, body: HookIn, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     h = _owned(db, Webhook, hook_id, user)
     _check_url(body.url)
     if any(e not in events.EVENTS for e in body.events):
@@ -151,7 +157,7 @@ def edit_hook(hook_id: str, body: HookIn, db: Session = Depends(get_db), user=De
 
 
 @router.delete("/webhooks/{hook_id}")
-def delete_hook(hook_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def delete_hook(hook_id: str, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     h = _owned(db, Webhook, hook_id, user)
     audit(db, user.id, "webhook.delete", h.url)
     db.delete(h)
@@ -160,19 +166,19 @@ def delete_hook(hook_id: str, db: Session = Depends(get_db), user=Depends(requir
 
 
 @router.get("/webhooks/{hook_id}/secret")
-def hook_secret(hook_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def hook_secret(hook_id: str, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     return {"secret": _owned(db, Webhook, hook_id, user).secret}
 
 
 @router.post("/webhooks/{hook_id}/test")
-def test_hook(hook_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def test_hook(hook_id: str, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     h = _owned(db, Webhook, hook_id, user)
     code, err = events._deliver(h.id, h.url, h.secret, "ping", {"message": "Test event from Mabix", "webhook_id": h.id})
     return {"ok": bool(code and 200 <= code < 300), "status_code": code, "error": err}
 
 
 @router.get("/webhooks/{hook_id}/deliveries")
-def hook_deliveries(hook_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def hook_deliveries(hook_id: str, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     _owned(db, Webhook, hook_id, user)
     rows = db.scalars(select(WebhookDelivery).where(WebhookDelivery.webhook_id == hook_id)
                       .order_by(WebhookDelivery.id.desc()).limit(100)).all()
@@ -181,11 +187,14 @@ def hook_deliveries(hook_id: str, db: Session = Depends(get_db), user=Depends(re
 
 # ---------------------------------------------------------------- usage
 @router.get("/usage")
-def usage(days: int = 14, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def usage(days: int = 14, db: Session = Depends(get_db), user=Depends(require(*ORG_ADMINS))):
     since = utcnow() - timedelta(days=max(1, min(days, 90)))
-    rows = db.scalars(select(ApiRequestLog).where(ApiRequestLog.created_at >= since)
-                      .order_by(ApiRequestLog.id.desc()).limit(20000)).all()
-    names = {k.id: k.name for k in db.scalars(select(ApiKey))}
+    keys = db.scalars(select(ApiKey) if user.role == "admin" else select(ApiKey).where(ApiKey.owner_id == user.id)).all()
+    names = {k.id: k.name for k in keys}
+    rq = select(ApiRequestLog).where(ApiRequestLog.created_at >= since)
+    if user.role != "admin":
+        rq = rq.where(ApiRequestLog.key_id.in_(list(names) or [""]))
+    rows = db.scalars(rq.order_by(ApiRequestLog.id.desc()).limit(20000)).all()
     by_day = Counter(r.created_at.date().isoformat() for r in rows)
     return {"days": days, "total": len(rows), "errors": sum(1 for r in rows if r.status >= 400),
             "by_day": [{"day": (since + timedelta(days=i + 1)).date().isoformat(),

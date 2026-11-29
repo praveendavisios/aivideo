@@ -9,9 +9,8 @@ Entries are either
               lock icon and open an honest "planned" page that describes them, as the spec asks
               ("locked features stay visible"). Nothing behind a planned entry pretends to work.
 
-Which roles exist today: the platform accounts have the roles admin (= Super Admin), teacher and
-parent. The other spec roles are defined here so their menus are ready, and are listed on the
-Roles & permissions page as "not yet available for sign-in".
+All nine spec roles can sign in. Page access is enforced from the same table (PAGE_PERMS), and the
+API enforces its own scoping (mabixai/backend/security.py).
 """
 from flask import url_for
 
@@ -19,14 +18,14 @@ from flask import url_for
 # key → (label, group, available for sign-in today)
 ROLES = {
     "admin": ("Super Admin", "Platform", True),
-    "owner": ("Institute Owner / Principal", "Education institute", False),
-    "institute_admin": ("Institute Admin", "Education institute", False),
+    "owner": ("Institute Owner / Principal", "Education institute", True),
+    "institute_admin": ("Institute Admin", "Education institute", True),
     "teacher": ("Teacher / Tutor", "Education institute", True),
-    "student": ("Student", "Education institute", False),
+    "student": ("Student", "Education institute", True),
     "parent": ("Parent", "Education institute", True),
-    "business_owner": ("Business Owner", "Business", False),
-    "team_member": ("Team Member", "Business", False),
-    "user": ("Regular User", "Individual", False),
+    "business_owner": ("Business Owner", "Business", True),
+    "team_member": ("Team Member", "Business", True),
+    "user": ("Regular User", "Individual", True),
 }
 
 # --- permissions -----------------------------------------------------------------------------
@@ -70,32 +69,81 @@ PERMISSIONS = {
 }
 
 ALL = set(PERMISSIONS)
+_STUDIO = {"dashboard.view", "video.create", "video.library"}
+_COMMON = {"tutorials.view", "messages.use"}
 ROLE_PERMISSIONS = {
     "admin": ALL,
-    "owner": {"dashboard.view", "users.manage", "students.manage", "students.view", "courses.manage", "courses.view",
-              "classes.manage", "attendance.manage", "exams.manage", "fees.manage", "admissions.manage",
-              "circulars.manage", "video.create", "video.library", "avatar.create", "youtube.connect",
-              "chatbot.manage", "chatbot.use", "mabcat.use", "mabcat.devices", "api.manage", "api.docs",
-              "billing.own", "tutorials.view", "reports.view", "audit.view", "settings.org", "messages.use"},
-    "institute_admin": {"dashboard.view", "students.manage", "students.view", "attendance.manage", "fees.manage",
-                        "admissions.manage", "circulars.manage", "chatbot.manage", "chatbot.use", "mabcat.use",
-                        "reports.view", "tutorials.view", "api.docs"},
-    "teacher": {"dashboard.view", "students.view", "courses.manage", "courses.view", "classes.manage",
-                "attendance.manage", "exams.manage", "circulars.manage", "video.create", "video.library",
-                "avatar.create", "chatbot.use", "mabcat.use", "messages.use", "reports.view", "tutorials.view",
-                "api.docs"},
-    "student": {"dashboard.view", "courses.view", "exams.manage", "video.library", "chatbot.use", "mabcat.use",
-                "certificates.view", "messages.use", "circulars.view", "tutorials.view"},
-    "parent": {"dashboard.view", "students.view", "fees.pay", "circulars.view", "chatbot.use", "mabcat.use",
-               "mabcat.devices", "messages.use", "reports.view", "tutorials.view"},
-    "business_owner": {"dashboard.view", "users.manage", "video.create", "video.library", "avatar.create",
-                       "campaigns.manage", "youtube.connect", "chatbot.manage", "chatbot.use", "mabcat.use",
-                       "mabcat.devices", "api.manage", "api.docs", "billing.own", "tutorials.view",
-                       "reports.view", "audit.view", "settings.org"},
-    "team_member": {"dashboard.view", "video.create", "video.library", "campaigns.manage", "chatbot.manage",
-                    "chatbot.use", "mabcat.use", "api.docs", "tutorials.view"},
-    "user": {"dashboard.view", "courses.view", "video.create", "video.library", "avatar.create", "billing.own",
-             "tutorials.view"},
+    "owner": _STUDIO | _COMMON | {
+        "users.manage", "students.manage", "students.view", "courses.manage", "courses.view", "classes.manage",
+        "attendance.manage", "exams.manage", "fees.manage", "admissions.manage", "circulars.manage", "avatar.create",
+        "youtube.connect", "chatbot.manage", "chatbot.use", "mabcat.use", "mabcat.devices", "api.manage", "api.docs",
+        "billing.own", "reports.view", "audit.view", "settings.org"},
+    "institute_admin": _COMMON | {
+        "home.office", "users.manage", "students.manage", "students.view", "classes.manage", "attendance.manage",
+        "exams.manage", "fees.manage", "admissions.manage", "circulars.manage", "chatbot.manage", "chatbot.use",
+        "mabcat.use", "reports.view", "api.docs"},
+    "teacher": _STUDIO | _COMMON | {
+        "students.view", "courses.manage", "courses.view", "classes.manage", "attendance.manage", "exams.manage",
+        "circulars.manage", "avatar.create", "chatbot.use", "mabcat.use", "reports.view", "api.docs"},
+    "student": _COMMON | {
+        "home.student", "courses.view", "exams.view", "attendance.view", "fees.view", "circulars.view", "chatbot.use",
+        "mabcat.use", "certificates.view", "reports.view"},
+    "parent": _COMMON | {
+        "home.parent", "students.view", "exams.view", "attendance.view", "fees.pay", "circulars.view", "chatbot.use",
+        "mabcat.use", "mabcat.devices", "reports.view"},
+    "business_owner": _STUDIO | _COMMON | {
+        "users.manage", "avatar.create", "campaigns.manage", "youtube.connect", "chatbot.manage", "chatbot.use",
+        "api.manage", "api.docs", "billing.own", "audit.view", "settings.org"},
+    "team_member": _STUDIO | _COMMON | {"campaigns.manage", "chatbot.manage", "chatbot.use", "api.docs"},
+    "user": _STUDIO | _COMMON | {"avatar.create", "billing.own"},
+}
+PERMISSIONS.update({
+    "home.office": "Office dashboard (students, fees, admissions)",
+    "home.student": "Student dashboard",
+    "home.parent": "Parent dashboard (child switcher)",
+    "exams.view": "See own / child's assignments and marks; hand in work",
+    "attendance.view": "See own / child's attendance",
+    "fees.view": "See own fees",
+})
+ALL = set(PERMISSIONS)
+ROLE_PERMISSIONS["admin"] = ALL
+
+# page (Flask endpoint) → permissions that open it; enforced in routes/pages.py
+PAGE_PERMS = {
+    "pages.dashboard": ("dashboard.view",),
+    "pages.studio_page": ("video.create",), "pages.news_page": ("video.create",), "pages.upload_page": ("video.create",),
+    "pages.library_page": ("video.library",), "pages.video_page": ("video.library",), "pages.history_page": ("video.library",),
+    "pages.mc_users": ("users.manage",),
+    "pages.mc_students": ("students.manage", "students.view"),
+    "pages.mc_centers": ("orgs.manage", "settings.org"),
+    "pages.mc_curriculum": ("courses.manage", "courses.view"),
+    "pages.mc_classes": ("classes.manage",),
+    "pages.mc_devices": ("mabcat.devices",),
+    "pages.mc_console": ("mabcat.use",), "pages.mc_speech": ("mabcat.use",),
+    "pages.attendance_page": ("attendance.manage", "attendance.view"),
+    "pages.exams_page": ("exams.manage", "exams.view"),
+    "pages.fees_page": ("fees.manage", "fees.pay", "fees.view"),
+    "pages.admissions_page": ("admissions.manage",),
+    "pages.circulars_page": ("circulars.manage", "circulars.view"),
+    "pages.messages_page": ("messages.use",),
+    "pages.tutorials_page": ("tutorials.view",),
+    "pages.reports_page": ("reports.view",),
+    "pages.audit_page": ("audit.view",),
+    "pages.dev_keys": ("api.manage",), "pages.dev_docs": ("api.docs", "api.manage"),
+    "pages.roles_page": ("orgs.manage",),
+    "pages.settings_page": ("settings.system",),
+}
+
+
+def can_open(role, endpoint):
+    perms = PAGE_PERMS.get(endpoint)
+    return True if perms is None else any(can(role, p) for p in perms)
+
+
+HOME = {  # landing page after sign-in
+    "admin": "pages.dashboard", "owner": "pages.dashboard", "teacher": "pages.mc_curriculum",
+    "institute_admin": "pages.mc_students", "student": "pages.exams_page", "parent": "pages.mc_students",
+    "business_owner": "pages.dashboard", "team_member": "pages.dashboard", "user": "pages.dashboard",
 }
 
 
@@ -136,36 +184,42 @@ def _studio_items():
 
 def _sections(role):
     """Sidebar sections for a role (spec §2). Labels adapt to the role."""
-    teacher, parent = role == "teacher", role == "parent"
+    teacher, parent, student = role == "teacher", role == "parent", role == "student"
+    business = role in ("business_owner", "team_member")
+    family = parent or student
     studio = _studio_items()
+    # the studio dashboard for studio roles; otherwise the role's landing page (children, office, my work)
+    home = "pages.dashboard" if can(role, "dashboard.view") else HOME.get(role, "pages.dashboard")
     return [
-        ("", [_i("Dashboard", "grid", "dashboard.view", "pages.dashboard", active="dashboard")
-              if role in ("admin", "teacher") else
-              _i("Dashboard", "grid", "dashboard.view", "pages.mc_students", mc=True, active="mc-students")]),
-        ("Users & Roles", [
-            _i("Users", "user", "users.manage", "pages.mc_users", mc=True, active="mc-users"),
+        ("", [_i("My dashboard" if student else "Dashboard", "grid", "tutorials.view", home,
+                 mc=home != "pages.dashboard", active={"pages.dashboard": "dashboard", "pages.mc_students": "mc-students",
+                                                       "pages.mc_curriculum": "mc-curriculum", "pages.exams_page": "exams"}[home])]),
+        ("Team" if business else "Users & Roles", [
+            _i("Team members" if business else "Users", "user", "users.manage", "pages.mc_users", mc=True, active="mc-users"),
             _i("Students", "book", "students.manage", "pages.mc_students", mc=True, active="mc-students"),
-            _i("Roles & permissions", "shield", "users.manage", "pages.roles_page", active="roles"),
+            _i("Roles & permissions", "shield", "orgs.manage", "pages.roles_page", active="roles"),
         ]),
         ("Organizations", [
-            _i("Institutes / Centers", "layers", "orgs.manage", "pages.mc_centers", mc=True, active="mc-centers"),
-            _i("Businesses", "layers", "orgs.manage", planned="organizations"),
+            _i("Institutes & businesses", "layers", "orgs.manage", "pages.mc_centers", mc=True, active="mc-centers"),
+            _i("Business settings" if business else "Institute settings", "settings", "settings.org", "pages.mc_centers",
+               mc=True, active="mc-centers") if role != "admin" else None,
         ]),
-        ("My classes" if teacher else "Children" if parent else "Courses & Academics", [
-            _i("My children", "book", "students.view", "pages.mc_students", mc=True, active="mc-students")
-            if parent else None,
-            _i("Student progress", "book", "students.view", "pages.mc_students", mc=True, active="mc-students")
-            if teacher else None,
+        ("My classes" if teacher else "Children" if parent else "My learning" if student else "Courses & Academics", [
+            _i("My children", "book", "students.view", "pages.mc_students", mc=True, active="mc-students") if parent else None,
+            _i("Student progress", "book", "students.view", "pages.mc_students", mc=True, active="mc-students") if teacher else None,
             _i("My classes / batches" if teacher else "Classes & batches", "grid", "classes.manage",
                "pages.mc_classes", mc=True, active="mc-classes"),
-            _i("Course content" if teacher else "Courses & curricula", "book", "courses.manage",
-               "pages.mc_curriculum", mc=True, active="mc-curriculum"),
-            _i("Assignments & exams", "edit", "students.view" if parent else "exams.manage", "pages.exams_page", mc=True, active="exams"),
-            _i("Attendance", "check-circle", "students.view" if parent else "attendance.manage", "pages.attendance_page", mc=True, active="attendance"),
-            _i("Fees & payments" if parent else "Fees & billing", "hdd",
-               "fees.pay" if parent else "fees.manage", "pages.fees_page", mc=True, active="fees"),
+            _i("My courses" if student else "Course content" if teacher else "Courses & curricula", "book",
+               "courses.view" if student else "courses.manage", "pages.mc_curriculum", mc=True, active="mc-curriculum"),
+            _i("Assignments & exams", "edit", "exams.view" if family else "exams.manage", "pages.exams_page", mc=True, active="exams"),
+            _i("Attendance", "check-circle", "attendance.view" if family else "attendance.manage", "pages.attendance_page",
+               mc=True, active="attendance"),
+            _i("Fees & payments" if parent else "My fees" if student else "Fees & billing", "hdd",
+               "fees.pay" if parent else "fees.view" if student else "fees.manage", "pages.fees_page", mc=True, active="fees"),
             _i("Admissions & enquiries", "user", "admissions.manage", "pages.admissions_page", mc=True, active="admissions"),
-            _i("Circulars", "news", "circulars.view" if parent else "circulars.manage", "pages.circulars_page", mc=True, active="circulars"),
+            _i("Circulars", "news", "circulars.view" if family else "circulars.manage", "pages.circulars_page", mc=True,
+               active="circulars"),
+            _i("Certificates", "check-circle", "certificates.view", planned="certificates"),
         ]),
         ("AI Video Studio", studio + [
             _i("News feed videos", "news", "video.create", "pages.news_page", active="news"),
@@ -177,8 +231,8 @@ def _sections(role):
         ]),
         ("Integrations", [
             _i("YouTube", "external", "youtube.connect", planned="youtube"),
-            _i("Parent bot" if parent else "Chatbot & mascot", "help",
-               "chatbot.use" if parent else "chatbot.manage", planned="chatbot"),
+            _i("Parent bot" if parent else "Study bot" if student else "Chatbot & mascot", "help",
+               "chatbot.use" if family else "chatbot.manage", planned="chatbot"),
         ]),
         ("MabCat Robotic AI", [
             _i("Teaching console", "help", "mabcat.use", "pages.mc_console", mc=True, active="mc-console"),
@@ -192,12 +246,14 @@ def _sections(role):
         ("Billing", [
             _i("Subscriptions & plans", "layers", "billing.plans", planned="plans"),
             _i("Payments & payouts", "hdd", "billing.plans", planned="payments"),
+            _i("Subscription & credits", "layers", "billing.own", planned="plans") if role != "admin" else None,
         ]),
         ("Help & Reports", [
             _i("Messages", "send", "messages.use", "pages.messages_page", mc=True, active="messages"),
             _i("Reports & analytics", "grid", "reports.view", "pages.reports_page", mc=True, active="reports"),
             _i("Audit logs", "eye", "audit.view", "pages.audit_page", mc=True, active="audit"),
-            _i("Tutorial library" if role == "admin" else "Tutorials", "play", "tutorials.view", "pages.tutorials_page", mc=True, active="tutorials"),
+            _i("Tutorial library" if role == "admin" else "Tutorials", "play", "tutorials.view", "pages.tutorials_page",
+               mc=True, active="tutorials"),
         ]),
         ("System", [
             _i("System settings", "settings", "settings.system", "pages.settings_page", active="settings"),

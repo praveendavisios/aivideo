@@ -18,7 +18,8 @@ from .. import events
 from ..db import get_db, utcnow
 from ..models import (AttendanceRecord, Center, Circular, ClassGroup, ClassMember, Enquiry, Exam, ExamResult, Invoice,
                       Message, Notification, Student, Tutorial, TutorialView, User)
-from ..security import audit, current_user, get_student_for, hash_password, require, visible_student_ids
+from ..security import (OFFICE, ROLES, STAFF, audit, current_user, get_student_for, hash_password, require,
+                        visible_student_ids)
 
 router = APIRouter(prefix="/api/v1")
 ATTENDANCE = ("present", "absent", "late", "excused")
@@ -35,10 +36,36 @@ def _day(s):
 
 
 def _class_for(db, user, class_id):
+    """A class the user runs: admin any; institute office any class of its institute; teacher their own."""
     c = db.get(ClassGroup, class_id)
-    if not c or (user.role != "admin" and c.teacher_id != user.id):
+    ok = c and (user.role == "admin" or c.teacher_id == user.id or
+                (user.role in OFFICE and user.center_id and c.center_id == user.center_id))
+    if not ok:
         raise HTTPException(404, "Class not found")
     return c
+
+
+def _my_classes(db, user):
+    if user.role == "admin":
+        return db.scalars(select(ClassGroup)).all()
+    if user.role in OFFICE:
+        return db.scalars(select(ClassGroup).where(ClassGroup.center_id == user.center_id)).all() if user.center_id else []
+    if user.role == "teacher":
+        return db.scalars(select(ClassGroup).where(ClassGroup.teacher_id == user.id)).all()
+    return []
+
+
+def _student_scope(db, user):
+    """Student ids whose fees/records this user sees (None = all)."""
+    ids = visible_student_ids(db, user)
+    return ids
+
+
+def _office_student(db, user, student_id):
+    st = db.get(Student, student_id)
+    if not st or (user.role != "admin" and st.center_id != user.center_id):
+        raise HTTPException(404, "Student not found")
+    return st
 
 
 def _members(db, class_id):
@@ -66,7 +93,7 @@ class MemberIn(BaseModel):
 
 
 @router.post("/classes/{class_id}/members", tags=["classes"])
-def add_member(class_id: str, body: MemberIn, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def add_member(class_id: str, body: MemberIn, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     c = _class_for(db, user, class_id)
     st = db.get(Student, body.student_id)
     vis = visible_student_ids(db, user)
@@ -80,7 +107,7 @@ def add_member(class_id: str, body: MemberIn, db: Session = Depends(get_db), use
 
 
 @router.delete("/classes/{class_id}/members/{student_id}", tags=["classes"])
-def remove_member(class_id: str, student_id: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def remove_member(class_id: str, student_id: str, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     c = _class_for(db, user, class_id)
     m = db.scalar(select(ClassMember).where(ClassMember.class_id == c.id, ClassMember.student_id == student_id))
     if m:
@@ -105,7 +132,7 @@ class AttendanceIn(BaseModel):
 
 @router.get("/attendance", tags=["attendance"])
 def class_attendance(class_id: str, day: str | None = None, db: Session = Depends(get_db),
-                     user=Depends(require("teacher"))):
+                     user=Depends(require(*STAFF))):
     c = _class_for(db, user, class_id)
     d = _day(day or date.today().isoformat())
     marks = {r.student_id: r for r in db.scalars(select(AttendanceRecord).where(
@@ -116,7 +143,7 @@ def class_attendance(class_id: str, day: str | None = None, db: Session = Depend
 
 
 @router.put("/attendance", tags=["attendance"])
-def mark_attendance(body: AttendanceIn, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def mark_attendance(body: AttendanceIn, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     c = _class_for(db, user, body.class_id)
     d = _day(body.day)
     roster = {s.id: s for s in _members(db, c.id)}
@@ -212,9 +239,8 @@ def _exam_for(db, user, exam_id):
 
 
 @router.get("/exams", tags=["exams"])
-def list_exams(class_id: str | None = None, db: Session = Depends(get_db), user=Depends(require("teacher"))):
-    q = select(ClassGroup) if user.role == "admin" else select(ClassGroup).where(ClassGroup.teacher_id == user.id)
-    classes = {c.id: c for c in db.scalars(q)}
+def list_exams(class_id: str | None = None, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
+    classes = {c.id: c for c in _my_classes(db, user)}
     ids = [class_id] if class_id else list(classes)
     if class_id and class_id not in classes:
         raise HTTPException(404, "Class not found")
@@ -229,7 +255,7 @@ def list_exams(class_id: str | None = None, db: Session = Depends(get_db), user=
 
 
 @router.post("/exams", tags=["exams"])
-def create_exam(body: ExamIn, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def create_exam(body: ExamIn, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     c = _class_for(db, user, body.class_id)
     if body.kind not in EXAM_KINDS:
         raise HTTPException(400, f"kind must be one of {EXAM_KINDS}")
@@ -244,7 +270,7 @@ def create_exam(body: ExamIn, db: Session = Depends(get_db), user=Depends(requir
 
 
 @router.patch("/exams/{exam_id}", tags=["exams"])
-def edit_exam(exam_id: str, body: ExamEdit, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def edit_exam(exam_id: str, body: ExamEdit, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     e = _exam_for(db, user, exam_id)
     for k in ("title", "description", "max_marks"):
         if getattr(body, k) is not None:
@@ -256,7 +282,7 @@ def edit_exam(exam_id: str, body: ExamEdit, db: Session = Depends(get_db), user=
 
 
 @router.delete("/exams/{exam_id}", tags=["exams"])
-def delete_exam(exam_id: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def delete_exam(exam_id: str, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     e = _exam_for(db, user, exam_id)
     audit(db, user.id, "exam.delete", e.id, title=e.title)
     db.delete(e)
@@ -265,7 +291,7 @@ def delete_exam(exam_id: str, db: Session = Depends(get_db), user=Depends(requir
 
 
 @router.get("/exams/{exam_id}/results", tags=["exams"])
-def exam_results(exam_id: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def exam_results(exam_id: str, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     e = _exam_for(db, user, exam_id)
     res = {r.student_id: r for r in db.scalars(select(ExamResult).where(ExamResult.exam_id == e.id))}
     rows = []
@@ -277,7 +303,7 @@ def exam_results(exam_id: str, db: Session = Depends(get_db), user=Depends(requi
 
 
 @router.put("/exams/{exam_id}/results", tags=["exams"])
-def grade_exam(exam_id: str, body: ResultsIn, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def grade_exam(exam_id: str, body: ResultsIn, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     e = _exam_for(db, user, exam_id)
     roster = {s.id: s for s in _members(db, e.class_id)}
     graded = []
@@ -320,8 +346,8 @@ def student_exams(student_id: str, db: Session = Depends(get_db), user=Depends(c
 
 @router.post("/exams/{exam_id}/submit", tags=["exams"])
 def submit_exam(exam_id: str, body: SubmitIn, db: Session = Depends(get_db), user=Depends(current_user)):
-    """Hand in work for a child (parents) — students do not have their own sign-in yet."""
-    st = get_student_for(db, user, body.student_id, write=True)
+    """Hand in work: the student themself, or a parent for their child."""
+    st = get_student_for(db, user, body.student_id, write=True, allow_self=True)
     e = db.get(Exam, exam_id)
     if not e or e.class_id not in _class_ids_of_students(db, {st.id}):
         raise HTTPException(404, "Not found")
@@ -362,10 +388,11 @@ def _inv_out(i, st=None):
 
 @router.get("/invoices", tags=["fees"])
 def list_invoices(status: str | None = None, student_id: str | None = None, db: Session = Depends(get_db),
-                  user=Depends(require("parent"))):
+                  user=Depends(require("parent", "student", *OFFICE))):
     q = select(Invoice).order_by(Invoice.created_at.desc())
-    if user.role != "admin":  # parents: own children only
-        q = q.where(Invoice.student_id.in_(_child_ids(db, user) or {""}))
+    scope = _student_scope(db, user)  # parents: children · student: self · office: its institute
+    if scope is not None:
+        q = q.where(Invoice.student_id.in_(scope or {""}))
     if status:
         q = q.where(Invoice.status == status)
     if student_id:
@@ -382,11 +409,14 @@ def list_invoices(status: str | None = None, student_id: str | None = None, db: 
 
 
 @router.post("/invoices", tags=["fees"])
-def create_invoices(body: InvoiceIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def create_invoices(body: InvoiceIn, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
     ids = set(body.student_ids)
     if body.class_id:
+        _class_for(db, user, body.class_id)
         ids |= {s.id for s in _members(db, body.class_id)}
     students = db.scalars(select(Student).where(Student.id.in_(ids))).all() if ids else []
+    if user.role != "admin" and any(s.center_id != user.center_id for s in students):
+        raise HTTPException(404, "Student not found")
     if not students:
         raise HTTPException(400, "Choose at least one student or a class with students")
     due = _day(body.due_date) if body.due_date else ""
@@ -407,11 +437,12 @@ def create_invoices(body: InvoiceIn, db: Session = Depends(get_db), user=Depends
 
 
 @router.post("/invoices/{invoice_id}/payments", tags=["fees"])
-def record_payment(invoice_id: str, body: PaymentIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def record_payment(invoice_id: str, body: PaymentIn, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
     """Record a payment received at the office (cash, UPI, bank…). Online gateway payments are not connected yet."""
     i = db.get(Invoice, invoice_id)
     if not i:
         raise HTTPException(404, "Invoice not found")
+    _office_student(db, user, i.student_id)
     if i.status != "due":
         raise HTTPException(409, f"Invoice is {i.status}")
     if body.method not in PAY_METHODS:
@@ -433,10 +464,11 @@ def record_payment(invoice_id: str, body: PaymentIn, db: Session = Depends(get_d
 
 
 @router.post("/invoices/{invoice_id}/cancel", tags=["fees"])
-def cancel_invoice(invoice_id: str, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def cancel_invoice(invoice_id: str, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
     i = db.get(Invoice, invoice_id)
     if not i:
         raise HTTPException(404, "Invoice not found")
+    _office_student(db, user, i.student_id)
     if i.paid_amount:
         raise HTTPException(409, "Invoice has payments; it cannot be cancelled")
     i.status = "cancelled"
@@ -478,6 +510,13 @@ class ConvertIn(BaseModel):
     class_id: str | None = None
 
 
+def _enquiry_for(db, user, enquiry_id):
+    e = db.get(Enquiry, enquiry_id)
+    if not e or (user.role != "admin" and e.center_id != user.center_id):
+        raise HTTPException(404, "Enquiry not found")
+    return e
+
+
 def _enq_out(e):
     return {"id": e.id, "name": e.name, "phone": e.phone, "email": e.email, "child_name": e.child_name,
             "interest": e.interest, "source": e.source, "status": e.status, "assigned_to": e.assigned_to,
@@ -492,23 +531,30 @@ def _new_enquiry(db, body, actor):
                 interest=body.interest, source=body.source[:40] or "walk-in", center_id=body.center_id,
                 followups=[{"at": utcnow().isoformat(timespec="seconds"), "by": actor, "note": body.note}] if body.note else [])
     db.add(e)
-    admins = db.scalars(select(User.id).where(User.role == "admin", User.active.is_(True))).all()
+    admins = list(db.scalars(select(User.id).where(User.role == "admin", User.active.is_(True))))
+    if body.center_id:
+        admins += list(db.scalars(select(User.id).where(User.center_id == body.center_id, User.role.in_(OFFICE))))
     events.notify(db, admins, "lead.created", f"New enquiry: {body.name}", body.interest or body.source, "/admissions")
     return e
 
 
 @router.get("/enquiries", tags=["admissions"])
-def list_enquiries(status: str | None = None, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def list_enquiries(status: str | None = None, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
     q = select(Enquiry).order_by(Enquiry.updated_at.desc())
+    sq = select(Enquiry.status)
+    if user.role != "admin":
+        q, sq = q.where(Enquiry.center_id == user.center_id), sq.where(Enquiry.center_id == user.center_id)
     if status:
         q = q.where(Enquiry.status == status)
     rows = db.scalars(q.limit(1000)).all()
-    allrows = db.scalars(select(Enquiry.status)).all()
+    allrows = db.scalars(sq).all()
     return {"enquiries": [_enq_out(e) for e in rows], "by_status": {s: allrows.count(s) for s in ENQUIRY_STATUS}}
 
 
 @router.post("/enquiries", tags=["admissions"])
-def create_enquiry(body: EnquiryIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def create_enquiry(body: EnquiryIn, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
+    if user.role != "admin":
+        body.center_id = user.center_id
     e = _new_enquiry(db, body, user.id)
     audit(db, user.id, "enquiry.create", body.name)
     db.commit()
@@ -538,15 +584,17 @@ def public_enquiry(body: EnquiryIn, request: Request, db: Session = Depends(get_
 
 
 @router.patch("/enquiries/{enquiry_id}", tags=["admissions"])
-def edit_enquiry(enquiry_id: str, body: EnquiryEdit, db: Session = Depends(get_db), user=Depends(require("admin"))):
-    e = db.get(Enquiry, enquiry_id)
-    if not e:
-        raise HTTPException(404, "Enquiry not found")
+def edit_enquiry(enquiry_id: str, body: EnquiryEdit, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
+    e = _enquiry_for(db, user, enquiry_id)
     if body.status is not None:
         if body.status not in ENQUIRY_STATUS:
             raise HTTPException(400, f"status must be one of {ENQUIRY_STATUS}")
         e.status = body.status
     if body.assigned_to is not None:
+        if body.assigned_to:
+            a = db.get(User, body.assigned_to)
+            if not a or (user.role != "admin" and a.center_id != user.center_id):
+                raise HTTPException(400, "Assign the enquiry to someone in your institute")
         e.assigned_to = body.assigned_to or None
         if e.assigned_to:
             events.notify(db, [e.assigned_to], "lead.assigned", f"Enquiry assigned to you: {e.name}", e.interest, "/admissions")
@@ -558,10 +606,8 @@ def edit_enquiry(enquiry_id: str, body: EnquiryEdit, db: Session = Depends(get_d
 
 
 @router.post("/enquiries/{enquiry_id}/followups", tags=["admissions"])
-def add_followup(enquiry_id: str, body: FollowupIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
-    e = db.get(Enquiry, enquiry_id)
-    if not e:
-        raise HTTPException(404, "Enquiry not found")
+def add_followup(enquiry_id: str, body: FollowupIn, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
+    e = _enquiry_for(db, user, enquiry_id)
     e.followups = [*(e.followups or []), {"at": utcnow().isoformat(timespec="seconds"), "by": user.name or user.email,
                                           "note": body.note, "next_date": _day(body.next_date) if body.next_date else ""}]
     if body.status:
@@ -575,11 +621,9 @@ def add_followup(enquiry_id: str, body: FollowupIn, db: Session = Depends(get_db
 
 
 @router.post("/enquiries/{enquiry_id}/convert", tags=["admissions"])
-def convert_enquiry(enquiry_id: str, body: ConvertIn, db: Session = Depends(get_db), user=Depends(require("admin"))):
+def convert_enquiry(enquiry_id: str, body: ConvertIn, db: Session = Depends(get_db), user=Depends(require(*OFFICE))):
     """Turn an enquiry into a student linked to a parent account (created when it does not exist yet)."""
-    e = db.get(Enquiry, enquiry_id)
-    if not e:
-        raise HTTPException(404, "Enquiry not found")
+    e = _enquiry_for(db, user, enquiry_id)
     if e.student_id:
         raise HTTPException(409, "Already converted")
     email = body.parent_email.strip().lower()
@@ -592,11 +636,11 @@ def convert_enquiry(enquiry_id: str, body: ConvertIn, db: Session = Depends(get_
     if not parent:
         temp_password = secrets.token_urlsafe(9)
         parent = User(email=email, name=body.parent_name or e.name, role="parent",
-                      password_hash=hash_password(temp_password), center_id=e.center_id)
+                      password_hash=hash_password(temp_password), center_id=e.center_id or (user.center_id if user.role != "admin" else None))
         db.add(parent)
         db.flush()
     st = Student(parent_id=parent.id, display_name=(e.child_name or e.name).split()[0][:60], grade=body.grade,
-                 center_id=e.center_id)
+                 center_id=e.center_id or (user.center_id if user.role != "admin" else None))
     db.add(st)
     db.flush()
     if body.class_id:
@@ -625,11 +669,11 @@ def _circ_out(c, author=""):
 
 def _circular_recipients(db, c):
     if c.audience == "class":
-        return [s.parent_id for s in _members(db, c.class_id)]
+        return [x for s in _members(db, c.class_id) for x in (s.parent_id, s.user_id) if x]
     users = select(User.id).where(User.active.is_(True))
     if c.center_id:
         users = users.where(User.center_id == c.center_id)
-    parents = set(db.scalars(users.where(User.role == "parent")))
+    parents = set(db.scalars(users.where(User.role.in_(("parent", "student")))))
     if c.center_id:  # parents are linked to a center through their children too
         parents |= set(db.scalars(select(Student.parent_id).where(Student.center_id == c.center_id)))
     teachers = set(db.scalars(users.where(User.role == "teacher")))
@@ -640,27 +684,32 @@ def _circular_recipients(db, c):
 def list_circulars(db: Session = Depends(get_db), user=Depends(current_user)):
     q = select(Circular).order_by(Circular.created_at.desc()).limit(300)
     rows = db.scalars(q).all()
-    if user.role == "teacher":
+    if user.role in OFFICE:
+        rows = [c for c in rows if c.center_id == user.center_id or (not c.center_id and c.audience in ("all", "teachers"))]
+    elif user.role == "teacher":
         mine = set(db.scalars(select(ClassGroup.id).where(ClassGroup.teacher_id == user.id)))
         rows = [c for c in rows if c.created_by == user.id or (c.audience == "class" and c.class_id in mine) or
                 (c.audience in ("all", "teachers") and (not c.center_id or c.center_id == user.center_id))]
-    elif user.role == "parent":
-        kids = db.scalars(select(Student).where(Student.parent_id == user.id)).all()
+    elif user.role in ("parent", "student"):
+        col = Student.parent_id if user.role == "parent" else Student.user_id
+        kids = db.scalars(select(Student).where(col == user.id)).all()
         centers = {k.center_id for k in kids if k.center_id} | ({user.center_id} if user.center_id else set())
         cls = _class_ids_of_students(db, {k.id for k in kids})
         rows = [c for c in rows if (c.audience == "class" and c.class_id in cls) or
                 (c.audience in ("all", "parents") and (not c.center_id or c.center_id in centers))]
+    elif user.role != "admin":
+        rows = []  # business and individual accounts have no circulars
     authors = {u.id: (u.name or u.email) for u in db.scalars(select(User).where(User.id.in_({c.created_by for c in rows})))} if rows else {}
     return [_circ_out(c, authors.get(c.created_by, "")) for c in rows]
 
 
 @router.post("/circulars", tags=["circulars"])
-def create_circular(body: CircularIn, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def create_circular(body: CircularIn, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     if body.audience not in ("all", "parents", "teachers", "class"):
         raise HTTPException(400, "audience must be all, parents, teachers or class")
     if user.role == "teacher" and body.audience != "class":
         raise HTTPException(403, "Teachers post circulars to their own classes")
-    center = body.center_id
+    center = body.center_id if user.role == "admin" else user.center_id
     if body.audience == "class":
         if not body.class_id:
             raise HTTPException(400, "Choose a class")
@@ -678,9 +727,10 @@ def create_circular(body: CircularIn, db: Session = Depends(get_db), user=Depend
 
 
 @router.delete("/circulars/{circular_id}", tags=["circulars"])
-def delete_circular(circular_id: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def delete_circular(circular_id: str, db: Session = Depends(get_db), user=Depends(require(*STAFF))):
     c = db.get(Circular, circular_id)
-    if not c or (user.role != "admin" and c.created_by != user.id):
+    if not c or (user.role != "admin" and c.created_by != user.id and
+                 not (user.role in OFFICE and c.center_id and c.center_id == user.center_id)):
         raise HTTPException(404, "Not found")
     db.delete(c)
     audit(db, user.id, "circular.delete", circular_id)
@@ -699,6 +749,15 @@ def _contacts(db, user):
     if user.role == "admin":
         return db.scalars(select(User).where(User.active.is_(True), User.id != user.id)).all()
     ids = set(db.scalars(select(User.id).where(User.role == "admin", User.active.is_(True))))
+    if user.role in OFFICE or user.role in ("business_owner", "team_member"):
+        if user.center_id:  # everyone in the same organization
+            ids |= set(db.scalars(select(User.id).where(User.center_id == user.center_id)))
+            if user.role in OFFICE:  # parents linked through their children
+                ids |= set(db.scalars(select(Student.parent_id).where(Student.center_id == user.center_id)))
+    elif user.role == "student":
+        mine = db.scalars(select(Student).where(Student.user_id == user.id)).all()
+        cls = _class_ids_of_students(db, {k.id for k in mine})
+        ids |= set(db.scalars(select(ClassGroup.teacher_id).where(ClassGroup.id.in_(cls)))) if cls else set()
     if user.role == "teacher":
         vis = visible_student_ids(db, user) or set()
         ids |= set(db.scalars(select(Student.parent_id).where(Student.id.in_(vis)))) if vis else set()
@@ -834,7 +893,7 @@ def list_tutorials(page: str | None = None, db: Session = Depends(get_db), user=
 def _check_tutorial(body):
     if not body.url.startswith(("https://", "http://", "/media/video/")):
         raise HTTPException(400, "Video URL must start with https:// (or pick a library video)")
-    body.roles = [r for r in body.roles if r in ("admin", "teacher", "parent")]
+    body.roles = [r for r in body.roles if r in ROLES]
 
 
 @router.post("/tutorials", tags=["tutorials"])
@@ -889,17 +948,19 @@ def reports_overview(days: int = 30, db: Session = Depends(get_db), user=Depends
     if user.role == "admin":
         classes = db.scalars(select(ClassGroup)).all()
         student_ids = None
-    elif user.role == "teacher":
-        classes = db.scalars(select(ClassGroup).where(ClassGroup.teacher_id == user.id)).all()
+    elif user.role in STAFF:
+        classes = _my_classes(db, user)
         student_ids = {m.student_id for c in classes for m in db.scalars(select(ClassMember).where(ClassMember.class_id == c.id))}
-    else:
-        student_ids = _child_ids(db, user)
+        if user.role in OFFICE:
+            student_ids |= visible_student_ids(db, user)
+    else:  # parent → children, student → self, business / individual → none
+        student_ids = visible_student_ids(db, user)
         cls = _class_ids_of_students(db, student_ids)
         classes = db.scalars(select(ClassGroup).where(ClassGroup.id.in_(cls))).all() if cls else []
     att_q = select(AttendanceRecord).where(AttendanceRecord.day >= since)
     if user.role != "admin":
         att_q = att_q.where(AttendanceRecord.class_id.in_([c.id for c in classes] or [""]))
-    if user.role == "parent":
+    if user.role not in ("admin", *STAFF):
         att_q = att_q.where(AttendanceRecord.student_id.in_(student_ids or {""}))
     att = db.scalars(att_q).all()
     per_class = []
@@ -909,7 +970,7 @@ def reports_overview(days: int = 30, db: Session = Depends(get_db), user=Depends
         pcts = []
         for e in exams:
             rq = select(ExamResult).where(ExamResult.exam_id == e.id, ExamResult.marks.is_not(None))
-            if user.role == "parent":
+            if user.role not in ("admin", *STAFF):
                 rq = rq.where(ExamResult.student_id.in_(student_ids or {""}))
             pcts += [100 * r.marks / e.max_marks for r in db.scalars(rq)]
         per_class.append({"class_id": c.id, "class": c.name, "students": len(_members(db, c.id)),
@@ -917,20 +978,23 @@ def reports_overview(days: int = 30, db: Session = Depends(get_db), user=Depends
                           "average_pct": round(sum(pcts) / len(pcts), 1) if pcts else None})
     out = {"since": since, "role": user.role, "attendance": _attendance_summary(att), "classes": per_class,
            "students": len(student_ids) if student_ids is not None else db.query(Student).count()}
-    if user.role in ("admin", "parent"):
+    if user.role in ("admin", "parent", "student", *OFFICE):
         inv_q = select(Invoice).where(Invoice.status != "cancelled")
-        if user.role == "parent":
+        if user.role != "admin":
             inv_q = inv_q.where(Invoice.student_id.in_(student_ids or {""}))
         inv = db.scalars(inv_q).all()
         out["fees"] = {"billed": round(sum(i.amount for i in inv), 2), "collected": round(sum(i.paid_amount for i in inv), 2),
                        "outstanding": round(sum(i.amount - i.paid_amount for i in inv if i.status == "due"), 2),
                        "overdue": sum(1 for i in inv if i.status == "due" and i.due_date and i.due_date < date.today().isoformat())}
-    if user.role == "admin":
-        st = db.scalars(select(Enquiry.status)).all()
+    if user.role in ("admin", *OFFICE):
+        eq = select(Enquiry.status)
+        if user.role != "admin":
+            eq = eq.where(Enquiry.center_id == user.center_id)
+        st = db.scalars(eq).all()
         out["enquiries"] = {s: st.count(s) for s in ENQUIRY_STATUS}
         conv = st.count("converted")
         out["enquiries"]["conversion_pct"] = round(100 * conv / len(st), 1) if st else None
-    if user.role == "parent":
-        kids = db.scalars(select(Student).where(Student.parent_id == user.id)).all()
+    if user.role in ("parent", "student"):
+        kids = db.scalars(select(Student).where(Student.id.in_(student_ids or {""}))).all()
         out["children"] = [{**_st(k), "attendance": _attendance_summary([r for r in att if r.student_id == k.id])} for k in kids]
     return out

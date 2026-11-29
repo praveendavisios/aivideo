@@ -14,6 +14,30 @@ VIDEO_JSON = ("config", "script")
 JOB_JSON = ("params",)
 
 
+# ------------------------------------------------------------- workspaces
+def current_workspace():
+    """The workspace of the signed-in user, or None (= everything) for the Super Admin and background workers.
+
+    Set per request by the app (flask.g.workspace). Each organization (institute / business) shares one
+    workspace; individuals have their own.
+    """
+    try:
+        from flask import g, has_request_context
+        return getattr(g, "workspace", None) if has_request_context() else None
+    except Exception:
+        return None
+
+
+def _ws(alias=""):
+    ws = current_workspace()
+    return ("1=1", ()) if ws is None else (f"{alias}workspace=?", (ws,))
+
+
+def _visible(row):
+    ws = current_workspace()
+    return row if row is None or ws is None or row["workspace"] == ws else None
+
+
 # ----------------------------------------------------------------- videos
 def create_video(video_type, source_type, title="", description="", prompt="",
                  config=None, status="draft", **extra):
@@ -22,6 +46,7 @@ def create_video(video_type, source_type, title="", description="", prompt="",
         "title": title, "description": description, "video_type": video_type,
         "source_type": source_type, "status": status, "prompt": prompt,
         "config": json.dumps(config or {}), "created_at": ts, "updated_at": ts,
+        "workspace": current_workspace(),
     }
     cols.update(extra)
     keys = ",".join(cols)
@@ -30,7 +55,7 @@ def create_video(video_type, source_type, title="", description="", prompt="",
 
 
 def get_video(video_id):
-    return db.row_to_dict(db.query("SELECT * FROM videos WHERE id=?", (video_id,), one=True), VIDEO_JSON)
+    return db.row_to_dict(_visible(db.query("SELECT * FROM videos WHERE id=?", (video_id,), one=True)), VIDEO_JSON)
 
 
 UPDATABLE_VIDEO = {
@@ -78,7 +103,8 @@ SORTS = {
 
 def list_videos(filter_name="all", search="", sort="newest", page=1, per_page=12, video_type=None):
     where, args = LIBRARY_FILTERS.get(filter_name, LIBRARY_FILTERS["all"])
-    clauses, params = [where], list(args)
+    wsq, wsa = _ws()
+    clauses, params = [where, wsq], list(args) + list(wsa)
     if video_type:
         clauses.append("video_type=?")
         params.append(video_type)
@@ -120,15 +146,23 @@ def create_job(kind, video_id=None, params=None, summary="", status="queued",
     key = dedupe_key(kind, video_id, params)
     ts = db.now_iso()
     return db.execute(
-        "INSERT INTO jobs (video_id,kind,status,params,summary,dedupe_key,parent_job_id,retry_of,created_at,log)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO jobs (video_id,kind,status,params,summary,dedupe_key,parent_job_id,retry_of,created_at,log,workspace)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (video_id, kind, status, json.dumps(params), summary[:500], key, parent_job_id, retry_of, ts,
-         f"[{ts}] Job created ({status})\n"),
+         f"[{ts}] Job created ({status})\n", _job_workspace(video_id)),
     )
 
 
+def _job_workspace(video_id):
+    ws = current_workspace()
+    if ws is None and video_id:  # created by a worker / admin: inherit the video's workspace
+        row = db.query("SELECT workspace FROM videos WHERE id=?", (video_id,), one=True)
+        ws = row["workspace"] if row else None
+    return ws
+
+
 def get_job(job_id):
-    return db.row_to_dict(db.query("SELECT * FROM jobs WHERE id=?", (job_id,), one=True), JOB_JSON)
+    return db.row_to_dict(_visible(db.query("SELECT * FROM jobs WHERE id=?", (job_id,), one=True)), JOB_JSON)
 
 
 def update_job(job_id, **fields):
@@ -165,7 +199,8 @@ def release_children(parent_job_id, parent_ok):
 
 
 def list_jobs(status=None, kind=None, search="", page=1, per_page=20, video_id=None, active_only=False):
-    clauses, params = ["1=1"], []
+    wsq, wsa = _ws("j.")
+    clauses, params = [wsq], list(wsa)
     if active_only:
         clauses.append(f"j.status IN {JOB_ACTIVE}")
     if status:
@@ -226,7 +261,11 @@ def set_setting(key, value):
 
 # ------------------------------------------------------------------ stats
 def dashboard_stats():
-    q = lambda sql, a=(): db.query(sql, a, one=True)["c"]  # noqa: E731
+    wsq, wsa = _ws()
+
+    def q(sql, a=()):
+        sql = sql.replace("FROM videos", f"FROM videos WHERE {wsq} AND 1=1", 1).replace("AND 1=1 WHERE", "AND")
+        return db.query(sql, (*wsa, *a), one=True)["c"]
     today = datetime.now(timezone.utc).date().isoformat()
     return {
         "total": q("SELECT COUNT(*) c FROM videos"),
@@ -242,7 +281,8 @@ def dashboard_stats():
 
 
 def job_status_counts():
-    rows = db.query("SELECT status, COUNT(*) c FROM jobs GROUP BY status")
+    wsq, wsa = _ws()
+    rows = db.query(f"SELECT status, COUNT(*) c FROM jobs WHERE {wsq} GROUP BY status", wsa)
     counts = {s: 0 for s in JOB_STATUSES}
     counts.update({r["status"]: r["c"] for r in rows})
     return counts
@@ -251,8 +291,8 @@ def job_status_counts():
 def daily_counts(days=14):
     start = (datetime.now(timezone.utc).date() - timedelta(days=days - 1))
     rows = db.query(
-        "SELECT substr(created_at,1,10) d, COUNT(*) c FROM videos WHERE substr(created_at,1,10)>=? GROUP BY d",
-        (start.isoformat(),),
+        f"SELECT substr(created_at,1,10) d, COUNT(*) c FROM videos WHERE substr(created_at,1,10)>=? AND {_ws()[0]} GROUP BY d",
+        (start.isoformat(), *_ws()[1]),
     )
     by_day = {r["d"]: r["c"] for r in rows}
     out = []
@@ -263,7 +303,8 @@ def daily_counts(days=14):
 
 
 def type_counts():
-    rows = db.query("SELECT video_type, COUNT(*) c FROM videos GROUP BY video_type")
+    wsq, wsa = _ws()
+    rows = db.query(f"SELECT video_type, COUNT(*) c FROM videos WHERE {wsq} GROUP BY video_type", wsa)
     counts = {t: 0 for t in VIDEO_TYPES}
     counts.update({r["video_type"]: r["c"] for r in rows})
     return counts
