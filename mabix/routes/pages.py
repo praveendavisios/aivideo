@@ -1,7 +1,7 @@
 """Server-rendered pages. Data is loaded client-side from /api."""
 from flask import Blueprint, abort, redirect, render_template, session, url_for
 
-from .. import auth, repo
+from .. import auth, navigation, repo
 from ..pipelines import studio
 
 bp = Blueprint("pages", __name__)
@@ -136,6 +136,28 @@ def video_page(video_id):
 @auth.role_required(*STUDIO)
 def history_page():
     return render_template("history.html", active="history")
+
+
+@bp.route("/roles")
+@auth.role_required("admin")
+def roles_page():
+    return render_template("roles.html", active="roles", roles=navigation.ROLES, matrix=navigation.matrix(),
+                           menus={r: navigation.menu(r, auth.mabcat_enabled()) for r in navigation.ROLES})
+
+
+@bp.route("/audit")
+@auth.role_required("admin")
+def audit_page():
+    return _mabcat_page("mabcat/audit.html", "audit")
+
+
+@bp.route("/planned/<slug>")
+def planned_page(slug):
+    if slug not in navigation.PLANNED:
+        abort(404)
+    title, icon, text, section = navigation.PLANNED[slug]
+    return render_template("planned.html", active="planned-" + slug, title=title, icon_name=icon, text=text,
+                           section=section)
 
 
 @bp.route("/settings")

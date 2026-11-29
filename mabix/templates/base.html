@@ -22,54 +22,29 @@
     <a class="brand" href="{{ url_for('pages.home_for_role') }}" aria-label="Mabix AI home">
       <img src="{{ logo_url }}" alt="Mabix AI" class="brand-logo" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="wordmark" hidden>Mabix<b>AI</b></span>
     </a>
-    {% set R = user_role %}{% set STUDIO = R in ('admin', 'teacher') %}{% set MC = mabcat_enabled %}
     <nav class="nav">
-      {% if STUDIO %}<a href="{{ url_for('pages.dashboard') }}" class="{{ 'active' if active == 'dashboard' }}">{{ icon('grid') }} Dashboard</a>{% endif %}
-
-      {% if MC %}
-      <div class="nav-label">Users</div>
-      {% if R == 'admin' %}<a href="{{ url_for('pages.mc_users') }}" class="{{ 'active' if active == 'mc-users' }}">{{ icon('user') }} Users</a>{% endif %}
-      <a href="{{ url_for('pages.mc_students') }}" class="{{ 'active' if active == 'mc-students' }}">{{ icon('book') }} {{ 'My children' if R == 'parent' else 'Students' }}</a>
-      {% if R == 'admin' %}<a href="{{ url_for('pages.mc_centers') }}" class="{{ 'active' if active == 'mc-centers' }}">{{ icon('layers') }} Centers</a>{% endif %}
-      {% endif %}
-
-      {% if STUDIO %}
-      <div class="nav-label">Videos</div>
-      <button class="nav-group" type="button" aria-expanded="true" aria-controls="nav-studio" data-group="studio">
-        {{ icon('sparkles') }} AI Video Studio {{ icon('chev', 'sm chev') }}
+      {% for sec in nav_menu(active|default('')) %}
+      {% if sec.label %}
+      {% set sid = 'nav-sec-' ~ loop.index %}
+      <button class="nav-group nav-section" type="button" aria-expanded="true" aria-controls="{{ sid }}" data-group="{{ sec.label|lower|replace(' ', '-')|replace('&', 'and') }}">
+        {{ sec.label }} {{ icon('chev', 'sm chev') }}
       </button>
-      <div class="nav-sub" id="nav-studio">
-        {% for key, m in studio_modules.items() %}
-        <a href="{{ url_for('pages.studio_page', module=key) }}" class="{{ 'active' if active == 'studio-' ~ key }}">{{ icon(m.icon, 'sm') }} {{ m.label }}</a>
+      <div class="nav-items" id="{{ sid }}">
+      {% else %}<div class="nav-items">{% endif %}
+        {% for it in sec.entries %}
+        <a href="{{ it.url }}" class="{{ 'active' if it.active }}{{ ' planned' if it.planned }}"{% if it.external %} target="_blank" rel="noopener"{% endif %}{% if it.planned %} title="Planned — not built yet"{% endif %}>
+          {{ icon(it.icon, 'sm' if sec.label else '') }} <span class="nav-text">{{ it.label }}</span>
+          {% if it.planned %}<span class="nav-lock" aria-label="planned">{{ icon('lock', 'sm') }}</span>{% elif it.external %}{{ icon('external', 'sm nav-ext') }}{% endif %}
+          {% if it.key == 'history' %}<span class="badge info live" id="nav-active" hidden style="margin-left:auto"><span class="dot"></span><span></span></span>{% endif %}
+        </a>
         {% endfor %}
       </div>
-      <a href="{{ url_for('pages.news_page') }}" class="{{ 'active' if active == 'news' }}">{{ icon('news') }} News Feed Videos</a>
-      <a href="{{ url_for('pages.upload_page') }}" class="{{ 'active' if active == 'upload' }}">{{ icon('upload') }} Direct Upload</a>
-      <a href="{{ url_for('pages.library_page') }}" class="{{ 'active' if active == 'library' }}">{{ icon('library') }} Video Library</a>
-      <a href="{{ url_for('pages.history_page') }}" class="{{ 'active' if active == 'history' }}">{{ icon('clock') }} Generation History
-        <span class="badge info live" id="nav-active" hidden style="margin-left:auto"><span class="dot"></span><span></span></span></a>
-      {% endif %}
-
-      {% if MC %}
-      <div class="nav-label">Curriculum</div>
-      <a href="{{ url_for('pages.mc_curriculum') }}" class="{{ 'active' if active == 'mc-curriculum' }}">{{ icon('book') }} Curricula & lessons</a>
-      {% if R in ('admin', 'teacher') %}<a href="{{ url_for('pages.mc_classes') }}" class="{{ 'active' if active == 'mc-classes' }}">{{ icon('grid') }} Classes</a>{% endif %}
-
-      <div class="nav-label">Mab Cat</div>
-      <a href="{{ url_for('pages.mc_console') }}" class="{{ 'active' if active == 'mc-console' }}">{{ icon('help') }} Teaching console</a>
-      <a href="{{ url_for('pages.mc_speech') }}" class="{{ 'active' if active == 'mc-speech' }}">{{ icon('mic') }} Speech console</a>
-      {% if R in ('admin', 'parent') %}<a href="{{ url_for('pages.mc_devices') }}" class="{{ 'active' if active == 'mc-devices' }}">{{ icon('cpu') }} Robot devices</a>{% endif %}
-      {% endif %}
-
-      {% if R == 'admin' %}
-      <div class="nav-label">System</div>
-      <a href="{{ url_for('pages.settings_page') }}" class="{{ 'active' if active == 'settings' }}">{{ icon('settings') }} Settings</a>
-      {% endif %}
+      {% endfor %}
     </nav>
     <div class="sidebar-foot">
       <div class="profile">
         <div class="avatar" aria-hidden="true">{{ admin_name[:1] }}</div>
-        <div class="who"><b>{{ admin_name }}</b><span class="subtle">{{ {'admin': 'Administrator', 'teacher': 'Teacher', 'parent': 'Parent'}.get(user_role, user_role) }}</span></div>
+        <div class="who"><b>{{ admin_name }}</b><span class="subtle">{{ role_label }}</span></div>
         <form method="post" action="{{ url_for('auth.logout') }}" data-confirm-logout>
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="btn ghost sm icon-only" title="Sign out" aria-label="Sign out">{{ icon('logout', 'sm') }}</button>
@@ -86,6 +61,8 @@
         <h1 style="font-size:17px">{% block heading %}{{ self.title() }}{% endblock %}</h1>
       </div>
       <a class="badge info live" id="top-active" href="{{ url_for('pages.history_page') }}" hidden><span class="dot"></span><span></span></a>
+      <a class="btn ghost icon-only" href="{{ url_for('pages.planned_page', slug='notifications') }}" title="Notifications" aria-label="Notifications">{{ icon('bell') }}</a>
+      <a class="btn ghost icon-only" href="{{ url_for('pages.planned_page', slug='tutorials') }}" title="Help & tutorials" aria-label="Help and tutorials">{{ icon('help') }}</a>
       <button class="btn ghost icon-only" type="button" id="theme-toggle" aria-label="Toggle dark mode">
         <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
       </button>

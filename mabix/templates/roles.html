@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Roles & permissions{% endblock %}
+{% block crumb %}Users & Roles{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">Menus are built from these permissions: a role sees a menu entry only if it holds that entry's permission.
+  Roles marked <b>planned</b> are defined but cannot sign in yet. Accounts today use Super Admin, Teacher or Parent (create them under Users).</p></div></div>
+<div class="filters" id="roleTabs" style="margin-bottom:14px">
+  {% for key, r in roles.items() %}<button class="pill{{ ' on' if loop.first }}" data-role="{{ key }}">{{ r[0] }}{% if not r[2] %} · planned{% endif %}</button>{% endfor %}
+</div>
+<div class="grid-2" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:16px;align-items:start">
+  <div class="card card-pad">
+    <h2 style="margin-bottom:10px">Sidebar</h2>
+    {% for key, secs in menus.items() %}
+    <div class="role-menu" data-menu="{{ key }}"{% if not loop.first %} hidden{% endif %}>
+      {% for sec in secs %}{% if sec.label %}<div class="nav-label" style="margin-top:10px">{{ sec.label }}</div>{% endif %}
+      <ul class="role-menu-list">{% for it in sec.entries %}<li>{{ icon(it.icon, 'sm') }} {{ it.label }}{% if it.planned %} <span class="subtle">{{ icon('lock', 'sm') }}</span>{% endif %}</li>{% endfor %}</ul>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  <div class="card"><div class="table-wrap"><table class="table">
+    <thead><tr><th>Permission</th><th>Allowed</th></tr></thead>
+    <tbody>
+    {% for perm, desc, allowed in matrix %}
+      <tr><td><b>{{ desc }}</b><div class="subtle"><code>{{ perm }}</code></div></td>
+        <td>{% for key in roles %}<span class="perm" data-cell="{{ key }}"{% if not loop.first %} hidden{% endif %}>{% if allowed[key] %}<span class="badge good">{{ icon('check', 'sm') }} Yes</span>{% else %}<span class="badge">No</span>{% endif %}</span>{% endfor %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div></div>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const tabs = document.getElementById('roleTabs');
+  tabs.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-role]'); if (!b) return;
+    tabs.querySelectorAll('.pill').forEach((p) => p.classList.toggle('on', p === b));
+    document.querySelectorAll('[data-menu]').forEach((m) => { m.hidden = m.dataset.menu !== b.dataset.role; });
+    document.querySelectorAll('[data-cell]').forEach((c) => { c.hidden = c.dataset.cell !== b.dataset.role; });
+  });
+})();
+</script>{% endblock %}
