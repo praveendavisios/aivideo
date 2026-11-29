@@ -253,7 +253,7 @@ def handle_storyboard(ctx):
 
 @handler("render")
 def handle_render(ctx):
-    from .pipelines import render, studio
+    from .pipelines import models, polish, render, studio
     video = _video_or_fail(ctx)
     plan, cfg = video["script"], video["config"]
     if not plan or not plan.get("scenes"):
@@ -277,16 +277,27 @@ def handle_render(ctx):
         if video["video_type"] == "news" and scene.get("image") and cfg.get("motion") == "none":
             continue
         ctx.progress(2 + 68 * i / len(scenes), f"Generating AI video for scene {i + 1}/{len(scenes)}")
+        had_clip = scene.get("clip")
         studio.generate_scene_visual(video["video_type"], scene, i, cfg, plan, workdir, ctx.log)
-        ctx.log(f"Scene {i + 1}: {scene.get('visual_kind')}")
+        ctx.log(f"Scene {i + 1}: {scene.get('visual_kind')}"
+                + (f" · prompt by {scene['prompt_enhanced_by']}" if scene.get("prompt_enhanced_by") else ""))
+        if scene.get("clip") and scene.get("clip") != had_clip:
+            ctx.progress(2 + 68 * (i + 0.8) / len(scenes), f"Polishing scene {i + 1}/{len(scenes)}")
+            fw, fh = render.frame_size(cfg.get("aspect", "9:16"), cfg.get("resolution", "1080p"))
+            scene["clip"] = polish.upscale_clip(scene["clip"], fw, fh, studio.is_stylized(cfg), ctx.log)
         repo.update_video(video["id"], script=plan)
 
     ctx.progress(70, "Narration, captions and final render…")
     opts = dict(cfg)
     opts["music_path"] = storage.music_path(cfg.get("music"))
+    if models.video_engine().startswith("wan"):
+        opts.setdefault("fps", 24)  # Wan clips are 16/24 fps — don't duplicate frames up to 30
     out = storage.path(storage.GENERATED, f"{video['id']}_{render.slug(video['title'])}_{int(time.time())}.mp4")
     render.render(scenes, opts, workdir, out, log_fn=ctx.log, cancel_check=ctx.check_cancel,
                   progress_fn=lambda f: ctx.progress(70 + 25 * f, "Composing scenes…"))
+    if polish.plan()[1]:
+        ctx.progress(95, "Smoothing motion (frame interpolation)…")
+        polish.smooth_video(out, 48, ctx.log)
     ctx.progress(97, "Creating thumbnail…")
     info = media.describe(out)
     old_file, old_thumb = video.get("file_path"), video.get("thumbnail_path")

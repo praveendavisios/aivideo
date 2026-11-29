@@ -26,5 +26,9 @@ safetensors>=0.4
 sentencepiece>=0.2     # Wan's UMT5 text encoder
 ftfy>=6.2              # Wan prompt cleaning
 
+# --- Optional quality add-ons --------------------------------------------
+# spandrel>=0.4          # Real-ESRGAN AI upscaling (Cinematic quality)
+# bitsandbytes>=0.46     # 4/8-bit Wan 2.2 A14B on 16–24 GB GPUs
+
 # --- Tests -----------------------------------------------------------------
 pytest>=8.0

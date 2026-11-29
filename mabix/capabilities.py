@@ -82,7 +82,9 @@ def detect(force=False):
                       or "no API keys set — news falls back to AI images"},
             "youtube": {"ok": youtube.is_configured(), "label": "YouTube publishing",
                         "detail": "token found" if youtube.is_configured() else "youtube_token.json not found"},
-            "lipsync": {"ok": False, "label": "Lip-sync",
+            "polish": {"ok": True, "label": "Upscaling & smoothing",
+                   "detail": ("Real-ESRGAN (spandrel) + ffmpeg" if _installed("spandrel") else "ffmpeg lanczos (pip install spandrel for AI upscaling)")},
+        "lipsync": {"ok": False, "label": "Lip-sync",
                         "detail": "not available — needs a lip-sync model (e.g. Wav2Lip/SadTalker), not configured"},
         }
         _cache.update(at=time.time(), data=data)

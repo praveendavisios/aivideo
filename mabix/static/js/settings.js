@@ -10,6 +10,10 @@
       ['Session length', `${s.profile.session_hours} hours`], ['Environment', esc(s.profile.environment)]]);
     const m = s.models;
     $('#m-video_engine').innerHTML = Object.entries(s.video_engines).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+    const fillSel = (id, obj) => { $(id).innerHTML = Object.entries(obj || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join(''); };
+    fillSel('#m-wan_memory', s.wan_memory_modes);
+    fillSel('#m-polish_upscale', (s.polish_modes || {}).upscale);
+    fillSel('#m-polish_smooth', (s.polish_modes || {}).smooth);
     Object.entries(m).forEach(([k, v]) => { const el = $('#m-' + k); if (el) el.value = v; });
     const d = s.defaults;
     $('#d-voice').innerHTML = Object.entries(s.voices).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');

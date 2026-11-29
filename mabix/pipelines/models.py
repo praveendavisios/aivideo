@@ -60,17 +60,22 @@ def _require_cuda():
     return torch
 
 
-# Quality presets: diffusion steps per engine.
+# Quality presets: diffusion steps per engine. "cinematic" also turns on keyframe-first video and polish.
 QUALITY = {
-    "fast": {"sd": 20, "animatediff": 20, "wan": 25},
-    "balanced": {"sd": 28, "animatediff": 25, "wan": 35},
-    "high": {"sd": 36, "animatediff": 30, "wan": 50},
+    "fast": {"sd": 20, "sdxl": 25, "animatediff": 20, "wan": 25, "wan14b": 25},
+    "balanced": {"sd": 28, "sdxl": 30, "animatediff": 25, "wan": 35, "wan14b": 30},
+    "high": {"sd": 36, "sdxl": 36, "animatediff": 30, "wan": 50, "wan14b": 40},
+    "cinematic": {"sd": 40, "sdxl": 40, "animatediff": 30, "wan": 50, "wan14b": 40},
 }
 
 
-def quality(kind):
+def quality_level():
     q = model_setting("quality", "balanced")
-    return QUALITY.get(q, QUALITY["balanced"])[kind]
+    return q if q in QUALITY else "balanced"
+
+
+def quality(kind):
+    return QUALITY[quality_level()][kind]
 
 
 def get_sd(model_id=None):
@@ -84,6 +89,59 @@ def get_sd(model_id=None):
         pipe.vae.config.force_upcast = True
         return pipe
     return _get("sd", model_id or model_setting("sd", Config.SD_MODEL), load)
+
+
+KEYFRAME_DEFAULT = "stabilityai/stable-diffusion-xl-base-1.0"
+
+
+def keyframe_model():
+    """SDXL checkpoint for sharp keyframes; empty setting = use the SD 1.5 checkpoints (old behaviour)."""
+    v = repo_setting("model.keyframe", None)
+    return KEYFRAME_DEFAULT if v is None else v
+
+
+def repo_setting(key, default):
+    try:
+        return repo.get_setting(key, default)
+    except Exception:
+        return default
+
+
+def get_sdxl(model_id):
+    def load(mid):
+        torch = _require_cuda()
+        from diffusers import StableDiffusionXLPipeline
+        torch.cuda.empty_cache()
+        try:
+            pipe = StableDiffusionXLPipeline.from_pretrained(mid, torch_dtype=torch.float16, variant="fp16", use_safetensors=True)
+        except (OSError, ValueError):  # checkpoint without an fp16 variant
+            pipe = StableDiffusionXLPipeline.from_pretrained(mid, torch_dtype=torch.float16)
+        pipe = pipe.to("cuda")
+        pipe.enable_vae_slicing()
+        return pipe
+    return _get("sdxl", model_id, load)
+
+
+def keyframe_size(aspect):
+    """SDXL-native sizes (~1 megapixel) for each aspect ratio."""
+    return {"9:16": (768, 1344), "1:1": (1024, 1024)}.get(aspect, (1344, 768))
+
+
+def generate_keyframe_image(prompt, out_path, aspect="9:16", negative="", seed=42, base_model=None):
+    """Sharp still for a scene: SDXL when configured, else the SD 1.5 checkpoint. Raises on failure."""
+    model = keyframe_model()
+    if not model:
+        w, h = {"9:16": (512, 768), "1:1": (512, 512)}.get(aspect, (768, 512))
+        return generate_image(prompt, out_path, width=w, height=h, negative=negative, seed=seed, base_model=base_model)
+    pipe = get_sdxl(model)
+    import torch
+    w, h = keyframe_size(aspect)
+    with generation_lock, torch.inference_mode():
+        image = pipe(prompt=prompt, negative_prompt=negative, width=w, height=h, num_inference_steps=quality("sdxl"),
+                     guidance_scale=6.0, generator=_seed_gen(seed)).images[0]
+    image.save(out_path)
+    torch.cuda.empty_cache()
+    return out_path
 
 
 def get_animatediff(base_model=None):
@@ -106,15 +164,29 @@ def get_animatediff(base_model=None):
 
 WAN_DEFAULT = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 WAN22_DEFAULT = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+WAN22_14B_T2V = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+WAN22_14B_I2V = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
 VIDEO_ENGINES = {
     "animatediff": "AnimateDiff (SD 1.5 motion adapter) — fastest, ~2 s clips, lowest quality",
     "wan": "Wan 2.1 T2V 1.3B — 480p, 16 fps, good motion (~8 GB VRAM)",
-    "wan22": "Wan 2.2 TI2V 5B — 720p, 24 fps, best quality (RTX 5080, uses CPU offload)",
+    "wan22": "Wan 2.2 TI2V 5B — 720p, 24 fps, text- and image-to-video (fits 16 GB with offload)",
+    "wan22-14b": "Wan 2.2 A14B — 720p, 16 fps, highest local quality (slow on 16 GB; best on 24–32 GB)",
 }
-# engine -> (setting key, default id, fps, max frames, (portrait w,h))
+# engine -> setting keys/defaults for text-to-video and image-to-video, fps, max frames, portrait size, steps kind
 WAN_SPECS = {
-    "wan": ("wan", WAN_DEFAULT, 16, 81, (480, 832)),
-    "wan22": ("wan22", WAN22_DEFAULT, 24, 121, (704, 1280)),
+    "wan": {"t2v": ("wan", WAN_DEFAULT), "i2v": None, "fps": 16, "max": 81, "size": (480, 832), "steps": "wan", "big": False},
+    "wan22": {"t2v": ("wan22", WAN22_DEFAULT), "i2v": ("wan22", WAN22_DEFAULT), "fps": 24, "max": 121,
+              "size": (704, 1280), "steps": "wan", "big": False},
+    "wan22-14b": {"t2v": ("wan22_14b_t2v", WAN22_14B_T2V), "i2v": ("wan22_14b_i2v", WAN22_14B_I2V), "fps": 16,
+                  "max": 81, "size": (720, 1280), "steps": "wan14b", "big": True},
+}
+WAN_MEMORY_MODES = {
+    "auto": "Auto (5B: offload · 14B: 4-bit if bitsandbytes is installed, else sequential offload)",
+    "gpu": "All on GPU (needs ≥ 24 GB for 5B, ≥ 48 GB for 14B)",
+    "offload": "Model CPU offload (moves parts to the GPU when needed)",
+    "sequential": "Sequential offload (lowest VRAM, very slow)",
+    "8bit": "8-bit weights + offload (bitsandbytes; 14B on 24 GB+)",
+    "4bit": "4-bit weights + offload (bitsandbytes; 14B on 16 GB, small quality loss)",
 }
 
 
@@ -123,20 +195,59 @@ def video_engine():
     return eng if eng in VIDEO_ENGINES else "animatediff"
 
 
-def get_wan(engine="wan"):
-    key, default, *_ = WAN_SPECS[engine]
+def engine_supports_image(engine=None):
+    spec = WAN_SPECS.get(engine or video_engine())
+    return bool(spec and spec["i2v"])
+
+
+def wan_memory_mode(big):
+    mode = model_setting("wan_memory", "auto")
+    if mode not in WAN_MEMORY_MODES:
+        mode = "auto"
+    if mode == "auto":
+        if not big:
+            return "offload"
+        import importlib.util
+        return "4bit" if importlib.util.find_spec("bitsandbytes") else "sequential"
+    return mode
+
+
+def get_wan(engine="wan", image=False):
+    spec = WAN_SPECS[engine]
+    key, default = spec["i2v" if image else "t2v"]
+    mode = wan_memory_mode(spec["big"])
 
     def load(mid):
         torch = _require_cuda()
-        from diffusers import AutoencoderKLWan, WanPipeline
+        import diffusers
+        from diffusers import AutoencoderKLWan
+        cls = getattr(diffusers, "WanImageToVideoPipeline" if image else "WanPipeline", None)
+        if cls is None:
+            raise RuntimeError(f"diffusers {diffusers.__version__} has no Wan pipeline — pip install -U diffusers")
+        kw = {}
+        if mode in ("8bit", "4bit"):
+            from diffusers import PipelineQuantizationConfig
+            comps = ["transformer", "transformer_2"] if spec["big"] else ["transformer"]
+            qkw = {"load_in_8bit": True} if mode == "8bit" else {
+                "load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": torch.bfloat16}
+            kw["quantization_config"] = PipelineQuantizationConfig(
+                quant_backend=f"bitsandbytes_{mode}", quant_kwargs=qkw, components_to_quantize=comps)
         vae = AutoencoderKLWan.from_pretrained(mid, subfolder="vae", torch_dtype=torch.float32)
-        pipe = WanPipeline.from_pretrained(mid, vae=vae, torch_dtype=torch.bfloat16)
-        if engine == "wan22":
-            pipe.enable_model_cpu_offload()  # 5B transformer + text encoder exceed 16 GB together
-        else:
+        pipe = cls.from_pretrained(mid, vae=vae, torch_dtype=torch.bfloat16, **kw)
+        if mode == "gpu":
             pipe = pipe.to("cuda")
+        elif mode == "sequential":
+            pipe.enable_sequential_cpu_offload()
+        else:
+            pipe.enable_model_cpu_offload()
+        log.info("Wan %s %s loaded (%s)", engine, "i2v" if image else "t2v", mode)
         return pipe
-    return _get(engine, model_setting(key, default), load)
+    return _get(f"{engine}-{'i2v' if image else 't2v'}", f"{model_setting(key, default)}|{mode}", load_split(load))
+
+
+def load_split(load):
+    """Cache key is "<model id>|<memory mode>"; loaders only need the id."""
+    return lambda key: load(key.split("|")[0])
 
 
 def svd_model_id():
@@ -200,32 +311,49 @@ def wan_frames(duration, fps, max_frames):
     return min(n, max_frames)
 
 
-def generate_wan_clip(prompt, out_path, negative="", seed=42, aspect="9:16", duration=None, engine="wan"):
-    """Text-to-video with Wan 2.1 / 2.2. Raises on failure."""
-    _, _, fps, max_frames, (pw, ph) = WAN_SPECS[engine]
-    pipe = get_wan(engine)
+def wan_size(engine, aspect):
+    pw, ph = WAN_SPECS[engine]["size"]
+    if aspect == "9:16":
+        return pw, ph
+    if aspect == "1:1":
+        return pw, pw
+    return ph, pw
+
+
+def generate_wan_clip(prompt, out_path, negative="", seed=42, aspect="9:16", duration=None, engine="wan", image=None):
+    """Text-to-video, or image-to-video when `image` (a keyframe path) is given. Raises on failure."""
+    spec = WAN_SPECS[engine]
+    if image and not spec["i2v"]:
+        raise RuntimeError(f"{engine} cannot animate images — choose Wan 2.2")
+    pipe = get_wan(engine, image=bool(image))
     import torch
     from diffusers.utils import export_to_video
-    if aspect == "9:16":
-        w, h = pw, ph
-    elif aspect == "1:1":
-        w = h = pw
+    w, h = wan_size(engine, aspect)
+    kw = dict(prompt=prompt, negative_prompt=negative, height=h, width=w,
+              num_frames=wan_frames(duration, spec["fps"], spec["max"]), num_inference_steps=quality(spec["steps"]),
+              generator=_seed_gen(seed))
+    if spec["big"]:
+        kw.update(guidance_scale=4.0, guidance_scale_2=3.0)  # A14B: high-noise / low-noise experts
     else:
-        w, h = ph, pw
+        kw["guidance_scale"] = 5.0
+    if image:
+        from PIL import Image, ImageOps
+        kw["image"] = ImageOps.fit(Image.open(image).convert("RGB"), (w, h), Image.LANCZOS)
     with generation_lock, torch.inference_mode():
-        result = pipe(prompt=prompt, negative_prompt=negative, height=h, width=w,
-                      num_frames=wan_frames(duration, fps, max_frames), guidance_scale=5.0,
-                      num_inference_steps=quality("wan"), generator=_seed_gen(seed)).frames[0]
-    export_to_video(result, out_path, fps=fps)
+        result = pipe(**kw).frames[0]
+    export_to_video(result, out_path, fps=spec["fps"])
     torch.cuda.empty_cache()
     return out_path
 
 
-def generate_video_clip(prompt, out_path, negative="", seed=42, aspect="9:16", duration=None, base_model=None):
-    """Dispatch text-to-video to the engine chosen in Settings."""
+def generate_video_clip(prompt, out_path, negative="", seed=42, aspect="9:16", duration=None, base_model=None,
+                        image=None):
+    """Dispatch to the engine chosen in Settings. With `image`, animate that keyframe (Wan 2.2 or SVD)."""
     engine = video_engine()
-    if engine in WAN_SPECS:
-        return generate_wan_clip(prompt, out_path, negative, seed, aspect, duration, engine)
+    if engine in WAN_SPECS and (not image or WAN_SPECS[engine]["i2v"]):
+        return generate_wan_clip(prompt, out_path, negative, seed, aspect, duration, engine, image=image)
+    if image:
+        return animate_image(image, out_path, seed=seed, portrait=aspect == "9:16")
     w, h = {"9:16": (512, 768), "1:1": (512, 512)}.get(aspect, (768, 512))
     return generate_motion_clip(prompt, out_path, negative, seed, width=w, height=h, frames=16,
                                 base_model=base_model)

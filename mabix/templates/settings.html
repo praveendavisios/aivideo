@@ -29,7 +29,20 @@
         <div class="field"><label for="m-video_engine">Text-to-video engine</label><select id="m-video_engine" name="video_engine"></select>
           <span class="hint">On an RTX 5080 use Wan 2.2 5B for the best quality (720p, 24 fps) or Wan 2.1 1.3B for faster renders. First use downloads the model (tens of GB).</span></div>
         <div class="field"><label for="m-quality">Quality</label>
-          <select id="m-quality" name="quality"><option value="fast">Fast — fewer diffusion steps</option><option value="balanced">Balanced</option><option value="high">High — slowest, sharpest</option></select></div>
+          <select id="m-quality" name="quality"><option value="fast">Fast — fewer diffusion steps</option><option value="balanced">Balanced</option><option value="high">High — more steps + upscaling</option><option value="cinematic">Cinematic — keyframe → video, AI upscale, 48 fps (slowest, best)</option></select>
+          <span class="hint">Cinematic makes a sharp SDXL keyframe for every scene, animates it with Wan 2.2, upscales with Real-ESRGAN and smooths motion. Expect 30–60 min for a 30 s video on an RTX 5080.</span></div>
+        <div class="form-grid">
+          <div class="field"><label for="m-enhance_prompts">Prompt enhancement</label><select id="m-enhance_prompts" name="enhance_prompts"><option value="on">On — detailed cinematic prompt per scene</option><option value="off">Off</option></select></div>
+          <div class="field"><label for="m-wan_memory">Wan memory mode</label><select id="m-wan_memory" name="wan_memory"></select></div>
+          <div class="field"><label for="m-polish_upscale">Upscaling</label><select id="m-polish_upscale" name="polish_upscale"></select></div>
+          <div class="field"><label for="m-polish_smooth">Motion smoothing</label><select id="m-polish_smooth" name="polish_smooth"></select></div>
+        </div>
+        <div class="field"><label for="m-keyframe">Keyframe model (SDXL)</label><input type="text" id="m-keyframe" name="keyframe">
+          <span class="hint">Sharp stills that Wan 2.2 animates (≈7 GB download). Clear the field to use the SD 1.5 checkpoints instead.</span></div>
+        <div class="form-grid">
+          <div class="field"><label for="m-wan22_14b_t2v">Wan 2.2 A14B text-to-video</label><input type="text" id="m-wan22_14b_t2v" name="wan22_14b_t2v"></div>
+          <div class="field"><label for="m-wan22_14b_i2v">Wan 2.2 A14B image-to-video</label><input type="text" id="m-wan22_14b_i2v" name="wan22_14b_i2v"></div>
+        </div>
         <div class="form-grid">
           <div class="field"><label for="m-wan22">Wan 2.2 model</label><input type="text" id="m-wan22" name="wan22"></div>
           <div class="field"><label for="m-wan">Wan 2.1 model</label><input type="text" id="m-wan" name="wan"></div>

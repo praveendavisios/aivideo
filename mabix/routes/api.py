@@ -135,8 +135,8 @@ def studio_create(video_type):
     if len(prompt) > 4000:
         return err("Prompt is too long (max 4000 characters).")
     cfg = _form_config(video_type)
-    if cfg["motion"] == "i2v" and not models.svd_model_id():
-        return err("Image-to-video needs Stable Video Diffusion — configure it in Settings → AI models.")
+    if cfg["motion"] == "i2v" and not (models.engine_supports_image() or models.svd_model_id()):
+        return err("Keyframe → video needs Wan 2.2 (Settings → AI models → engine) or Stable Video Diffusion.")
     since = (datetime.now(timezone.utc) - timedelta(seconds=30)).replace(microsecond=0).isoformat()
     dup = db.query("SELECT id FROM videos WHERE video_type=? AND prompt=? AND created_at>=? AND status IN "
                    "('scripting','queued','processing')", (video_type, prompt, since), one=True)
@@ -483,7 +483,10 @@ def music_delete(name):
 MODEL_KEYS = {"ollama": "Ollama model", "ollama_host": "Ollama host", "sd": "Stable Diffusion model",
               "animatediff": "AnimateDiff motion adapter", "video_engine": "Text-to-video engine",
               "wan": "Wan 2.1 model", "wan22": "Wan 2.2 model", "svd": "Stable Video Diffusion model",
-              "stylized": "Stylized checkpoint", "quality": "Quality"}
+              "stylized": "Stylized checkpoint", "quality": "Quality", "keyframe": "Keyframe (SDXL) model",
+              "wan22_14b_t2v": "Wan 2.2 A14B text-to-video model", "wan22_14b_i2v": "Wan 2.2 A14B image-to-video model",
+              "wan_memory": "Wan memory mode", "enhance_prompts": "Prompt enhancement",
+              "polish_upscale": "Upscaling", "polish_smooth": "Motion smoothing"}
 
 
 def _settings_payload():
@@ -495,7 +498,12 @@ def _settings_payload():
             ("ollama", Config.OLLAMA_MODEL), ("ollama_host", Config.OLLAMA_HOST), ("sd", Config.SD_MODEL),
             ("animatediff", Config.ANIMATEDIFF_ADAPTER), ("video_engine", "animatediff"),
             ("wan", models.WAN_DEFAULT), ("wan22", models.WAN22_DEFAULT), ("svd", ""),
-            ("stylized", studio.STYLIZED_DEFAULT), ("quality", "balanced"))},
+            ("stylized", studio.STYLIZED_DEFAULT), ("quality", "balanced"), ("wan22_14b_t2v", models.WAN22_14B_T2V),
+            ("wan22_14b_i2v", models.WAN22_14B_I2V), ("wan_memory", "auto"), ("enhance_prompts", "on"),
+            ("polish_upscale", "auto"), ("polish_smooth", "auto"))} | {"keyframe": models.keyframe_model()},
+        "wan_memory_modes": models.WAN_MEMORY_MODES,
+        "polish_modes": {"upscale": __import__("mabix.pipelines.polish", fromlist=["x"]).UPSCALE_MODES,
+                         "smooth": __import__("mabix.pipelines.polish", fromlist=["x"]).SMOOTH_MODES},
         "video_engines": models.VIDEO_ENGINES,
         "defaults": studio.build_config("short", {}, repo.get_setting("defaults", {})),
         "preferences": repo.get_setting("preferences", {"theme": "system", "page_size": 12}),
@@ -527,6 +535,11 @@ def settings_put(section):
                     return err("Unknown video engine")
                 if k == "quality" and val not in models.QUALITY:
                     return err("Unknown quality preset")
+                from ..pipelines import polish
+                choices = {"wan_memory": models.WAN_MEMORY_MODES, "polish_upscale": polish.UPSCALE_MODES,
+                           "polish_smooth": polish.SMOOTH_MODES, "enhance_prompts": {"on": 1, "off": 1}}
+                if k in choices and val not in choices[k]:
+                    return err(f"{MODEL_KEYS[k]}: invalid value")
                 repo.set_setting(f"model.{k}", val)
                 current[k] = val
         repo.set_setting("model_overrides", current)
@@ -564,7 +577,9 @@ def studio_options():
         aspects=studio.ASPECTS, resolutions=studio.RESOLUTIONS, transitions=studio.TRANSITIONS,
         motion=studio.MOTION_MODES, voices={k: v["label"] for k, v in render.VOICES.items()},
         music=storage.list_music(), defaults=studio.build_config("short", {}, repo.get_setting("defaults", {})),
-        svd_configured=bool(models.svd_model_id()),
+        svd_configured=bool(models.engine_supports_image() or models.svd_model_id()),
+        image_to_video=("wan" if models.engine_supports_image() else "svd" if models.svd_model_id() else None),
+        quality=models.quality_level(), engine=models.video_engine(),
     )
 
 

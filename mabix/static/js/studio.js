@@ -12,13 +12,13 @@
   function motionHint() {
     const m = $('#motion').value;
     const hint = { t2v: 'Each scene is generated as an AI video clip on your GPU (engine set in Settings).',
-      i2v: 'An AI keyframe is generated per scene, then animated with Stable Video Diffusion.',
+      i2v: 'Best quality: a sharp AI keyframe (SDXL) per scene, then animated into video (Wan 2.2 image-to-video).',
       none: 'Faster: AI keyframe images with cinematic camera motion (no AI motion).' }[m];
     $('#motion-hint').textContent = hint;
     const i2vHint = $('#i2v-hint');
-    if (i2vHint) i2vHint.textContent = opts.svd_configured
-      ? 'Uploaded images are animated into AI video with Stable Video Diffusion (one per scene, in order).'
-      : 'Stable Video Diffusion is not configured, so uploaded images get camera motion only. Enable it in Settings → AI models for true image-to-video.';
+    if (i2vHint) i2vHint.textContent = opts.image_to_video
+      ? `Uploaded images are animated into AI video with ${opts.image_to_video === 'wan' ? 'Wan 2.2' : 'Stable Video Diffusion'} (one per scene, in order).`
+      : 'No image-to-video model: uploaded images get camera motion only. Choose Wan 2.2 in Settings → AI models.';
   }
 
   async function init() {

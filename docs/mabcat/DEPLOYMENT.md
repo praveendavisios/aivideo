@@ -84,3 +84,15 @@ the build environment) — build and smoke-test it once before relying on it.
 * **`Could not load this library: …/torchaudio/lib/libtorchaudio.so`** when generating video — torchaudio
   does not match torch (e.g. torch `2.11.0+cu128` with a PyPI torchaudio `2.11.1`). Uninstall it
   (`pip uninstall -y torchaudio`; video generation does not need it) or reinstall the matching cu128 build.
+
+## Video quality add-ons (studio)
+
+| Feature | Install | Notes |
+|---|---|---|
+| Keyframes (SDXL) | downloads `stabilityai/stable-diffusion-xl-base-1.0` (~7 GB) on first Cinematic / keyframe render | change or clear in Settings → AI models |
+| Wan 2.2 image-to-video (5B) | same checkpoint as text-to-video | needs diffusers ≥ 0.35 (`pip install -U diffusers`) |
+| Wan 2.2 A14B | downloads `Wan-AI/Wan2.2-T2V-A14B-Diffusers` / `…-I2V-A14B-Diffusers` (~60 GB+ each) | on 16 GB: memory mode **4-bit** (`pip install bitsandbytes`, recent version for RTX 50) or **Sequential offload** (needs 64 GB+ system RAM, very slow) |
+| AI upscaling | `pip install spandrel` | Real-ESRGAN compact weights (~5 MB) download from GitHub on first use; without it, lanczos + sharpen is used |
+| Motion smoothing | ffmpeg (already required) | motion-compensated interpolation to 48 fps, CPU |
+
+Every step logs what actually ran (Generation History → job log), including any fallback.
