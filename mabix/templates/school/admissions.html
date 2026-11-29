@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Admissions & enquiries{% endblock %}
+{% block crumb %}Courses & Academics{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">Leads from walk-ins, calls and your website form. Log follow-ups, book demos and convert to a student — the parent account is created and linked automatically.</p></div>
+  <div class="row"><button class="btn" id="embed">{{ icon('external', 'sm') }} Website form</button><button class="btn primary" id="new">{{ icon('plus', 'sm') }} New enquiry</button></div></div>
+<div class="filters" id="filt" style="margin-bottom:14px"></div>
+<div class="card"><div class="table-wrap"><table class="table">
+  <thead><tr><th>Name</th><th>Child / interest</th><th>Contact</th><th>Source</th><th>Status</th><th>Last update</th><th></th></tr></thead>
+  <tbody id="rows"><tr><td colspan="7"><div class="skeleton" style="height:80px"></div></td></tr></tbody></table></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const ST = { new: ['info', 'New'], contacted: ['brand', 'Contacted'], demo: ['warn', 'Demo booked'], converted: ['good', 'Converted'], lost: ['', 'Lost'] };
+  let status = '', list = [];
+  const chip = (s) => `<span class="badge ${ST[s][0]}">${ST[s][1]}</span>`;
+  async function load() {
+    const r = await mc.api('/enquiries' + (status ? '?status=' + status : '')); list = r.enquiries;
+    const total = Object.values(r.by_status).reduce((a, b) => a + b, 0);
+    $('#filt').innerHTML = `<button class="pill${status ? '' : ' on'}" data-s="">All (${total})</button>` +
+      Object.entries(ST).map(([k, [, l]]) => `<button class="pill${status === k ? ' on' : ''}" data-s="${k}">${l} (${r.by_status[k]})</button>`).join('');
+    $('#rows').innerHTML = list.length ? list.map((e) => `<tr><td><b>${esc(e.name)}</b></td><td>${esc(e.child_name || '—')}<div class="subtle">${esc(e.interest)}</div></td>
+      <td>${esc(e.phone)}<div class="subtle">${esc(e.email)}</div></td><td>${esc(e.source)}</td><td>${chip(e.status)}</td><td class="subtle">${esc(mc.when(e.updated_at))}</td>
+      <td><button class="btn sm" data-open="${e.id}">Open</button></td></tr>`).join('')
+      : `<tr><td colspan="7">${ui.empty('user', 'No enquiries', 'Add one, or put the website form on your site.')}</td></tr>`;
+  }
+  $('#filt').addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (b) { status = b.dataset.s; load(); } });
+  $('#new').onclick = () => {
+    const m = ui.modal({ title: 'New enquiry', body: `<div class="form-grid">
+      <div class="field"><label for="n-name">Parent / contact name</label><input type="text" id="n-name"></div>
+      <div class="field"><label for="n-child">Child's name</label><input type="text" id="n-child"></div>
+      <div class="field"><label for="n-phone">Phone</label><input type="tel" id="n-phone"></div>
+      <div class="field"><label for="n-email">Email</label><input type="email" id="n-email"></div>
+      <div class="field"><label for="n-int">Interested in</label><input type="text" id="n-int" placeholder="e.g. Grade 6 maths batch"></div>
+      <div class="field"><label for="n-src">Source</label><select id="n-src">${['walk-in', 'phone', 'website', 'referral', 'social', 'chatbot'].map((s) => `<option>${s}</option>`).join('')}</select></div>
+      <div class="field" style="grid-column:1/-1"><label for="n-note">Note</label><textarea id="n-note" rows="2"></textarea></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="n-save">Save</button>' });
+    $('#n-save', m.el).onclick = (ev) => mc.guard(async () => {
+      await mc.api('/enquiries', { body: { name: $('#n-name', m.el).value.trim(), child_name: $('#n-child', m.el).value, phone: $('#n-phone', m.el).value,
+        email: $('#n-email', m.el).value, interest: $('#n-int', m.el).value, source: $('#n-src', m.el).value, note: $('#n-note', m.el).value } });
+      m.close(); ui.toast('Enquiry added'); load();
+    }, ev.currentTarget, 'Saving…');
+  };
+  async function open(id) {
+    const e = list.find((x) => x.id === id); const [cls, users] = await Promise.all([mc.api('/classes'), mc.api('/users')]);
+    const staff = users.filter((u) => u.role !== 'parent' && u.active);
+    const m = ui.modal({ title: e.name, wide: true, body: `<div class="grid grid-2" style="gap:16px">
+      <div class="stack" style="gap:10px"><p>${chip(e.status)} · ${esc(e.source)} · ${esc(e.phone)} ${esc(e.email)}</p><p><b>Child:</b> ${esc(e.child_name || '—')} · <b>Interest:</b> ${esc(e.interest || '—')}</p>
+        <div class="field"><label for="o-as">Assigned to</label><select id="o-as">${mc.opts(staff.map((u) => ({ id: u.id, label: u.name || u.email })), e.assigned_to, 'Nobody')}</select></div>
+        <div class="field"><label for="o-st">Status</label><select id="o-st">${Object.entries(ST).map(([k, [, l]]) => `<option value="${k}" ${k === e.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <h3>Follow-ups</h3><div class="stack" style="gap:6px">${(e.followups || []).slice().reverse().map((f) => `<div class="card card-pad" style="padding:10px"><div class="subtle">${esc(mc.when(f.at))} · ${esc(f.by)}${f.next_date ? ' · next ' + esc(f.next_date) : ''}</div>${esc(f.note)}</div>`).join('') || '<p class="subtle">None yet.</p>'}</div>
+        <div class="field"><label for="o-note">Add follow-up</label><textarea id="o-note" rows="2" placeholder="e.g. Called, demo booked for Monday"></textarea></div>
+        <div class="field"><label for="o-next">Next follow-up date</label><input type="date" id="o-next"></div></div>
+      <div class="stack" style="gap:10px">${e.student_id ? '<div class="notice good">' + ui.icon('check-circle') + '<div>Converted — the student is on the Students page.</div></div>' : `<h3>Convert to student</h3>
+        <div class="field"><label for="c-email">Parent email (login)</label><input type="email" id="c-email" value="${esc(e.email)}"></div>
+        <div class="field"><label for="c-grade">Grade</label><input type="text" id="c-grade"></div>
+        <div class="field"><label for="c-cls">Add to class</label><select id="c-cls">${mc.opts(cls.map((c) => ({ id: c.id, label: c.name })), '', '—')}</select></div>
+        <button class="btn primary" id="c-go">${ui.icon('check', 'sm')} Convert</button><div id="c-out"></div>`}</div></div>`,
+      footer: '<button class="btn" data-x>Close</button><button class="btn primary" id="o-save">Save</button>' });
+    $('#o-save', m.el).onclick = (ev) => mc.guard(async () => {
+      await mc.api('/enquiries/' + id, { method: 'PATCH', body: { status: $('#o-st', m.el).value, assigned_to: $('#o-as', m.el).value } });
+      const note = $('#o-note', m.el).value.trim();
+      if (note) await mc.api(`/enquiries/${id}/followups`, { body: { note, next_date: $('#o-next', m.el).value, status: $('#o-st', m.el).value } });
+      m.close(); ui.toast('Saved'); load();
+    }, ev.currentTarget, 'Saving…');
+    const go = $('#c-go', m.el);
+    if (go) go.onclick = (ev) => mc.guard(async () => {
+      const r = await mc.api(`/enquiries/${id}/convert`, { body: { parent_email: $('#c-email', m.el).value, grade: $('#c-grade', m.el).value, class_id: $('#c-cls', m.el).value || null } });
+      $('#c-out', m.el).innerHTML = `<div class="notice good">${ui.icon('check-circle')}<div>Student created and linked to ${esc(r.parent_email)}.
+        ${r.temporary_password ? `<br>New parent account — temporary password: <code>${esc(r.temporary_password)}</code><br>Share it with the parent; it is shown only once.` : '<br>Linked to the existing parent account.'}</div></div>`;
+      go.remove(); load();
+    }, ev.currentTarget, 'Converting…');
+  }
+  $('#rows').addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) mc.guard(() => open(b.dataset.open), b, '…'); });
+  $('#embed').onclick = () => {
+    const url = location.origin + '/api/v1/public/enquiries';
+    const snippet = `<form id="mabix-enquiry">\n  <input name="name" placeholder="Your name" required>\n  <input name="phone" placeholder="Phone">\n  <input name="email" type="email" placeholder="Email">\n  <input name="child_name" placeholder="Child's name">\n  <input name="interest" placeholder="Class / course">\n  <button>Send enquiry</button>\n</form>\n<script>\ndocument.getElementById('mabix-enquiry').onsubmit = async (e) => {\n  e.preventDefault();\n  const r = await fetch('${url}', { method: 'POST', headers: { 'Content-Type': 'application/json' },\n    body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });\n  alert((await r.json()).message || 'Sent');\n};\n<\/script>`;
+    ui.modal({ title: 'Website enquiry form', wide: true, body: `<p class="muted">Paste this on your website. Enquiries arrive here with source "website" (max 5 per visitor per hour).
+      Your site must be able to reach this server (public URL / HTTPS) and the browser must be allowed to call it.</p><pre class="code">${esc(snippet)}</pre>`,
+      footer: '<button class="btn" data-x>Close</button><button class="btn primary" id="cp">Copy</button>' }).el.querySelector('#cp').onclick = () => navigator.clipboard.writeText(snippet).then(() => ui.toast('Copied'));
+  };
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

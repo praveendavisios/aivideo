@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Messages{% endblock %}
+{% block crumb %}Help & Reports{% endblock %}
+{% block content %}
+<div class="grid" style="grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:16px;align-items:start" id="msgGrid">
+  <section class="card"><div class="card-head"><h2>Conversations</h2><button class="btn sm" id="newBtn">{{ icon('plus', 'sm') }} New</button></div>
+    <div class="thread-list" id="threads" style="padding:6px"></div></section>
+  <section class="card" id="conv"><div class="card-body">{{ icon('send') }} <span class="subtle">Choose a conversation or start a new one.</span></div></section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const ROLE = { admin: 'Admin', teacher: 'Teacher', parent: 'Parent' };
+  let current = null, contacts = [];
+  async function threads() {
+    const t = await mc.api('/messages/threads');
+    $('#threads').innerHTML = t.length ? t.map((x) => `<button data-with="${x.with.id}" class="${current && current.id === x.with.id ? 'on' : ''}">
+      <span class="avatar" aria-hidden="true">${esc(x.with.name[0] || '?')}</span><span style="flex:1;min-width:0"><b>${esc(x.with.name)}</b> <span class="subtle">${ROLE[x.with.role] || ''}</span>
+      <span class="subtle" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.last)}</span></span>
+      ${x.unread ? `<span class="badge brand">${x.unread}</span>` : ''}</button>`).join('') : '<p class="subtle" style="padding:10px">No messages yet.</p>';
+    return t;
+  }
+  async function openWith(person) {
+    current = person;
+    const msgs = await mc.api('/messages/with/' + person.id);
+    $('#conv').innerHTML = `<div class="card-head"><h2>${esc(person.name)}</h2><span class="subtle">${ROLE[person.role] || ''}</span></div>
+      <div class="bubbles" id="bubbles">${msgs.map((m) => `<div class="bubble${m.mine ? ' mine' : ''}">${esc(m.body)}<small>${esc(mc.when(m.at))}${m.mine && m.read ? ' · read' : ''}</small></div>`).join('') || '<p class="subtle">Say hello 👋</p>'}</div>
+      <div class="card-body row" style="gap:8px;border-top:1px solid var(--border)"><textarea id="body" rows="2" style="flex:1" placeholder="Write a message…" aria-label="Message"></textarea>
+        <button class="btn primary" id="send">${ui.icon('send', 'sm')} Send</button></div>`;
+    const b = $('#bubbles'); b.scrollTop = b.scrollHeight;
+    $('#send').onclick = (e) => mc.guard(async () => { const text = $('#body').value.trim(); if (!text) return;
+      await mc.api('/messages', { body: { to: person.id, body: text } }); await openWith(person); threads(); }, e.currentTarget, '…');
+    $('#body').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#send').click(); } });
+    threads();
+  }
+  $('#threads').addEventListener('click', async (e) => { const b = e.target.closest('[data-with]'); if (!b) return;
+    const t = await mc.api('/messages/threads'); const x = t.find((y) => y.with.id === b.dataset.with); if (x) openWith(x.with); });
+  $('#newBtn').onclick = async () => {
+    contacts = contacts.length ? contacts : await mc.api('/messages/contacts');
+    const m = ui.modal({ title: 'New message', body: contacts.length ? `<div class="field"><label for="to">To</label><select id="to">${mc.opts(contacts.map((c) => ({ id: c.id, label: `${c.name} — ${ROLE[c.role] || c.role}` })))}</select></div>`
+      : '<p class="subtle">There is nobody you can message yet (teachers see parents of their students; parents see their children’s teachers).</p>',
+      footer: '<button class="btn" data-x>Cancel</button>' + (contacts.length ? '<button class="btn primary" id="go">Open</button>' : '') });
+    const go = $('#go', m.el); if (go) go.onclick = () => { const p = contacts.find((c) => c.id === $('#to', m.el).value); m.close(); openWith(p); };
+  };
+  if (window.matchMedia('(max-width: 760px)').matches) $('#msgGrid').style.gridTemplateColumns = 'minmax(0,1fr)';
+  threads().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

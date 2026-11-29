@@ -43,12 +43,16 @@ Sign in with `admin` / `admin` (development only). For production set `MABIX_ENV
 |---|---|---|
 | AnimateDiff (default) | text-to-video per scene | existing model, ~2 s 512px clips — fastest, lowest quality |
 | Wan 2.1 T2V 1.3B | text-to-video per scene | 480p, 16 fps, ~8 GB VRAM |
-| **Wan 2.2 TI2V 5B** (best on RTX 5080) | text-to-video per scene | 720p, 24 fps, clip length matched to narration |
+| **Wan 2.2 TI2V 5B** (best on RTX 5080) | text- and image-to-video per scene | 720p, 24 fps, clip length matched to narration |
+| Wan 2.2 A14B | text- and image-to-video | highest local quality, 720p 16 fps; on 16 GB use 4-bit or offload (slow), best on 24–32 GB |
 | Stable Video Diffusion | image-to-video (uploaded images / keyframes) | opt-in: set `stabilityai/stable-video-diffusion-img2vid-xt` and `huggingface-cli login` |
 
 **Anime / cartoon styles** use a separate SD 1.5 checkpoint (Settings → *Anime / cartoon checkpoint*,
 default `Lykon/dreamshaper-8`) instead of the photoreal Realistic Vision model. Set any SD 1.5 anime model
-in diffusers format there for a purer anime look. *Quality* (Fast / Balanced / High) sets diffusion steps.
+in diffusers format there for a purer anime look. *Quality* (Fast / Balanced / High / **Cinematic**) sets
+diffusion steps; **Cinematic** also makes a sharp SDXL keyframe per scene, animates it with Wan 2.2
+image-to-video, upscales clips with Real-ESRGAN and interpolates the final video to 48 fps. Scene prompts are
+expanded into detailed video prompts (by the LLM, or a template) and Wan's official negative prompt is used.
 
 The **System readiness** panel on the dashboard shows which of these actually work on your machine.
 

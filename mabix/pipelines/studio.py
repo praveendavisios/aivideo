@@ -84,7 +84,7 @@ RESOLUTIONS = ["720p", "1080p"]
 TRANSITIONS = {"crossfade": "Crossfade", "fade": "Fade through black", "none": "Hard cut"}
 MOTION_MODES = {
     "t2v": "AI video per scene (text-to-video)",
-    "i2v": "AI video from keyframes (Stable Video Diffusion)",
+    "i2v": "AI keyframe → AI video (best quality; Wan 2.2 or SVD)",
     "none": "AI keyframe images with camera motion",
 }
 
@@ -282,50 +282,156 @@ def visual_prompt(video_type, scene, cfg, plan):
     return ", ".join(p for p in parts if p)
 
 
-def keyframe_size(aspect):
-    return {"9:16": (512, 768), "1:1": (512, 512)}.get(aspect, (768, 512))
+# --- prompt enhancement (biggest free quality gain for Wan) -------------------------------------------
+# Wan's official negative prompt (from the Wan 2.x README). Its "style/artwork/painting" terms push the
+# model towards photorealism, so they are dropped for stylised styles.
+WAN_NEGATIVE = ("色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，"
+                "丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，"
+                "静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走")
+WAN_STYLE_TERMS = ("风格，", "作品，", "画作，")
+CAMERAS = ["slow dolly-in", "gentle pan from left to right", "smooth tracking shot following the subject",
+           "slow crane shot rising", "static wide shot with subtle natural motion", "close-up with shallow depth of field"]
+LIGHTING = {"cinematic": "dramatic golden-hour lighting, volumetric light", "realistic": "soft natural daylight",
+            "documentary": "natural available light", "anime": "bright even lighting, vivid colours",
+            "2d": "flat bright lighting, vivid colours", "cartoon": "bright cheerful lighting, saturated colours",
+            "3d": "soft global illumination, gentle rim light", "storybook": "warm soft light, gentle glow",
+            "educational": "clean bright studio lighting", "whiteboard": "clean white background, even light",
+            "neon": "neon glow at night, reflections", "fantasy": "magical glowing light, soft haze"}
+ENHANCE_TEMPLATE = """Rewrite this scene description as ONE detailed prompt for the Wan 2.2 text-to-video model.
+Scene: {visual}
+Visual style: {style}
+Recurring characters (keep their look identical): {characters}
+Narration (for context only, do not put text on screen): {narration}
+
+Rules: English, one paragraph, 60-100 words. Describe the main subject and its appearance, the action and
+motion, the setting, lighting, camera movement ({camera}), and the style. Child-friendly. No text, captions,
+logos or watermarks in the image. Reply with the prompt only."""
+
+
+def enhancement_enabled():
+    return models.model_setting("enhance_prompts", "on") != "off"
+
+
+def template_prompt(video_type, scene, idx, cfg, plan):
+    styles = MODULES.get(video_type, {}).get("styles", {})
+    style = styles.get(cfg.get("style"), "cinematic film still")
+    parts = [style + ".", scene.get("visual", "").rstrip(".") + "."]
+    if plan.get("characters"):
+        parts.append(f"Characters: {plan['characters'].rstrip('.')}.")
+    parts.append(f"Camera: {CAMERAS[idx % len(CAMERAS)]}. Lighting: {LIGHTING.get(cfg.get('style'), 'soft natural light')}.")
+    parts.append("Highly detailed, sharp focus, smooth natural motion, consistent character design, no text.")
+    return " ".join(p for p in parts if p.strip(". "))
+
+
+def enhanced_prompt(video_type, scene, idx, cfg, plan, log_fn=lambda m: None):
+    """Detailed video prompt for a scene (cached on the scene until its visual description changes)."""
+    if not enhancement_enabled():
+        return visual_prompt(video_type, scene, cfg, plan)
+    import hashlib
+    key = hashlib.sha1(f"{scene.get('visual')}|{cfg.get('style')}|{plan.get('characters')}".encode()).hexdigest()[:12]
+    if scene.get("prompt_enhanced") and scene.get("prompt_enhanced_key") == key:
+        return scene["prompt_enhanced"]
+    text, by = None, "template"
+    ok, _ = llm.is_available()
+    if ok:
+        try:
+            styles = MODULES.get(video_type, {}).get("styles", {})
+            raw = llm.chat_text(ENHANCE_TEMPLATE.format(
+                visual=scene.get("visual", ""), style=styles.get(cfg.get("style"), cfg.get("style") or "cinematic"),
+                characters=plan.get("characters") or "none", narration=scene.get("narration", ""),
+                camera=CAMERAS[idx % len(CAMERAS)]), timeout=180)
+            raw = raw.strip().strip('"').removeprefix("Prompt:").strip()
+            if 20 <= len(raw.split()) <= 200:
+                text, by = raw, "llm"
+        except Exception as exc:
+            log_fn(f"Scene {idx + 1}: prompt enhancement via LLM failed ({exc}); using template")
+    text = text or template_prompt(video_type, scene, idx, cfg, plan)
+    scene.update(prompt_enhanced=text, prompt_enhanced_key=key, prompt_enhanced_by=by)
+    return text
+
+
+def video_negative(cfg, engine=None):
+    engine = engine or models.video_engine()
+    if engine.startswith("wan"):
+        neg = WAN_NEGATIVE
+        if is_stylized(cfg):
+            for t in WAN_STYLE_TERMS:
+                neg = neg.replace(t, "")
+        extra = NEG_STYLIZED if is_stylized(cfg) else "text, watermark, logo, blurry, deformed hands, extra limbs"
+        return f"{neg}, {extra}"
+    return negative_for(cfg)
 
 
 def generate_keyframe(video_type, scene, idx, cfg, plan, workdir):
-    w, h = keyframe_size(cfg.get("aspect"))
+    """Sharp still for a scene (SDXL when configured), from the enhanced prompt."""
     out = os.path.join(workdir, f"keyframe_{idx}.png")
-    models.generate_image(visual_prompt(video_type, scene, cfg, plan), out, width=w, height=h,
-                          negative=negative_for(cfg), seed=cfg.get("seed", 42) + idx,
-                          base_model=base_model_for(cfg))
+    prompt = enhanced_prompt(video_type, scene, idx, cfg, plan) if enhancement_enabled() else \
+        visual_prompt(video_type, scene, cfg, plan)
+    models.generate_keyframe_image(prompt, out, aspect=cfg.get("aspect", "9:16"), negative=negative_for(cfg),
+                                   seed=cfg.get("seed", 42) + idx, base_model=base_model_for(cfg))
     return out
+
+
+def keyframe_first(cfg, scene, engine=None):
+    """Use keyframe → image-to-video (best quality) for this scene?"""
+    engine = engine or models.video_engine()
+    motion = cfg.get("motion", "t2v")
+    if motion == "none" or not models.engine_supports_image(engine):
+        return False
+    return motion == "i2v" or models.quality_level() == "cinematic" or bool(scene.get("input_image"))
 
 
 def generate_scene_visual(video_type, scene, idx, cfg, plan, workdir, log_fn):
     """Populate scene['clip'] (AI video) or scene['image'] (still). Mutates and returns scene."""
     motion = cfg.get("motion", "t2v")
+    engine = models.video_engine()
     seed = cfg.get("seed", 42) + idx
-    prompt = visual_prompt(video_type, scene, cfg, plan)
     portrait = cfg.get("aspect") == "9:16"
-    source_image = scene.get("input_image") or scene.get("image")
+    out = os.path.join(workdir, f"clip_{idx}.mp4")
 
-    if motion == "i2v" or (source_image and scene.get("input_image") and motion != "none"):
-        if not source_image:
-            source_image = generate_keyframe(video_type, scene, idx, cfg, plan, workdir)
-            scene["image"] = source_image
+    if keyframe_first(cfg, scene, engine):
+        prompt = enhanced_prompt(video_type, scene, idx, cfg, plan, log_fn)
+        src = scene.get("input_image") or (scene.get("image") if scene.get("image") and os.path.exists(scene["image"]) else None)
+        if not src:
+            src = generate_keyframe(video_type, scene, idx, cfg, plan, workdir)
+            log_fn(f"Scene {idx + 1}: keyframe generated ({models.keyframe_model() or 'SD 1.5'})")
+        scene["image"] = src
+        try:
+            models.generate_video_clip(prompt, out, negative=video_negative(cfg, engine), seed=seed,
+                                       aspect=cfg.get("aspect"), duration=scene.get("voice_duration"), image=src)
+            scene.update(clip=out, visual_kind=f"ai-video ({engine}, keyframe→video)")
+            return scene
+        except Exception as exc:
+            log_fn(f"⚠ Scene {idx + 1}: image-to-video failed ({exc}); using the keyframe with camera motion")
+            log.exception("keyframe video failed")
+            scene["visual_kind"] = "ai-image (camera motion)"
+            return scene
+
+    source_image = scene.get("input_image")
+    if motion == "i2v" or (source_image and motion != "none"):
+        src = source_image or scene.get("image")
+        if not src or not os.path.exists(src):
+            src = generate_keyframe(video_type, scene, idx, cfg, plan, workdir)
+            scene["image"] = src
         if models.svd_model_id():
-            out = os.path.join(workdir, f"clip_{idx}.mp4")
-            models.animate_image(source_image, out, seed=seed, portrait=portrait)
-            scene.update(clip=out, visual_kind="ai-video (image-to-video)")
+            models.animate_image(src, out, seed=seed, portrait=portrait)
+            scene.update(clip=out, visual_kind="ai-video (image-to-video, SVD)")
             return scene
         if motion == "i2v":
-            raise RuntimeError("Image-to-video needs Stable Video Diffusion. Configure it in Settings → AI models, "
-                               "or choose text-to-video.")
-        # Uploaded image but SVD not configured: keep the user's image, animate with camera motion.
-        log_fn(f"Scene {idx + 1}: Stable Video Diffusion not configured — uploaded image uses camera motion")
-        scene.update(image=source_image, visual_kind="uploaded image (camera motion)")
+            raise RuntimeError("Image-to-video needs Wan 2.2 (Settings → AI models → engine) or Stable Video "
+                               "Diffusion, or choose text-to-video.")
+        log_fn(f"Scene {idx + 1}: no image-to-video model — uploaded image uses camera motion")
+        scene.update(image=src, visual_kind="uploaded image (camera motion)")
         return scene
 
-    if motion in ("t2v", "i2v"):
-        out = os.path.join(workdir, f"clip_{idx}.mp4")
+    if motion == "t2v":
+        prompt = enhanced_prompt(video_type, scene, idx, cfg, plan, log_fn) if engine.startswith("wan") \
+            else visual_prompt(video_type, scene, cfg, plan)
         try:
-            models.generate_video_clip(prompt, out, negative=negative_for(cfg), seed=seed, aspect=cfg.get("aspect"),
-                                       duration=scene.get("voice_duration"), base_model=base_model_for(cfg))
-            scene.update(clip=out, visual_kind=f"ai-video ({models.video_engine()})")
+            models.generate_video_clip(prompt, out, negative=video_negative(cfg, engine), seed=seed,
+                                       aspect=cfg.get("aspect"), duration=scene.get("voice_duration"),
+                                       base_model=base_model_for(cfg))
+            scene.update(clip=out, visual_kind=f"ai-video ({engine})")
             return scene
         except Exception as exc:
             log_fn(f"⚠ Scene {idx + 1}: AI video generation failed ({exc}); using AI keyframe with camera motion")

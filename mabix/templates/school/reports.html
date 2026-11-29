@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Reports & analytics{% endblock %}
+{% block crumb %}Help & Reports{% endblock %}
+{% block content %}
+<div class="toolbar"><div class="filters" id="range"><button class="pill" data-d="7">7 days</button><button class="pill on" data-d="30">30 days</button><button class="pill" data-d="90">90 days</button></div>
+  <button class="btn" id="csv">{{ icon('download', 'sm') }} Export CSV</button></div>
+<div class="grid grid-4" id="tiles" style="margin-bottom:16px"></div>
+<div class="grid grid-2" id="extra" style="margin-bottom:16px"></div>
+<div class="card"><div class="card-head"><h2>By class</h2></div><div class="table-wrap"><table class="table">
+  <thead><tr><th>Class</th><th>Students</th><th>Attendance</th><th>Absences</th><th>Assignments</th><th>Average mark</th></tr></thead>
+  <tbody id="rows"></tbody></table></div></div>
+<p class="subtle" style="margin-top:10px">Teaching analytics from Mab Cat sessions (accuracy, topics needing practice) are on the Classes page.</p>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  let days = 30, last = null;
+  const pct = (v) => v == null ? '—' : v + '%';
+  const bar = (v) => v == null ? '—' : `<div class="row" style="gap:8px"><div style="flex:1;max-width:140px;height:8px;border-radius:4px;background:var(--surface-2)"><div style="width:${Math.min(100, v)}%;height:100%;border-radius:4px;background:var(--brand)"></div></div>${v}%</div>`;
+  async function load() {
+    const r = last = await mc.api('/reports/overview?days=' + days);
+    const t = [['Students', r.students, 'book'], ['Attendance rate', pct(r.attendance.rate), 'check-circle', 'good'], ['Absences', r.attendance.absent, 'alert', r.attendance.absent ? 'bad' : '']];
+    if (r.fees) t.push(['Fees outstanding', mc.money(r.fees.outstanding), 'hdd', r.fees.outstanding ? 'warn' : 'good']);
+    else t.push(['Classes', r.classes.length, 'grid']);
+    $('#tiles').innerHTML = mc.stats(t);
+    const extra = [];
+    if (r.fees) extra.push(`<section class="card"><div class="card-head"><h2>Fees</h2></div><div class="card-body grid grid-2">${mc.stats([['Billed', mc.money(r.fees.billed), 'hdd'], ['Collected', mc.money(r.fees.collected), 'check-circle', 'good'], ['Outstanding', mc.money(r.fees.outstanding), 'clock', 'warn'], ['Overdue invoices', r.fees.overdue, 'alert', r.fees.overdue ? 'bad' : '']])}</div></section>`);
+    if (r.enquiries) extra.push(`<section class="card"><div class="card-head"><h2>Admissions</h2><span class="subtle">Conversion ${pct(r.enquiries.conversion_pct)}</span></div><div class="card-body stack" style="gap:6px">
+      ${['new', 'contacted', 'demo', 'converted', 'lost'].map((k) => `<div class="row"><span style="width:110px;text-transform:capitalize">${k}</span><b>${r.enquiries[k]}</b></div>`).join('')}</div></section>`);
+    if (r.children) extra.push(`<section class="card"><div class="card-head"><h2>Children</h2></div><div class="card-body stack" style="gap:6px">
+      ${r.children.map((c) => `<div class="row"><b style="flex:1">${esc(c.display_name)}</b>${bar(c.attendance.rate)}</div>`).join('') || '<p class="subtle">No children linked.</p>'}</div></section>`);
+    $('#extra').innerHTML = extra.join(''); $('#extra').hidden = !extra.length;
+    $('#rows').innerHTML = r.classes.length ? r.classes.map((c) => `<tr><td><b>${esc(c.class)}</b></td><td>${c.students}</td><td>${bar(c.attendance.rate)}</td>
+      <td>${c.attendance.absent}</td><td>${c.exams}</td><td>${bar(c.average_pct)}</td></tr>`).join('') : `<tr><td colspan="6">${ui.empty('grid', 'No classes', 'Class figures appear once classes exist.')}</td></tr>`;
+  }
+  $('#range').addEventListener('click', (e) => { const b = e.target.closest('[data-d]'); if (!b) return; days = +b.dataset.d;
+    $('#range').querySelectorAll('.pill').forEach((p) => p.classList.toggle('on', p === b)); load().catch((er) => ui.toast(er.message, 'bad')); });
+  $('#csv').onclick = () => { if (!last) return;
+    const rows = [['class', 'students', 'attendance_rate', 'present', 'absent', 'late', 'assignments', 'average_pct'],
+      ...last.classes.map((c) => [c.class, c.students, c.attendance.rate ?? '', c.attendance.present, c.attendance.absent, c.attendance.late, c.exams, c.average_pct ?? ''])];
+    const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: `mabix-report-${days}d.csv` }); a.click(); };
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

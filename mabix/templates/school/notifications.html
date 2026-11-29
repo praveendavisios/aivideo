@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Notifications{% endblock %}
+{% block crumb %}Mabix AI{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">Absences, marks, fees, circulars, messages and new enquiries. Video job progress is in Generation history.</p></div>
+  <button class="btn" id="all">{{ icon('check', 'sm') }} Mark all as read</button></div>
+<div class="card" id="list"><div class="skeleton" style="height:120px"></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const IC = { 'attendance.absent': 'alert', 'exam.graded': 'check-circle', 'exam.created': 'edit', 'exam.submitted': 'upload', 'invoice.created': 'hdd',
+    'invoice.paid': 'check-circle', 'circular.published': 'news', 'message.created': 'send', 'lead.created': 'user', 'lead.assigned': 'user' };
+  async function load() {
+    const r = await mc.api('/notifications?limit=200');
+    $('#list').innerHTML = r.items.length ? r.items.map((n) => `<a class="notif${n.read ? '' : ' unread'}" href="${esc(n.link || '#')}" data-id="${n.id}" style="color:inherit;text-decoration:none">
+      ${ui.icon(IC[n.kind] || 'bell')}<div style="flex:1"><b>${esc(n.title)}</b><div class="subtle">${esc(n.body)}</div></div><span class="subtle">${esc(mc.when(n.at))}</span></a>`).join('')
+      : ui.empty('bell', 'No notifications', 'You are all caught up.');
+  }
+  $('#list').addEventListener('click', (e) => { const a = e.target.closest('[data-id]'); if (a) mc.api('/notifications/read', { body: { ids: [+a.dataset.id] } }).catch(() => {}); });
+  $('#all').onclick = (e) => mc.guard(async () => { await mc.api('/notifications/read', { body: { all: true } }); load(); window.mcBell && window.mcBell(); }, e.currentTarget, '…');
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

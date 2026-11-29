@@ -84,6 +84,8 @@ def fake_ai(monkeypatch, tmp_path):
         Image.new("RGB", (256, 384), (200, 80, 40)).save(out)
         return out
     monkeypatch.setattr(models, "generate_image", image)
+    monkeypatch.setattr(models, "generate_keyframe_image",
+                        lambda prompt, out, aspect="9:16", negative="", seed=0, base_model=None: image(prompt, out))
 
     def tts(text, out, voice="en-us", slow=False):
         sr = 16000
@@ -402,3 +404,18 @@ def test_quality_and_engine_settings(client, auth):
     m = r.json["models"]
     assert m["video_engine"] == "wan22" and m["quality"] == "high" and m["stylized"] == "someone/anime-model"
     assert client.put("/api/settings/models", json={"quality": "ultra"}, headers=auth).status_code == 400
+
+
+def test_quality_settings_api(client, auth):
+    r = client.put("/api/settings/models", json={"video_engine": "wan22-14b", "quality": "cinematic",
+                                                  "wan_memory": "4bit", "enhance_prompts": "on",
+                                                  "polish_upscale": "ai", "polish_smooth": "on",
+                                                  "keyframe": "stabilityai/stable-diffusion-xl-base-1.0"}, headers=auth)
+    assert r.status_code == 200, r.json
+    m = r.json["models"]
+    assert m["video_engine"] == "wan22-14b" and m["quality"] == "cinematic" and m["wan_memory"] == "4bit"
+    assert r.json["wan_memory_modes"] and r.json["polish_modes"]["upscale"]["ai"]
+    for bad in ({"wan_memory": "16bit"}, {"polish_upscale": "magic"}, {"enhance_prompts": "maybe"}):
+        assert client.put("/api/settings/models", json=bad, headers=auth).status_code == 400
+    opts = client.get("/api/studio-options").json
+    assert opts["image_to_video"] == "wan" and "keyframe" in opts["motion"]["i2v"].lower()

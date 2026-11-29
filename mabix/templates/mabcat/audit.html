@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Audit logs{% endblock %}
+{% block crumb %}Help & Reports{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">Security-relevant actions: users and roles, centers, students, consent, devices. Newest first.</p></div>
+  <button class="btn" id="reload">{{ icon('refresh', 'sm') }} Refresh</button></div>
+<div class="toolbar"><div class="search">{{ icon('search', 'sm') }}<input type="search" id="q" placeholder="Filter by action, actor or target" aria-label="Filter audit log"></div></div>
+<div class="card"><div class="table-wrap"><table class="table">
+  <thead><tr><th>When</th><th>Action</th><th>Actor</th><th>Target</th><th>Details</th></tr></thead>
+  <tbody id="rows"><tr><td colspan="5"><div class="skeleton" style="height:120px"></div></td></tr></tbody>
+</table></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  let rows = [];
+  const when = (t) => { try { return new Date(t + (String(t).endsWith('Z') ? '' : 'Z')).toLocaleString(); } catch (e) { return t; } };
+  function render() {
+    const q = $('#q').value.trim().toLowerCase();
+    const list = rows.filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q));
+    $('#rows').innerHTML = list.length ? list.map((r) => `<tr><td class="subtle">${esc(when(r.at))}</td><td><span class="badge info">${esc(r.action)}</span></td>
+      <td>${esc(r.actor || '—')}</td><td><code>${esc(r.target || '')}</code></td><td class="subtle">${esc(r.detail ? JSON.stringify(r.detail) : '')}</td></tr>`).join('')
+      : `<tr><td colspan="5">${ui.empty('eye', 'No audit entries', q ? 'Nothing matches this filter.' : 'Actions such as creating users will appear here.')}</td></tr>`;
+  }
+  async function load() { rows = await mc.api('/audit?limit=500'); render(); }
+  $('#q').addEventListener('input', render);
+  $('#reload').onclick = () => load().catch((e) => ui.toast(e.message, 'bad'));
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

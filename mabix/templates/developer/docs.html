@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}API documentation{% endblock %}
+{% block crumb %}Developer & API{% endblock %}
+{% block content %}
+<div class="docs">
+  <nav class="card card-pad" id="dnav" aria-label="API sections"><div class="skeleton" style="height:300px"></div></nav>
+  <article class="stack" id="dmain" style="gap:16px;min-width:0"></article>
+  <aside class="card console" aria-label="Try it">
+    <div class="card-head"><h2>Try it</h2><span class="subtle" id="cEnv"></span></div>
+    <div class="card-body stack" style="gap:10px">
+      <div class="field"><label for="cAuth">Authenticate with</label><select id="cAuth"><option value="key">API key</option><option value="session">My login session</option></select></div>
+      <div class="field" id="cKeyWrap"><label for="cKey">API key</label><input type="password" id="cKey" placeholder="mbx_test_…" autocomplete="off"></div>
+      <div class="row" style="gap:6px"><select id="cMethod" style="width:96px" aria-label="Method"></select><input type="text" id="cPath" style="flex:1" aria-label="Path"></div>
+      <div class="field"><label for="cBody">Body (JSON)</label><textarea id="cBody" rows="6" class="mono" spellcheck="false"></textarea></div>
+      <button class="btn primary" id="cSend">{{ icon('send', 'sm') }} Send request</button>
+      <div class="row" id="cStatus"></div>
+      <pre class="code" id="cOut" style="min-height:80px">Response appears here.</pre>
+      <div class="filters" id="cLang"><button class="pill on" data-l="curl">cURL</button><button class="pill" data-l="js">JavaScript</button><button class="pill" data-l="py">Python</button><button class="pill" data-l="php">PHP</button></div>
+      <pre class="code" id="cCode"></pre>
+      <button class="btn sm" id="cCopy">Copy code</button>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const ORIGIN = location.origin;
+  let spec, ops = [], current = null, lang = 'curl';
+  const GUIDES = {
+    'getting-started': ['Getting started', `<p>The Mabix API is a JSON REST API at <code>${esc(ORIGIN)}/api/v1</code>. Everything the dashboard does goes through it:
+      students, classes, attendance, exams, fees, admissions, circulars, curricula, Mab Cat robots and speech.</p>
+      <ol><li>Create a <b>test key</b> under <a href="/developer/keys">API keys</a> (read-only sandbox) with the scopes you need.</li>
+      <li>Pick an endpoint on the left and press <b>Send request</b> — the key is pre-filled in this tab.</li>
+      <li>When your integration works, create a <b>live key</b> (can write) and keep it on your server only.</li>
+      <li>Add a <a href="/developer/keys#webhooks">webhook</a> to be told about events instead of polling.</li></ol>`],
+    'authentication': ['Authentication', `<p>Send the key in either header:</p><pre class="code">X-API-Key: mbx_live_…\nAuthorization: Bearer mbx_live_…</pre>
+      <p>A key acts as the admin who created it, limited to its <b>scopes</b>. Test keys can only read (GET), except speech endpoints.
+      Keys cannot manage keys, users or webhooks. Rotate or revoke keys at any time; every call is logged under Usage &amp; logs.</p>
+      <table class="table"><thead><tr><th>Scope</th><th>Allows</th></tr></thead><tbody id="scopeRows"></tbody></table>
+      <p class="subtle">Signed-in apps (the dashboard, the Mab Cat consoles) use a session token from <code>POST /api/v1/auth/login</code> instead.</p>`],
+    'webhooks': ['Webhooks', `<p>Mabix POSTs a JSON event to your URL:</p><pre class="code">{ "id": "evt_…", "event": "lead.created", "created_at": 1764400000, "data": { … } }</pre>
+      <p>Headers: <code>X-Mabix-Event</code> and <code>X-Mabix-Signature: sha256=&lt;hex&gt;</code> — the HMAC-SHA256 of the raw body with your webhook secret.
+      Reply with any 2xx within 10 seconds. Deliveries are not retried automatically yet; failures are visible in the delivery log.</p>
+      <pre class="code">import hmac, hashlib\nexpected = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()\nassert hmac.compare_digest(expected, request.headers["X-Mabix-Signature"])</pre>
+      <table class="table"><thead><tr><th>Event</th><th>When</th></tr></thead><tbody id="eventRows"></tbody></table>`],
+    'embed': ['Embed: enquiry form', `<p><code>POST /api/v1/public/enquiries</code> needs no key — put it behind the enquiry form on your website (5 enquiries per visitor per hour).
+      A ready-made snippet is under <a href="/admissions">Admissions → Website form</a>. Browsers on other sites may call it (CORS is open for <code>/api/v1/public/*</code> only).</p>`],
+    'mabcat-ws': ['Mab Cat robot protocol', `<p>Robots connect over WebSocket to <code>${esc(ORIGIN.replace(/^http/, 'ws'))}/ws/mabcat/&lt;device_id&gt;</code> and authenticate with their device token
+      (Robot devices page). The message protocol and the binary audio frame header are documented in <code>docs/mabcat/WEBSOCKET_PROTOCOL.md</code> in the repository.</p>`],
+    'errors': ['Errors', `<p>Errors return JSON <code>{"detail": "…"}</code> with a status code:</p><table class="table"><tbody>
+      <tr><td>400</td><td>Invalid input (message says which)</td></tr><tr><td>401</td><td>Missing, invalid or revoked key / token</td></tr>
+      <tr><td>403</td><td>Role or scope not allowed, or a test key tried to write</td></tr><tr><td>404</td><td>Not found — also returned for records you may not see</td></tr>
+      <tr><td>409</td><td>Conflict (e.g. paying a cancelled invoice)</td></tr><tr><td>422</td><td>Body does not match the schema (field + reason listed)</td></tr><tr><td>429</td><td>Too many requests</td></tr></tbody></table>`],
+    'limits': ['Rate limits', `<p>There are no per-key rate limits yet (they come with subscription plans). The public enquiry endpoint is limited to 5 per IP per hour.
+      Please keep integrations under a few requests per second.</p>`],
+    'changelog': ['Changelog', `<ul><li><b>v1</b> — API keys with scopes, test/live modes, usage logs; webhooks (lead.created, attendance.absent, circular.published, exam.graded,
+      invoice.created, invoice.paid, message.created, mabcat.status_changed, video.generated); attendance, exams, fees, admissions, circulars, messages,
+      notifications, tutorials and reports endpoints.</li></ul>`],
+  };
+  const ref = (r) => r && r.$ref ? spec.components.schemas[r.$ref.split('/').pop()] : r;
+  function example(s, depth = 0) {
+    s = ref(s); if (!s || depth > 4) return null;
+    if (s.anyOf) return example(s.anyOf.find((x) => x.type !== 'null') || s.anyOf[0], depth + 1);
+    if (s.default !== undefined) return s.default;
+    if (s.type === 'object' || s.properties) { const o = {}; Object.entries(s.properties || {}).forEach(([k, v]) => { o[k] = example(v, depth + 1); }); return o; }
+    if (s.type === 'array') { const v = example(s.items, depth + 1); return v == null ? [] : [v]; }
+    return { string: s.format === 'date' ? '2026-01-31' : 'string', integer: 0, number: 0, boolean: false }[s.type] ?? null;
+  }
+  function fields(s) {
+    s = ref(s); if (!s || !s.properties) return '';
+    const req = new Set(s.required || []);
+    return `<table class="table"><thead><tr><th>Field</th><th>Type</th><th></th></tr></thead><tbody>${Object.entries(s.properties).map(([k, v]) => {
+      const t = ref(v); const type = t.anyOf ? t.anyOf.map((x) => x.type || 'object').filter((x) => x !== 'null').join(' | ') : (t.type || 'object') + (t.type === 'array' && t.items ? ` of ${ref(t.items).type || 'object'}` : '');
+      return `<tr><td><code>${esc(k)}</code>${req.has(k) ? ' <span class="badge warn">required</span>' : ''}</td><td>${esc(type)}</td><td class="subtle">${t.default !== undefined ? 'default ' + esc(JSON.stringify(t.default)) : ''}${t.maxLength ? ' max ' + t.maxLength : ''}</td></tr>`; }).join('')}</tbody></table>`;
+  }
+  function guide(id) {
+    current = null; const [title, html] = GUIDES[id];
+    $('#dmain').innerHTML = `<section class="card card-pad stack" style="gap:10px"><h2>${title}</h2>${html}</section>`;
+    const sr = $('#scopeRows'); if (sr) mc.api('/developer/scopes').then((m) => { sr.innerHTML = Object.entries(m.scopes).map(([k, d]) => `<tr><td><code>${k}</code></td><td>${esc(d)}</td></tr>`).join(''); });
+    const er = $('#eventRows'); if (er) mc.api('/developer/scopes').then((m) => { er.innerHTML = Object.entries(m.events).map(([k, d]) => `<tr><td><code>${k}</code></td><td>${esc(d)}</td></tr>`).join(''); });
+    mark(id);
+  }
+  function mark(id) { $('#dnav').querySelectorAll('a').forEach((a) => a.classList.toggle('on', a.dataset.id === id)); history.replaceState(null, '', '#' + id); }
+  function op(i) {
+    const o = current = ops[i];
+    const params = (o.op.parameters || []);
+    const body = o.op.requestBody && ref(o.op.requestBody.content['application/json'].schema);
+    $('#dmain').innerHTML = `<section class="card card-pad stack" style="gap:12px">
+      <div class="row" style="gap:10px"><span class="method ${o.method}">${o.method}</span><code style="font-size:15px;overflow-wrap:anywhere">${esc(o.path)}</code></div>
+      <h2>${esc(o.op.summary || '')}</h2>${o.op.description ? `<p style="white-space:pre-wrap">${esc(o.op.description)}</p>` : ''}
+      ${params.length ? `<h3>Parameters</h3><table class="table"><thead><tr><th>Name</th><th>In</th><th>Type</th></tr></thead><tbody>${params.map((p) => `<tr><td><code>${esc(p.name)}</code>${p.required ? ' <span class="badge warn">required</span>' : ''}</td><td>${p.in}</td><td>${esc((ref(p.schema) || {}).type || (ref(p.schema).anyOf ? 'string' : ''))}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${body ? `<h3>Request body</h3>${fields(body)}<pre class="code">${esc(JSON.stringify(example(body), null, 2))}</pre>` : ''}
+      <h3>Responses</h3><p>${Object.keys(o.op.responses || {}).map((c) => `<span class="badge ${c < 300 ? 'good' : 'warn'}" style="margin:1px">${c}</span>`).join('')} <span class="subtle">JSON</span></p></section>`;
+    $('#cMethod').value = o.method;
+    const q = params.filter((p) => p.in === 'query' && p.required).map((p) => `${p.name}=`).join('&');
+    $('#cPath').value = o.path + (q ? '?' + q : '');
+    $('#cBody').value = body ? JSON.stringify(example(body), null, 2) : '';
+    mark('op-' + i); code();
+  }
+  function req() {
+    const method = $('#cMethod').value, path = $('#cPath').value.trim(), body = ['GET', 'DELETE'].includes(method) ? '' : $('#cBody').value.trim();
+    const key = $('#cAuth').value === 'key' ? ($('#cKey').value.trim() || 'mbx_test_YOUR_KEY') : 'SESSION_TOKEN';
+    return { method, url: ORIGIN + path, body, key };
+  }
+  function code() {
+    const r = req(); const h = $('#cAuth').value === 'key' ? `X-API-Key: ${r.key}` : `Authorization: Bearer ${r.key}`;
+    const [hn, hv] = h.split(': ');
+    const c = {
+      curl: `curl -X ${r.method} '${r.url}' \\\n  -H '${h}'${r.body ? ` \\\n  -H 'Content-Type: application/json' \\\n  -d '${r.body.replace(/'/g, "'\\''")}'` : ''}`,
+      js: `const res = await fetch('${r.url}', {\n  method: '${r.method}',\n  headers: { '${hn}': '${hv}'${r.body ? ", 'Content-Type': 'application/json'" : ''} },${r.body ? `\n  body: JSON.stringify(${r.body}),` : ''}\n});\nconsole.log(res.status, await res.json());`,
+      py: `import requests\n\nr = requests.request("${r.method}", "${r.url}",\n    headers={"${hn}": "${hv}"}${r.body ? `,\n    json=${r.body.replace(/\btrue\b/g, 'True').replace(/\bfalse\b/g, 'False').replace(/\bnull\b/g, 'None')}` : ''})\nprint(r.status_code, r.json())`,
+      php: `<?php\n$ch = curl_init('${r.url}');\ncurl_setopt_array($ch, [\n  CURLOPT_CUSTOMREQUEST => '${r.method}',\n  CURLOPT_RETURNTRANSFER => true,\n  CURLOPT_HTTPHEADER => ['${h}'${r.body ? ", 'Content-Type: application/json'" : ''}],${r.body ? `\n  CURLOPT_POSTFIELDS => '${r.body.replace(/'/g, "\\'").replace(/\n\s*/g, ' ')}',` : ''}\n]);\necho curl_exec($ch);`,
+    }[lang];
+    $('#cCode').textContent = c;
+  }
+  async function send() {
+    const r = req(); const headers = { Accept: 'application/json' };
+    if ($('#cAuth').value === 'key') { if (!$('#cKey').value.trim()) throw new Error('Paste an API key (create one under API keys), or use your login session'); headers['X-API-Key'] = $('#cKey').value.trim(); }
+    else headers.Authorization = 'Bearer ' + (document.querySelector('meta[name="mc-token"]')?.content || '');
+    if (r.body) { try { JSON.parse(r.body); } catch (e) { throw new Error('Body is not valid JSON'); } headers['Content-Type'] = 'application/json'; }
+    const t0 = performance.now();
+    const res = await fetch(r.url, { method: r.method, headers, body: r.body || undefined });
+    const text = await res.text(); let out = text; try { out = JSON.stringify(JSON.parse(text), null, 2); } catch (e) {}
+    $('#cStatus').innerHTML = `<span class="badge ${res.ok ? 'good' : 'bad'}">${res.status} ${esc(res.statusText)}</span> <span class="subtle">${Math.round(performance.now() - t0)} ms</span>`;
+    $('#cOut').textContent = out.length > 20000 ? out.slice(0, 20000) + '\n…' : out;
+  }
+  async function init() {
+    spec = await fetch('/api/openapi.json').then((r) => r.json());
+    const groups = {};
+    Object.entries(spec.paths).forEach(([path, methods]) => Object.entries(methods).forEach(([m, opx]) => {
+      if (!path.startsWith('/api/v1')) return;
+      const tag = (opx.tags || ['other'])[0]; ops.push({ path, method: m.toUpperCase(), op: opx, tag }); (groups[tag] = groups[tag] || []).push(ops.length - 1);
+    }));
+    $('#cMethod').innerHTML = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => `<option>${m}</option>`).join('');
+    $('#cEnv').textContent = 'v' + (spec.info.version || '1');
+    const label = (t) => t.replace(/^\w/, (c) => c.toUpperCase());
+    $('#dnav').innerHTML = `<div class="grp">Guides</div>${Object.entries(GUIDES).map(([id, [t]]) => `<a href="#${id}" data-id="${id}" data-guide="${id}">${t}</a>`).join('')}
+      ${Object.entries(groups).sort().map(([tag, ids]) => `<div class="grp">${esc(label(tag))}</div>${ids.map((i) => `<a href="#op-${i}" data-id="op-${i}" data-op="${i}"><span class="method ${ops[i].method}">${ops[i].method}</span> ${esc(ops[i].path.replace('/api/v1', ''))}</a>`).join('')}`).join('')}`;
+    $('#dnav').addEventListener('click', (e) => { const a = e.target.closest('a'); if (!a) return; e.preventDefault();
+      if (a.dataset.guide) guide(a.dataset.guide); else op(+a.dataset.op); });
+    try { $('#cKey').value = sessionStorage.getItem('mabix-try-key') || ''; } catch (e) {}
+    const h = location.hash.slice(1);
+    if (h.startsWith('op-') && ops[+h.slice(3)]) op(+h.slice(3)); else guide(GUIDES[h] ? h : 'getting-started');
+    code();
+  }
+  $('#cAuth').onchange = () => { $('#cKeyWrap').hidden = $('#cAuth').value !== 'key'; code(); };
+  ['cKey', 'cPath', 'cBody', 'cMethod'].forEach((id) => $('#' + id).addEventListener('input', code));
+  $('#cLang').addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if (!b) return; lang = b.dataset.l;
+    $('#cLang').querySelectorAll('.pill').forEach((p) => p.classList.toggle('on', p === b)); code(); });
+  $('#cSend').onclick = (e) => mc.guard(send, e.currentTarget, 'Sending…');
+  $('#cCopy').onclick = () => navigator.clipboard.writeText($('#cCode').textContent).then(() => ui.toast('Copied'));
+  init().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

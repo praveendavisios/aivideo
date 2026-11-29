@@ -48,12 +48,14 @@ def test_landing_pages_per_role(client, people):
 def test_admin_sees_every_section(client, people):
     web_login(client, "admin@mabix.local", "admin")
     html = client.get("/dashboard").text
-    for label in ("Users", "Students", "Centers", "AI Video Studio", "Video Library", "Curricula & lessons",
-                  "Classes", "Teaching console", "Robot devices", "Settings"):
+    for label in ("Users &amp; Roles", "Students", "Institutes / Centers", "AI Video Studio", "Video library",
+                  "Courses &amp; curricula", "Classes &amp; batches", "Teaching console", "Robot devices",
+                  "System settings", "Roles &amp; permissions", "Audit logs", "Developer &amp; API"):
         assert label in html, label
     assert 'name="mc-token" content="' in html and 'content=""' not in html.split('name="mc-token"')[1][:12]
     for path in ("/users", "/students", "/centers", "/curriculum", "/classes", "/devices", "/mabcat/console",
-                 "/mabcat/speech", "/library", "/studio/short", "/settings"):
+                 "/mabcat/speech", "/library", "/studio/short", "/settings", "/roles", "/audit",
+                 "/planned/chatbot"):
         assert client.get(path).status_code == 200, path
 
 
@@ -146,3 +148,33 @@ def test_admin_registered_device_can_teach_admin_managed_student(client, people)
             if m["type"] in ("session_started", "error"):
                 break
         assert types[-1] == "session_started", types
+
+
+def test_console_files_are_not_cached(client):
+    r = client.get("/console/robot.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and "Mab Cat robot simulator" in r.text
+
+
+def test_menus_follow_the_permission_matrix(client, people):
+    from mabix import navigation
+    web_login(client, "t@school.in", "new-secret")  # reset earlier in this module
+    html = client.get("/curriculum").text
+    assert "My classes / batches" in html and "Course content" in html and "Student progress" in html
+    assert 'href="/roles"' not in html and 'href="/audit"' not in html and "Audit logs" not in html
+    assert client.get("/roles", follow_redirects=False).status_code == 302
+    assert client.get("/audit", follow_redirects=False).status_code == 302
+    page = client.get("/planned/chatbot")  # planned modules are honest placeholders
+    assert page.status_code == 200 and "Not built yet" in page.text
+    assert client.get("/planned/nope").status_code == 404
+    web_login(client, "admin", "admin")
+    roles = client.get("/roles").text
+    assert "Institute Owner / Principal · planned" in roles and "<code>video.publish</code>" not in roles
+    assert "<code>mabcat.devices</code>" in roles
+    # every entry in a role's sidebar opens for that role (no dead or forbidden links)
+    for email, pw, home in (("t@school.in", "new-secret", "/curriculum"), ("p@home.in", "secret-pass", "/students")):
+        web_login(client, email, pw)
+        nav = client.get(home).text.split('<nav class="nav">')[1].split("</nav>")[0]
+        for href in re.findall(r'href="(/[^"]*)"', nav):
+            if not href.startswith("/api/"):
+                assert client.get(href, follow_redirects=False).status_code == 200, (email, href)
+    assert navigation.can("admin", "audit.view") and not navigation.can("parent", "video.create")

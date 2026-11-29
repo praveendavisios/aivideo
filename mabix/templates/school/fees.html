@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ 'Fees & payments' if user_role == 'parent' else 'Fees & billing' }}{% endblock %}
+{% block crumb %}Courses & Academics{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">{% if user_role == 'parent' %}Fees for your children. Online payment is not connected yet — please pay at the office; the receipt appears here once recorded.
+  {% else %}Create fee invoices for students or whole classes and record payments received (cash, UPI, bank, card, cheque). Parents see their dues and receipts.
+  An online payment gateway is not connected yet.{% endif %}</p></div>
+  {% if user_role == 'admin' %}<button class="btn primary" id="new">{{ icon('plus', 'sm') }} New invoice</button>{% endif %}</div>
+<div class="grid grid-4" id="sum" style="margin-bottom:16px"></div>
+<div class="toolbar"><div class="filters" id="filt"><button class="pill on" data-s="">All</button><button class="pill" data-s="due">Due</button>
+  <button class="pill" data-s="paid">Paid</button><button class="pill" data-s="cancelled">Cancelled</button></div></div>
+<div class="card"><div class="table-wrap"><table class="table">
+  <thead><tr><th>Student</th><th>Fee</th><th>Amount</th><th>Paid</th><th>Due date</th><th>Status</th><th></th></tr></thead>
+  <tbody id="rows"><tr><td colspan="7"><div class="skeleton" style="height:80px"></div></td></tr></tbody></table></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const admin = mc.role() === 'admin';
+  let status = '', data = { invoices: [] };
+  const chip = (i) => i.status === 'paid' ? '<span class="badge good">Paid</span>' : i.status === 'cancelled' ? '<span class="badge">Cancelled</span>'
+    : i.overdue ? '<span class="badge bad">Overdue</span>' : '<span class="badge warn">Due</span>';
+  async function load() {
+    data = await mc.api('/invoices' + (status ? '?status=' + status : ''));
+    const s = data.summary;
+    $('#sum').innerHTML = mc.stats([['Billed', mc.money(s.billed), 'hdd'], ['Collected', mc.money(s.collected), 'check-circle', 'good'],
+      ['Outstanding', mc.money(s.outstanding), 'clock', 'warn'], ['Overdue invoices', s.overdue, 'alert', s.overdue ? 'bad' : '']]);
+    $('#rows').innerHTML = data.invoices.length ? data.invoices.map((i) => `<tr><td><b>${esc(i.student)}</b></td><td>${esc(i.title)}</td>
+      <td>${mc.money(i.amount, i.currency)}</td><td>${mc.money(i.paid_amount, i.currency)}${i.method ? ` <span class="subtle">${esc(i.method)}</span>` : ''}</td>
+      <td>${esc(i.due_date || '—')}</td><td>${chip(i)}</td>
+      <td class="row" style="gap:6px;justify-content:flex-end">${admin && i.status === 'due' ? `<button class="btn sm primary" data-pay="${i.id}">Record payment</button>
+        ${i.paid_amount ? '' : `<button class="btn ghost sm" data-cancel="${i.id}">Cancel</button>`}` : ''}
+        ${i.status === 'paid' ? `<button class="btn ghost sm" data-receipt="${i.id}">${ui.icon('download', 'sm')} Receipt</button>` : ''}</td></tr>`).join('')
+      : `<tr><td colspan="7">${ui.empty('hdd', 'No invoices', admin ? 'Create an invoice for a student or a class.' : 'No fees have been billed yet.')}</td></tr>`;
+  }
+  $('#filt').addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (!b) return; status = b.dataset.s;
+    $('#filt').querySelectorAll('.pill').forEach((p) => p.classList.toggle('on', p === b)); load().catch((er) => ui.toast(er.message, 'bad')); });
+  function receipt(i) {
+    const w = window.open('', '_blank', 'width=520,height=640'); if (!w) return ui.toast('Allow pop-ups to print the receipt', 'warn');
+    w.document.write(`<title>Receipt ${esc(i.id)}</title><body style="font-family:system-ui;padding:32px"><h2>Mabix AI — Fee receipt</h2>
+      <p>Receipt no. <b>${esc(i.id)}</b><br>Date: ${esc(mc.when(i.paid_at))}</p><hr><p>Student: <b>${esc(i.student)}</b><br>Fee: ${esc(i.title)}</p>
+      <p style="font-size:20px">Amount paid: <b>${mc.money(i.paid_amount, i.currency)}</b></p><p>Method: ${esc(i.method)} ${i.reference ? '· ref ' + esc(i.reference) : ''}</p>
+      <script>print()<\/script></body>`); w.document.close();
+  }
+  $('#rows').addEventListener('click', async (e) => {
+    const r = e.target.closest('[data-receipt]'); if (r) return receipt(data.invoices.find((i) => i.id === r.dataset.receipt));
+    const c = e.target.closest('[data-cancel]');
+    if (c && await ui.confirmDialog({ title: 'Cancel this invoice?', confirmText: 'Cancel invoice', danger: true }))
+      return mc.guard(async () => { await mc.api(`/invoices/${c.dataset.cancel}/cancel`, { method: 'POST' }); load(); });
+    const p = e.target.closest('[data-pay]'); if (!p) return;
+    const inv = data.invoices.find((i) => i.id === p.dataset.pay);
+    const m = ui.modal({ title: 'Record payment — ' + inv.student, body: `<div class="form-grid">
+      <div class="field"><label for="p-amt">Amount (balance ${mc.money(inv.balance, inv.currency)})</label><input type="number" id="p-amt" value="${inv.balance}" min="0.01" step="0.01"></div>
+      <div class="field"><label for="p-method">Method</label><select id="p-method">${['cash', 'upi', 'bank', 'card', 'cheque'].map((x) => `<option>${x}</option>`).join('')}</select></div>
+      <div class="field" style="grid-column:1/-1"><label for="p-ref">Reference (UPI / cheque no.)</label><input type="text" id="p-ref"></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="p-save">Save payment</button>' });
+    $('#p-save', m.el).onclick = (ev) => mc.guard(async () => {
+      await mc.api(`/invoices/${inv.id}/payments`, { body: { amount: +$('#p-amt', m.el).value, method: $('#p-method', m.el).value, reference: $('#p-ref', m.el).value } });
+      m.close(); ui.toast('Payment recorded'); load();
+    }, ev.currentTarget, 'Saving…');
+  });
+  if (admin) $('#new').onclick = async () => {
+    const [cls, stus] = await Promise.all([mc.api('/classes'), mc.api('/students')]);
+    const m = ui.modal({ title: 'New invoice', body: `<div class="form-grid">
+      <div class="field" style="grid-column:1/-1"><label for="i-title">Fee</label><input type="text" id="i-title" placeholder="e.g. Term 1 tuition fee"></div>
+      <div class="field"><label for="i-amt">Amount</label><input type="number" id="i-amt" min="1" step="0.01"></div>
+      <div class="field"><label for="i-cur">Currency</label><input type="text" id="i-cur" value="INR" maxlength="3"></div>
+      <div class="field"><label for="i-due">Due date</label><input type="date" id="i-due"></div>
+      <div class="field"><label for="i-cls">Whole class (optional)</label><select id="i-cls">${mc.opts(cls.map((c) => ({ id: c.id, label: `${c.name} (${c.students.length})` })), '', '—')}</select></div>
+      <div class="field" style="grid-column:1/-1"><label for="i-stu">And / or students</label><select id="i-stu" multiple size="6">${mc.opts(stus.map((s) => ({ id: s.id, label: s.display_name })))}</select>
+        <span class="subtle">Ctrl/Cmd-click to choose several.</span></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="i-save">Create invoices</button>' });
+    $('#i-save', m.el).onclick = (ev) => mc.guard(async () => {
+      const r = await mc.api('/invoices', { body: { title: $('#i-title', m.el).value.trim(), amount: +$('#i-amt', m.el).value, currency: $('#i-cur', m.el).value || 'INR',
+        due_date: $('#i-due', m.el).value, class_id: $('#i-cls', m.el).value || null, student_ids: [...$('#i-stu', m.el).selectedOptions].map((o) => o.value) } });
+      m.close(); ui.toast(`${r.created} invoice(s) created — parents notified`); load();
+    }, ev.currentTarget, 'Creating…');
+  };
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

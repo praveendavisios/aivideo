@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Assignments & exams{% endblock %}
+{% block crumb %}Courses & Academics{% endblock %}
+{% block content %}
+{% if user_role == 'parent' %}
+<div class="toolbar"><div class="field" style="min-width:220px"><label for="child">Child</label><select id="child"></select></div></div>
+<div class="stack" id="list"></div>
+{% else %}
+<div class="page-head"><div><p class="muted">Homework, quizzes and exams per class. Parents are notified when work is set and when marks are entered.</p></div>
+  <button class="btn primary" id="new">{{ icon('plus', 'sm') }} New assignment / exam</button></div>
+<div class="card"><div class="table-wrap"><table class="table">
+  <thead><tr><th>Title</th><th>Class</th><th>Type</th><th>Due</th><th>Handed in</th><th>Graded</th><th>Average</th><th></th></tr></thead>
+  <tbody id="rows"><tr><td colspan="8"><div class="skeleton" style="height:80px"></div></td></tr></tbody></table></div></div>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const KINDS = { homework: 'Homework', exam: 'Exam', quiz: 'Quiz', project: 'Project' };
+  const pct = (v) => v == null ? '—' : v + '%';
+  if (mc.role() === 'parent') {
+    let sid;
+    async function show(id) {
+      sid = id; const r = await mc.api(`/students/${id}/exams`);
+      $('#list').innerHTML = r.exams.length ? r.exams.map((e) => `<article class="card card-pad stack" style="gap:8px">
+        <div class="row"><h2 style="flex:1">${esc(e.title)}</h2><span class="badge info">${KINDS[e.kind] || e.kind}</span></div>
+        <p class="subtle">${esc(e.class)}${e.due_date ? ' · due ' + esc(e.due_date) : ''} · out of ${e.max_marks}</p>
+        ${e.description ? `<p>${esc(e.description)}</p>` : ''}
+        ${e.marks != null ? `<p><span class="badge good">${e.marks} / ${e.max_marks}</span> ${esc(e.remarks)}</p>`
+          : e.submitted_at ? `<p class="subtle">Handed in ${esc(mc.when(e.submitted_at))} — waiting for marks.</p>`
+          : `<div class="field"><label for="sub-${e.id}">Hand in (answer or a link to the work)</label><textarea id="sub-${e.id}" rows="3"></textarea></div>
+             <div><button class="btn sm primary" data-sub="${e.id}">${ui.icon('send', 'sm')} Hand in</button></div>`}</article>`).join('')
+        : `<div class="card">${ui.empty('edit', 'Nothing assigned', 'Homework and exams from your child’s classes appear here.')}</div>`;
+    }
+    $('#list').addEventListener('click', (e) => { const b = e.target.closest('[data-sub]'); if (!b) return;
+      mc.guard(async () => { const text = $('#sub-' + b.dataset.sub).value.trim(); if (!text) throw new Error('Write the answer first');
+        await mc.api(`/exams/${b.dataset.sub}/submit`, { body: { student_id: sid, submission: text } }); ui.toast('Handed in'); show(sid); }, b, '…'); });
+    mc.childPicker($('#child'), show).catch((e) => ui.toast(e.message, 'bad'));
+    return;
+  }
+  let classes = [], exams = [];
+  async function load() {
+    [classes, exams] = await Promise.all([mc.api('/classes'), mc.api('/exams')]);
+    $('#rows').innerHTML = exams.length ? exams.map((e) => `<tr><td><b>${esc(e.title)}</b></td><td>${esc(e.class)}</td><td>${KINDS[e.kind] || e.kind}</td>
+      <td>${esc(e.due_date || '—')}</td><td>${e.submitted}/${e.students}</td><td>${e.graded}/${e.students}</td><td>${pct(e.average_pct)}</td>
+      <td class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm" data-grade="${e.id}">${ui.icon('edit', 'sm')} Marks</button>
+        <button class="btn ghost sm danger icon-only" title="Delete" aria-label="Delete" data-del="${e.id}">${ui.icon('trash', 'sm')}</button></td></tr>`).join('')
+      : `<tr><td colspan="8">${ui.empty('edit', 'No assignments yet', classes.length ? 'Create homework or an exam for one of your classes.' : 'Create a class first (Classes page).')}</td></tr>`;
+  }
+  $('#new').onclick = () => {
+    const m = ui.modal({ title: 'New assignment / exam', body: `<div class="form-grid">
+      <div class="field" style="grid-column:1/-1"><label for="e-title">Title</label><input type="text" id="e-title" placeholder="e.g. Fractions worksheet"></div>
+      <div class="field"><label for="e-cls">Class</label><select id="e-cls">${mc.opts(classes.map((c) => ({ id: c.id, label: c.name })))}</select></div>
+      <div class="field"><label for="e-kind">Type</label><select id="e-kind">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+      <div class="field"><label for="e-due">Due date</label><input type="date" id="e-due"></div>
+      <div class="field"><label for="e-max">Maximum marks</label><input type="number" id="e-max" value="100" min="1"></div>
+      <div class="field" style="grid-column:1/-1"><label for="e-desc">Instructions</label><textarea id="e-desc" rows="3"></textarea></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="e-save">Create</button>' });
+    $('#e-save', m.el).onclick = (ev) => mc.guard(async () => {
+      await mc.api('/exams', { body: { title: $('#e-title', m.el).value.trim(), class_id: $('#e-cls', m.el).value, kind: $('#e-kind', m.el).value,
+        due_date: $('#e-due', m.el).value, max_marks: +$('#e-max', m.el).value || 100, description: $('#e-desc', m.el).value } });
+      m.close(); ui.toast('Created — parents notified'); load();
+    }, ev.currentTarget, 'Creating…');
+  };
+  async function grade(id) {
+    const r = await mc.api(`/exams/${id}/results`);
+    const m = ui.modal({ title: 'Marks — ' + r.exam.title, wide: true, body: `<div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Handed in</th><th>Marks / ${r.exam.max_marks}</th><th>Remarks</th></tr></thead><tbody>
+      ${r.students.map((s) => `<tr><td><b>${esc(s.display_name)}</b></td><td class="subtle" style="max-width:280px">${s.submission ? esc(s.submission) : '—'}</td>
+        <td><input type="number" min="0" max="${r.exam.max_marks}" step="0.5" data-m="${s.id}" value="${s.marks ?? ''}" style="width:90px" aria-label="Marks for ${esc(s.display_name)}"></td>
+        <td><input type="text" data-r="${s.id}" value="${esc(s.remarks)}" aria-label="Remarks"></td></tr>`).join('')}</tbody></table></div>`,
+      footer: '<button class="btn" data-x>Close</button><button class="btn primary" id="g-save">Save marks</button>' });
+    $('#g-save', m.el).onclick = (ev) => mc.guard(async () => {
+      const results = r.students.map((s) => { const v = $(`[data-m="${s.id}"]`, m.el).value; return { student_id: s.id, marks: v === '' ? null : +v, remarks: $(`[data-r="${s.id}"]`, m.el).value }; });
+      const out = await mc.api(`/exams/${id}/results`, { method: 'PUT', body: { results } }); m.close(); ui.toast(`Saved — ${out.graded} parent(s) notified`); load();
+    }, ev.currentTarget, 'Saving…');
+  }
+  $('#rows').addEventListener('click', async (e) => {
+    const g = e.target.closest('[data-grade]'); if (g) return mc.guard(() => grade(g.dataset.grade), g, '…');
+    const d = e.target.closest('[data-del]');
+    if (d && await ui.confirmDialog({ title: 'Delete this assignment?', message: 'Marks and hand-ins are deleted too.', confirmText: 'Delete', danger: true }))
+      mc.guard(async () => { await mc.api('/exams/' + d.dataset.del, { method: 'DELETE' }); load(); });
+  });
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

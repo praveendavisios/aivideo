@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Circulars{% endblock %}
+{% block crumb %}Announcements{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="muted">{% if user_role == 'parent' %}Announcements from your children's school and teachers.
+  {% elif user_role == 'teacher' %}Post announcements to the parents of your classes.{% else %}Announcements to everyone, parents, teachers or one class. Recipients get a notification.{% endif %}</p></div>
+  {% if user_role != 'parent' %}<button class="btn primary" id="new">{{ icon('plus', 'sm') }} New circular</button>{% endif %}</div>
+<div class="stack" id="list"><div class="skeleton" style="height:120px"></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const me = JSON.parse(sessionStorage.getItem('mabcat-user') || '{}');
+  const AUD = { all: 'Everyone', parents: 'Parents', teachers: 'Teachers', class: 'Class' };
+  let classes = [];
+  async function load() {
+    const [list, cls] = await Promise.all([mc.api('/circulars'), mc.role() === 'parent' ? [] : mc.api('/classes')]); classes = cls;
+    const cname = (id) => (classes.find((c) => c.id === id) || {}).name || 'class';
+    $('#list').innerHTML = list.length ? list.map((c) => `<article class="card card-pad stack" style="gap:8px">
+      <div class="row"><h2 style="flex:1">${esc(c.title)}</h2><span class="badge info">${c.audience === 'class' ? esc(cname(c.class_id)) : AUD[c.audience]}</span>
+        ${mc.role() === 'admin' || c.created_by === me.id ? `<button class="btn ghost sm icon-only danger" data-del="${c.id}" title="Delete" aria-label="Delete">${ui.icon('trash', 'sm')}</button>` : ''}</div>
+      <p class="subtle">${esc(c.author)} · ${esc(mc.when(c.created_at))}</p><p style="white-space:pre-wrap">${esc(c.body)}</p></article>`).join('')
+      : `<div class="card">${ui.empty('news', 'No circulars yet', 'Announcements appear here.')}</div>`;
+  }
+  const btn = $('#new');
+  if (btn) btn.onclick = () => {
+    const teacher = mc.role() === 'teacher';
+    const m = ui.modal({ title: 'New circular', body: `<div class="form-grid">
+      <div class="field" style="grid-column:1/-1"><label for="c-title">Title</label><input type="text" id="c-title"></div>
+      <div class="field"><label for="c-aud">Send to</label><select id="c-aud">${teacher ? '<option value="class">A class</option>'
+        : Object.entries(AUD).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+      <div class="field"><label for="c-cls">Class</label><select id="c-cls">${mc.opts(classes.map((c) => ({ id: c.id, label: c.name })), '', '—')}</select></div>
+      <div class="field" style="grid-column:1/-1"><label for="c-body">Message</label><textarea id="c-body" rows="6"></textarea></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="c-save">Publish</button>' });
+    $('#c-save', m.el).onclick = (ev) => mc.guard(async () => {
+      const r = await mc.api('/circulars', { body: { title: $('#c-title', m.el).value.trim(), body: $('#c-body', m.el).value.trim(),
+        audience: $('#c-aud', m.el).value, class_id: $('#c-cls', m.el).value || null } });
+      m.close(); ui.toast(`Published to ${r.recipients} people`); load();
+    }, ev.currentTarget, 'Publishing…');
+  };
+  $('#list').addEventListener('click', async (e) => { const d = e.target.closest('[data-del]');
+    if (d && await ui.confirmDialog({ title: 'Delete circular?', confirmText: 'Delete', danger: true }))
+      mc.guard(async () => { await mc.api('/circulars/' + d.dataset.del, { method: 'DELETE' }); load(); }); });
+  load().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

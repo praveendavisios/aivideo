@@ -257,3 +257,174 @@ class UsageCost(Base):
     units: Mapped[float] = mapped_column(Float)    # seconds of audio / tokens
     usd: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
+
+
+# --- institute operations (Admin Panel spec §5) ------------------------------------------------
+class AttendanceRecord(TimestampMixin, Base):
+    __tablename__ = "attendance"
+    __table_args__ = (UniqueConstraint("class_id", "student_id", "day"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    class_id: Mapped[str] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[str] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), index=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)  # YYYY-MM-DD
+    status: Mapped[str] = mapped_column(String(10))  # present | absent | late | excused
+    note: Mapped[str] = mapped_column(String(200), default="")
+    marked_by: Mapped[str] = mapped_column(String(32))
+
+
+class Exam(TimestampMixin, Base):
+    __tablename__ = "exams"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("exm"))
+    class_id: Mapped[str] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20), default="homework")  # homework | exam | quiz
+    description: Mapped[str] = mapped_column(Text, default="")
+    due_date: Mapped[str] = mapped_column(String(10), default="")
+    max_marks: Mapped[float] = mapped_column(Float, default=100.0)
+    created_by: Mapped[str] = mapped_column(String(32))
+
+
+class ExamResult(TimestampMixin, Base):
+    __tablename__ = "exam_results"
+    __table_args__ = (UniqueConstraint("exam_id", "student_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    exam_id: Mapped[str] = mapped_column(ForeignKey("exams.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[str] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), index=True)
+    submission: Mapped[str] = mapped_column(Text, default="")
+    submitted_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    marks: Mapped[float | None] = mapped_column(Float, nullable=True)
+    remarks: Mapped[str] = mapped_column(String(500), default="")
+    graded_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class Invoice(TimestampMixin, Base):
+    __tablename__ = "invoices"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("inv"))
+    student_id: Mapped[str] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    amount: Mapped[float] = mapped_column(Float)
+    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    due_date: Mapped[str] = mapped_column(String(10), default="")
+    status: Mapped[str] = mapped_column(String(12), default="due")  # due | paid | cancelled
+    paid_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    paid_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    method: Mapped[str] = mapped_column(String(30), default="")  # cash | upi | bank | card | online
+    reference: Mapped[str] = mapped_column(String(100), default="")
+    created_by: Mapped[str] = mapped_column(String(32))
+
+
+class Enquiry(TimestampMixin, Base):
+    __tablename__ = "enquiries"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("enq"))
+    center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    email: Mapped[str] = mapped_column(String(200), default="")
+    child_name: Mapped[str] = mapped_column(String(100), default="")
+    interest: Mapped[str] = mapped_column(String(200), default="")  # class / course asked about
+    source: Mapped[str] = mapped_column(String(40), default="walk-in")  # walk-in | phone | website | chatbot | referral
+    status: Mapped[str] = mapped_column(String(20), default="new")  # new | contacted | demo | converted | lost
+    assigned_to: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    followups: Mapped[list] = mapped_column(JSON, default=list)  # [{at, by, note, next_date}]
+    student_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class Circular(TimestampMixin, Base):
+    __tablename__ = "circulars"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("cir"))
+    center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    class_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    audience: Mapped[str] = mapped_column(String(20), default="all")  # all | parents | teachers | class
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(32))
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    body: Mapped[str] = mapped_column(Text)
+    read_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(500), default="")
+    link: Mapped[str] = mapped_column(String(200), default="")
+    read_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Tutorial(TimestampMixin, Base):
+    __tablename__ = "tutorials"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("tut"))
+    title: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(40), default="Getting Started")
+    description: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(String(500))  # YouTube / video URL or /media/... from the video library
+    roles: Mapped[list] = mapped_column(JSON, default=list)  # empty = everyone
+    page: Mapped[str] = mapped_column(String(80), default="")  # page tag for the "?" help button
+    published: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class TutorialView(Base):
+    __tablename__ = "tutorial_views"
+    __table_args__ = (UniqueConstraint("tutorial_id", "user_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tutorial_id: Mapped[str] = mapped_column(ForeignKey("tutorials.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
+
+
+# --- developer platform (spec §11) -----------------------------------------------------------
+class ApiKey(TimestampMixin, Base):
+    __tablename__ = "api_keys"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("key"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    mode: Mapped[str] = mapped_column(String(4), default="test")  # test (read-only sandbox) | live
+    prefix: Mapped[str] = mapped_column(String(20))  # shown masked, e.g. mbx_test_ab12
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    scopes: Mapped[list] = mapped_column(JSON, default=list)
+    last_used_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+
+
+class ApiRequestLog(Base):
+    __tablename__ = "api_request_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key_id: Mapped[str] = mapped_column(String(32), index=True)
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(String(300))
+    status: Mapped[int] = mapped_column(Integer)
+    ms: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Webhook(TimestampMixin, Base):
+    __tablename__ = "webhooks"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("whk"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(String(500))
+    events: Mapped[list] = mapped_column(JSON, default=list)
+    secret: Mapped[str] = mapped_column(String(80))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class WebhookDelivery(Base):
+    __tablename__ = "webhook_deliveries"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    webhook_id: Mapped[str] = mapped_column(ForeignKey("webhooks.id", ondelete="CASCADE"), index=True)
+    event: Mapped[str] = mapped_column(String(60))
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str] = mapped_column(String(300), default="")
+    ms: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)

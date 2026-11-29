@@ -25,7 +25,9 @@
     $('#aCur').innerHTML = mc.opts(curs.filter((c) => c.status === 'ready').map((c) => ({ id: c.id, label: c.title })));
     $('#classes').innerHTML = cls.length ? cls.map((c) => `<section class="card"><div class="card-head"><h2>${esc(c.name)}</h2>
       <div class="actions"><span class="badge brand">Join code ${esc(c.join_code)}</span><button class="btn sm" data-an="${c.id}">${ui.icon('grid', 'sm')} Analytics</button></div></div>
-      <div class="card-body">${c.students.length ? c.students.map((s) => `<span class="badge" style="margin:2px">${esc(s.display_name)}</span>`).join('') : '<p class="subtle">No students yet — share the join code with parents.</p>'}
+      <div class="card-body">${c.students.length ? c.students.map((s) => `<span class="badge" style="margin:2px">${esc(s.display_name)} <button class="linkish" title="Remove from class" aria-label="Remove ${esc(s.display_name)}" data-rm="${c.id}" data-st="${s.id}">×</button></span>`).join('') : '<p class="subtle">No students yet — add them below or share the join code with parents.</p>'}
+      <div class="row" style="margin-top:10px;gap:8px"><select data-addsel="${c.id}" aria-label="Student to add" style="max-width:260px">${mc.opts(stus.filter((s) => !c.students.some((m) => m.id === s.id)).map((s) => ({ id: s.id, label: s.display_name + (s.grade ? ' (grade ' + s.grade + ')' : '') })), '', 'Add a student…')}</select>
+        <button class="btn sm" data-add="${c.id}">${ui.icon('plus', 'sm')} Add to class</button></div>
       <div id="an-${c.id}"></div></div></section>`).join('') : `<div class="card">${ui.empty('grid', 'No classes yet', 'Create a class to group students and see class analytics.')}</div>`;
   }
   $('#cBtn').onclick = (e) => mc.guard(async () => {
@@ -36,7 +38,13 @@
     if (!$('#aStu').value || !$('#aCur').value) throw new Error('Choose a student and a ready curriculum');
     await mc.api(`/assignments?student_id=${$('#aStu').value}&curriculum_id=${$('#aCur').value}`, { method: 'POST' }); ui.toast('Curriculum assigned');
   }, e.currentTarget, 'Assigning…');
-  $('#classes').addEventListener('click', (e) => { const b = e.target.closest('[data-an]'); if (!b) return;
+  $('#classes').addEventListener('click', (e) => {
+    const add = e.target.closest('[data-add]');
+    if (add) return mc.guard(async () => { const sid = $(`[data-addsel="${add.dataset.add}"]`).value; if (!sid) throw new Error('Choose a student');
+      await mc.api(`/classes/${add.dataset.add}/members`, { body: { student_id: sid } }); ui.toast('Student added'); load(); }, add, '…');
+    const rm = e.target.closest('[data-rm]');
+    if (rm) return mc.guard(async () => { await mc.api(`/classes/${rm.dataset.rm}/members/${rm.dataset.st}`, { method: 'DELETE' }); ui.toast('Removed from class'); load(); });
+    const b = e.target.closest('[data-an]'); if (!b) return;
     mc.guard(async () => {
       const a = await mc.api(`/classes/${b.dataset.an}/analytics`);
       $('#an-' + b.dataset.an).innerHTML = `<div class="divider"></div><p><b>Average accuracy:</b> ${a.average_accuracy == null ? '—' : Math.round(a.average_accuracy * 100) + '%'}

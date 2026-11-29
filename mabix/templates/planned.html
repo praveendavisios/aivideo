@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ title }}{% endblock %}
+{% block crumb %}Planned module{% endblock %}
+{% block content %}
+<div class="card card-pad stack" style="max-width:720px;gap:14px">
+  <div class="row" style="gap:12px">
+    <span class="planned-icon">{{ icon(icon_name) }}</span>
+    <div style="flex:1"><h2>{{ title }}</h2><p class="subtle">Admin Panel spec {{ section }}</p></div>
+    <span class="badge warn">{{ icon('lock', 'sm') }} Not built yet</span>
+  </div>
+  <p>{{ text }}</p>
+  <div class="notice info">{{ icon('info') }}<div>This module is on the roadmap and shown here so the menu matches the planned structure.
+    Nothing on this page works yet. Data entered elsewhere is not affected.</div></div>
+  <div class="row"><a class="btn" href="{{ url_for('pages.home_for_role') }}">Back to dashboard</a></div>
+</div>
+{% endblock %}
