@@ -154,3 +154,30 @@ def test_polish_off_is_noop(settings, tmp_path):
     settings["quality"] = "balanced"
     src = _clip(tmp_path / "d.mp4")
     assert polish.upscale_clip(src, 640, 360) == src and polish.smooth_video(src) is False
+
+
+def test_memory_savers_work_with_new_and_old_diffusers():
+    """diffusers 0.43 dropped pipeline.enable_vae_slicing(); loading must not fail on either API."""
+    calls = []
+
+    class VAE:
+        def enable_slicing(self):
+            calls.append("vae.enable_slicing")
+
+    class NewPipe:  # diffusers >= 0.43: no pipeline-level VAE slicing
+        vae = VAE()
+
+        def __getattr__(self, name):
+            raise AttributeError(name)
+
+    class OldPipe:  # older diffusers: only the pipeline methods
+        vae = None
+
+        def enable_vae_slicing(self):
+            calls.append("pipe.enable_vae_slicing")
+
+        def enable_attention_slicing(self):
+            calls.append("pipe.enable_attention_slicing")
+    models._memory_savers(NewPipe())
+    models._memory_savers(OldPipe())
+    assert calls == ["vae.enable_slicing", "pipe.enable_vae_slicing", "pipe.enable_attention_slicing"]

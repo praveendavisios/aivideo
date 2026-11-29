@@ -52,6 +52,31 @@ def _get(name, model_id, loader):
         return pipe
 
 
+def _memory_savers(pipe, attention=True):
+    """VAE slicing (+ attention slicing) across diffusers versions.
+
+    diffusers 0.43 removed the pipeline-level enable_vae_slicing(); the VAE's own enable_slicing() works
+    in old and new versions. Anything a version doesn't support is skipped instead of failing the job.
+    """
+    vae = getattr(pipe, "vae", None)
+    for target, name in ((vae, "enable_slicing"), (pipe, "enable_vae_slicing")):
+        fn = getattr(target, name, None) if target is not None else None
+        if callable(fn):
+            try:
+                fn()
+                break
+            except Exception as exc:
+                log.debug("%s.%s failed: %s", type(target).__name__, name, exc)
+    if attention:
+        fn = getattr(pipe, "enable_attention_slicing", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception as exc:
+                log.debug("attention slicing unavailable: %s", exc)
+    return pipe
+
+
 def _require_cuda():
     import torch
     if not torch.cuda.is_available():
@@ -84,8 +109,7 @@ def get_sd(model_id=None):
         from diffusers import StableDiffusionPipeline
         torch.cuda.empty_cache()
         pipe = StableDiffusionPipeline.from_pretrained(mid, torch_dtype=torch.float16).to("cuda")
-        pipe.enable_attention_slicing()
-        pipe.enable_vae_slicing()
+        _memory_savers(pipe)
         pipe.vae.config.force_upcast = True
         return pipe
     return _get("sd", model_id or model_setting("sd", Config.SD_MODEL), load)
@@ -117,7 +141,7 @@ def get_sdxl(model_id):
         except (OSError, ValueError):  # checkpoint without an fp16 variant
             pipe = StableDiffusionXLPipeline.from_pretrained(mid, torch_dtype=torch.float16)
         pipe = pipe.to("cuda")
-        pipe.enable_vae_slicing()
+        _memory_savers(pipe, attention=False)
         return pipe
     return _get("sdxl", model_id, load)
 
@@ -156,7 +180,7 @@ def get_animatediff(base_model=None):
                                                    timestep_spacing="linspace", beta_schedule="linear",
                                                    steps_offset=1)
         pipe = pipe.to("cuda")
-        pipe.enable_vae_slicing()
+        _memory_savers(pipe, attention=False)
         return pipe
     base = base_model or model_setting("sd", Config.SD_MODEL)
     return _get("animatediff", f"{base}|{model_setting('animatediff', Config.ANIMATEDIFF_ADAPTER)}", load)
