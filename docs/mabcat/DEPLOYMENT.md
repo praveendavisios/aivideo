@@ -39,10 +39,14 @@ Indian speakers. It needs `transformers==4.46.1`, so it runs as its own small se
 and the main server calls it on `http://127.0.0.1:8010`.
 
 1. Sign in on huggingface.co, open `ai4bharat/indic-parler-tts` and accept its terms (the model is gated).
-2. Create the venv and install (from the repository root):
+2. Create the venv and install (from the repository root). It must be Python 3.12 or 3.13: its
+   `tokenizers` version has no Python 3.14 build. If `python3.12` isn't installed, `uv` downloads one
+   just for this venv (your system Python stays as it is):
 
 ```bash
-python3.12 -m venv ~/venvs/indic-tts && . ~/venvs/indic-tts/bin/activate
+pip install uv                     # inside the main server's .venv
+uv venv --seed --python 3.12 ~/venvs/indic-tts
+deactivate; . ~/venvs/indic-tts/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements-indic-tts.txt
 hf auth login                      # or: huggingface-cli login (read token)

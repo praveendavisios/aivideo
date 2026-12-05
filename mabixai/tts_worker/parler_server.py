@@ -4,7 +4,7 @@ Runs on the GPU PC in its OWN virtualenv, because parler-tts needs transformers=
 main server (IndicConformer) and the video studio use newer versions. The main server calls it over
 HTTP (MABCAT_PARLER_URL, default http://127.0.0.1:8010). It imports nothing from the main server.
 
-  python3.12 -m venv ~/venvs/indic-tts && . ~/venvs/indic-tts/bin/activate
+  uv venv --seed --python 3.12 ~/venvs/indic-tts && . ~/venvs/indic-tts/bin/activate   # 3.12/3.13, not 3.14
   pip install torch --index-url https://download.pytorch.org/whl/cu128     # RTX 50xx needs CUDA 12.8 builds
   pip install -r requirements-indic-tts.txt
   hf auth login            # the model is gated: first accept its terms on huggingface.co/ai4bharat/indic-parler-tts
