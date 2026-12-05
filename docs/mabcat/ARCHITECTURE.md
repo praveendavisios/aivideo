@@ -19,7 +19,10 @@ are produced by the same studio pipeline, queue and library.
               materials (flashcards, worksheet, quiz, illustration → studio GPU models, video → studio jobs)
    speech/    audio/ preprocessing · vad · noise_reduction · segmentation · recorder
               providers/ indicconformer · faster_whisper · cloud_stt   router · session_manager
-              language/ detection · code_switching          tts/engines (kokoro, piper, espeak, gtts)
+              language/ detection · code_switching          tts/engines (kokoro, parler, espeak, gtts)
+   voice/     pipecat_session ── Pipecat pipeline per session: Silero VAD → STT → teacher → TTS
+   languages.py ── the 5 launch languages: STT model, voice order, speakers
+   tts_worker/parler_server.py ── Indic Parler-TTS GPU service (own venv, port 8010)
    db: SQLAlchemy (SQLite default, PostgreSQL via DATABASE_URL) — see models.py
 ```
 
@@ -37,6 +40,9 @@ backend/
                audio/ preprocessing.py vad.py noise_reduction.py segmentation.py recorder.py
                language/ detection.py code_switching.py
                tts/ engines.py
+  voice/       pipecat_session.py
+  languages.py
+tts_worker/    parler_server.py  (separate service, requirements-indic-tts.txt)
 web-console/   index.html (teaching + robot simulator) · stt.html · portal.html
 esp32-firmware/ device_simulator.py (reference client) · README.md
 tests/         integration tests + real document fixtures

@@ -21,12 +21,17 @@ from ..config import settings
 from ..db import session_scope, utcnow
 from ..models import Device, Student, TeachingSession, User
 from ..security import audit, authenticate_device, user_from_token, visible_student_ids
-from ..speech.audio.preprocessing import AudioError
+from ..speech.audio.preprocessing import FORMATS as AUDIO_FORMATS, AudioError
 from ..speech.session_manager import AudioSession
 from ..speech.tts import engines as tts
 from ..teaching import student_engine
 from ..teaching.teacher import TeacherEngine, expression
 from . import protocol
+
+try:  # the Pipecat voice pipeline (MABCAT_VOICE_PIPELINE=pipecat, the default) when Pipecat is installed
+    from ..voice import pipecat_session
+except ImportError:  # pragma: no cover - Pipecat missing: the classic pipeline is used
+    pipecat_session = None
 
 log = logging.getLogger("mabcat.ws")
 router = APIRouter()
@@ -87,7 +92,9 @@ class Conn:
         self.tts_enabled = True
         self.tts_rate = 16000
         self.tts_stream = 0
-        self.audio = None
+        self.audio = None          # classic AudioSession
+        self.voice = None          # Pipecat VoiceSession (speech in and out for this connection)
+        self.voice_audio = None    # microphone format while the Pipecat pipeline is listening
         self.last_activity = time.time()
         self.closed = False
 
@@ -191,9 +198,41 @@ async def deliver(conn, messages, language="en"):
         if m.get("type") == "robot_expression":
             await hub.broadcast(conn.device_id, m, kind="teach", exclude=conn)
     if spoken and conn.tts_enabled:
+        if conn.voice:
+            await conn.voice.speak(" ".join(m["text"] for m in spoken), language)
+            return
         if conn.tts_task and not conn.tts_task.done():
             conn.tts_task.cancel()
         conn.tts_task = asyncio.create_task(_speak(conn, spoken, language))
+
+
+def use_pipecat():
+    return settings.VOICE_PIPELINE == "pipecat" and pipecat_session is not None and pipecat_session.available()
+
+
+async def _stop_speaking(conn):
+    """Stop Mab Cat's current speech (Pipecat interruption or the classic TTS task)."""
+    if conn.voice:
+        await conn.voice.interrupt()
+    if conn.tts_task and not conn.tts_task.done():
+        conn.tts_task.cancel()
+
+
+async def _start_voice(conn):
+    """One Pipecat pipeline per teaching session (speaks typed and spoken replies, listens after audio_start)."""
+    await _stop_voice(conn)
+    with session_scope() as db:
+        st = db.get(Student, conn.student_id) if conn.student_id else None
+        if st:
+            db.expunge(st)
+    conn.voice = await pipecat_session.VoiceSession(conn, st, language=getattr(conn, "language", None),
+                                                    on_final=_make_on_final(conn, True)).start()
+
+
+async def _stop_voice(conn):
+    voice, conn.voice, conn.voice_audio = conn.voice, None, None
+    if voice:
+        await voice.stop()
 
 
 async def _speak(conn, messages, language):
@@ -233,7 +272,8 @@ async def _speak(conn, messages, language):
                 await conn.send(expression("speaking"))
                 if conn.audio:
                     conn.audio.robot_speaking = True
-            await conn.send({"type": "tts_sentence", "stream_id": sid, "text": part["text"], "language": part["language"]})
+            await conn.send({"type": "tts_sentence", "stream_id": sid, "text": part["text"], "language": part["language"],
+                             "engine": part["engine"], "voice": part["voice"], "approximate": part["approximate"]})
             pcm = part["pcm"]
             for i in range(0, len(pcm), 4096):  # 128 ms per frame at 16 kHz
                 await conn.send(protocol.pack(protocol.KIND_TTS, sid, seq, pcm[i:i + 4096]))
@@ -296,6 +336,7 @@ async def teaching_ws(ws: WebSocket, device_id: str):
         hub.remove(device_id, conn)
         if conn.tts_task:
             conn.tts_task.cancel()
+        await _stop_voice(conn)
 
 
 async def _teach_audio_bytes(conn, frame):
@@ -303,6 +344,9 @@ async def _teach_audio_bytes(conn, frame):
         kind, _, seq, payload = protocol.unpack(frame)
     except protocol.FrameError as exc:
         await conn.error("bad_frame", str(exc))
+        return
+    if kind == protocol.KIND_MIC and conn.voice and conn.voice_audio:
+        await conn.voice.feed(payload, seq, **conn.voice_audio)
         return
     if kind != protocol.KIND_MIC or not conn.audio:
         await conn.error("audio_not_started", "Send audio_start before microphone frames")
@@ -342,7 +386,9 @@ async def _teach_message(conn, msg):
         conn.tts_rate = int(msg.get("tts_sample_rate", 16000))
         conn.language = msg.get("language") or info["language"]
         await conn.send({"type": "session_started", "session_id": conn.session_id, "student": info["student"],
-                         "next_lesson": info["next"]})
+                         "next_lesson": info["next"], "voice_pipeline": "pipecat" if use_pipecat() else "classic"})
+        if use_pipecat():
+            await _start_voice(conn)
         if msg.get("node_id"):
             await deliver(conn, await asyncio.to_thread(_run_teacher, conn.session_id, "start_lesson", msg["node_id"]),
                           conn.language)
@@ -360,10 +406,11 @@ async def _teach_message(conn, msg):
     if t in ("playback_started", "playback_finished"):
         if conn.audio:
             conn.audio.robot_speaking = t == "playback_started"
+        if conn.voice:
+            conn.voice.robot_speaking = t == "playback_started"
         return
     if t == "interrupt":
-        if conn.tts_task and not conn.tts_task.done():
-            conn.tts_task.cancel()
+        await _stop_speaking(conn)
         await conn.send(expression("listening"))
         return
     if not conn.session_id:
@@ -379,8 +426,7 @@ async def _teach_message(conn, msg):
         if not text.strip():
             await conn.error("empty_message", "text is required")
             return
-        if conn.tts_task and not conn.tts_task.done():  # the student spoke → stop talking
-            conn.tts_task.cancel()
+        await _stop_speaking(conn)  # the student spoke → stop talking
         out = await asyncio.to_thread(_run_teacher, conn.session_id, "student_message", text[:2000], msg.get("language"),
                                       {"input": msg.get("input", "text")})
         await deliver(conn, out, msg.get("language") or getattr(conn, "language", "en"))
@@ -388,7 +434,17 @@ async def _teach_message(conn, msg):
         await deliver(conn, [{"type": "teacher_response", "session_id": conn.session_id, "text": str(msg.get("text", ""))[:1000],
                               "emotion": "speaking", "engine": "tts-test", "sources": []}], msg.get("language", "en"))
     elif t == "audio_start":
-        await _start_audio(conn, msg, forward=True)
+        if conn.voice:
+            await _start_voice_audio(conn, msg)
+        else:
+            await _start_audio(conn, msg, forward=True)
+    elif t == "audio_chunk" and conn.voice and conn.voice_audio:
+        await conn.voice.feed(protocol.b64_audio(msg), msg.get("sequence"), **conn.voice_audio)
+    elif t in ("speech_ended", "audio_stop") and conn.voice and conn.voice_audio:
+        await conn.voice.speech_ended()
+        if t == "audio_stop":
+            conn.voice_audio = None
+            await conn.send({"type": "audio_stopped", **conn.voice.stats()})
     elif t == "audio_chunk":
         if not conn.audio:
             await conn.error("audio_not_started", "Send audio_start first")
@@ -416,16 +472,11 @@ async def _end_session(conn):
     await conn.send({"type": "session_ended", "session_id": conn.session_id, "summary": summary})
     await conn.send(expression("sleeping"))
     conn.session_id = None
+    await _stop_voice(conn)
 
 
-async def _start_audio(conn, msg, forward):
-    with session_scope() as db:
-        st, err = _student_ok(db, conn.device_id, msg.get("student_id") or conn.student_id, need_audio=True)
-        if err:
-            await conn.error(*err)
-            return None
-        db.expunge(st)
-
+def _make_on_final(conn, forward):
+    """Final transcript -> student_transcript event -> AI teacher -> deliver (speech + screen)."""
     async def on_final(ev):
         if not forward:
             return
@@ -440,6 +491,40 @@ async def _start_audio(conn, msg, forward):
                                       {"input": "voice", "stt_provider": ev["provider"], "stt_model": ev.get("model"),
                                        "utterance_id": ev["utterance_id"]})
         await deliver(target, out, (ev["language"] or "en").split("-")[0])
+    return on_final
+
+
+async def _start_voice_audio(conn, msg):
+    """audio_start on the Pipecat pipeline: check voice consent, then listen."""
+    with session_scope() as db:
+        st, err = _student_ok(db, conn.device_id, msg.get("student_id") or conn.student_id, need_audio=True)
+        if err:
+            await conn.error(*err)
+            return
+        db.expunge(st)
+    fmt = msg.get("audio_format", "pcm_s16le")
+    sr, ch = int(msg.get("sample_rate", 16000)), int(msg.get("channels", 1))
+    if fmt not in AUDIO_FORMATS or not 8000 <= sr <= 48000 or not 1 <= ch <= 8:
+        await conn.error("bad_audio", "Unsupported audio format, sample_rate (8000-48000) or channels (1-8)")
+        return
+    conn.voice.student = st
+    conn.voice.stt_language = msg.get("language", "auto")
+    conn.voice.provider = msg.get("provider")
+    conn.voice_audio = {"sample_rate": sr, "channels": ch, "audio_format": fmt}
+    await conn.send({"type": "audio_ready", "session_id": conn.voice.id, "stream_id": int(msg.get("stream_id", 0)),
+                     "sample_rate_in": sr, "internal_format": "pcm_s16le 16 kHz mono", "vad": "silero (pipecat)",
+                     "end_of_utterance_ms": int(settings.VAD_STOP_SECS * 1000), "pipeline": "pipecat"})
+
+
+async def _start_audio(conn, msg, forward):
+    with session_scope() as db:
+        st, err = _student_ok(db, conn.device_id, msg.get("student_id") or conn.student_id, need_audio=True)
+        if err:
+            await conn.error(*err)
+            return None
+        db.expunge(st)
+
+    on_final = _make_on_final(conn, forward)
 
     conn.audio = AudioSession(conn.send, conn.device_id, st, sample_rate=msg.get("sample_rate", 16000),
                               channels=msg.get("channels", 1), audio_format=msg.get("audio_format", "pcm_s16le"),

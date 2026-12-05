@@ -107,11 +107,7 @@ class AudioSession:
 
     # -------------------------------------------------------- transcription
     def _route(self, audio):
-        profile = getattr(self.student, "preferred_language", None) if self.student else None
-        hint = self.language.split("-")[0] if self.language else None
-        mixed = self.language.split("-")[1] if self.language and "-" in self.language else None
-        lang, source = route_language(hint, profile, audio)
-        return lang, mixed, source
+        return route(self.language, self.student, audio)
 
     def _schedule_partial(self):
         if self.partial_task and not self.partial_task.done():
@@ -138,37 +134,12 @@ class AudioSession:
         if uid in self.final_ids:
             return
         self.final_ids.add(uid)
-        audio = noise_reduction.clean(audio, 16000, settings.NOISE_REDUCTION)
-        lang, mixed, source = self._route(audio)
-        if lang != "auto":
-            await self.emit({"type": "language_detected", "session_id": self.id, "utterance_id": uid,
-                             "language": lang, "source": source})
-        t0 = time.perf_counter()
-        try:
-            t = await asyncio.wait_for(asyncio.to_thread(get_router().transcribe, audio, lang, mixed, self.provider),
-                                       timeout=settings.STT_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            await self.emit({"type": "transcription_error", "session_id": self.id, "utterance_id": uid,
-                             "code": "timeout", "message": f"Transcription took longer than {settings.STT_TIMEOUT_S}s"})
+        event = await transcribe_utterance(audio, session_id=self.id, uid=uid, language=self.language,
+                                           student=self.student, provider=self.provider, emit=self.emit)
+        if not event:
             return
-        except ProviderUnavailable as exc:
-            await self.emit({"type": "transcription_error", "session_id": self.id, "utterance_id": uid,
-                             "code": "no_provider", "message": str(exc)})
-            return
-        consent = bool(getattr(self.student, "consent_audio", False))
-        recorder.save(audio, self.id, uid, consent)
-        text = normalise_text(t.text)
-        event = {"type": "final_transcript", "session_id": self.id, "utterance_id": uid, "text": text,
-                 "language": t.details.get("transcript_language") or t.language, "provider_language": t.language,
-                 "is_final": True, "provider": t.provider, "model": t.model, "confidence": t.confidence,
-                 "duration": t.duration, "processing_ms": round((time.perf_counter() - t0) * 1000),
-                 "rtf": t.rtf, "routing": {"reason": t.details.get("routing_reason"), "language_source": source,
-                                           "fallback_from": t.details.get("fallback_from")},
-                 "code_switching": t.details.get("code_switching")}
-        if t.words:
-            event["words"] = t.words
         await self.emit(event)
-        if text and self.on_final:
+        if event["text"] and self.on_final:
             await self.on_final(event)
 
     async def stop(self):
@@ -180,6 +151,53 @@ class AudioSession:
     def stats(self):
         return {"session_id": self.id, "seconds": round(time.time() - self.started, 1), "bytes": self.bytes_in,
                 "utterances": self.utt_n, "dropped_chunks": self.dropped, "vad": self.vad.name}
+
+
+def route(language, student, audio):
+    """(language to transcribe in, language it is mixed with, where the decision came from)."""
+    profile = getattr(student, "preferred_language", None) if student else None
+    hint = language.split("-")[0] if language else None
+    mixed = language.split("-")[1] if language and "-" in language else None
+    lang, source = route_language(hint, profile, audio)
+    return lang, mixed, source
+
+
+async def transcribe_utterance(audio, *, session_id, uid, language, student, provider=None, emit=None):
+    """One finished utterance (float32, 16 kHz) -> the final_transcript event. Shared by AudioSession and
+    the Pipecat pipeline (mabixai/backend/voice). On failure it emits transcription_error and returns None."""
+    async def say(ev):
+        if emit:
+            await emit(ev)
+    audio = noise_reduction.clean(audio, 16000, settings.NOISE_REDUCTION)
+    lang, mixed, source = route(language, student, audio)
+    if lang != "auto":
+        await say({"type": "language_detected", "session_id": session_id, "utterance_id": uid,
+                   "language": lang, "source": source})
+    t0 = time.perf_counter()
+    try:
+        t = await asyncio.wait_for(asyncio.to_thread(get_router().transcribe, audio, lang, mixed, provider),
+                                   timeout=settings.STT_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        await say({"type": "transcription_error", "session_id": session_id, "utterance_id": uid,
+                   "code": "timeout", "message": f"Transcription took longer than {settings.STT_TIMEOUT_S}s"})
+        return None
+    except ProviderUnavailable as exc:
+        await say({"type": "transcription_error", "session_id": session_id, "utterance_id": uid,
+                   "code": "no_provider", "message": str(exc)})
+        return None
+    consent = bool(getattr(student, "consent_audio", False))
+    recorder.save(audio, session_id, uid, consent)
+    text = normalise_text(t.text)
+    event = {"type": "final_transcript", "session_id": session_id, "utterance_id": uid, "text": text,
+             "language": t.details.get("transcript_language") or t.language, "provider_language": t.language,
+             "is_final": True, "provider": t.provider, "model": t.model, "confidence": t.confidence,
+             "duration": t.duration, "processing_ms": round((time.perf_counter() - t0) * 1000),
+             "rtf": t.rtf, "routing": {"reason": t.details.get("routing_reason"), "language_source": source,
+                                       "fallback_from": t.details.get("fallback_from")},
+             "code_switching": t.details.get("code_switching")}
+    if t.words:
+        event["words"] = t.words
+    return event
 
 
 def transcribe_file(data: bytes, language="auto", provider=None, student=None):

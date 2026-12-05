@@ -27,12 +27,14 @@
     <div class="body row">
       <label class="f" style="width:200px">Device<select id="device"></select></label>
       <label class="f" style="width:200px">Student<select id="student"></select></label>
-      <label class="f" style="width:150px">Language<select id="lang">
-        <option value="auto">Auto</option><option value="en">English</option><option value="ml">Malayalam</option><option value="ml-en">Malayalam + English</option>
-        <option value="hi">Hindi</option><option value="hi-en">Hindi + English</option><option value="ta">Tamil</option><option value="kn">Kannada</option></select></label>
+      <label class="f" style="width:210px">Language<select id="lang">
+        <option value="auto">Auto</option><option value="en">English</option><option value="hi">Hindi</option><option value="ml">Malayalam</option><option value="ml-en">Malayalam + English</option>
+        <option value="ta">Tamil</option><option value="kn">Kannada</option></select>
+        <span class="faint" id="voiceInfo"></span></label>
       <label class="f" style="width:130px">TTS rate<select id="ttsRate"><option>16000</option><option>24000</option></select></label>
       <label class="row" style="margin-top:16px"><input type="checkbox" id="tts" checked style="width:auto"> Speak replies</label>
       <button class="primary" id="connectBtn" style="margin-top:16px">Connect & start session</button>
+      <button id="voiceBtn" style="margin-top:16px" disabled title="Mab Cat says a short sentence in the chosen language">🔊 Test voice</button>
       <button id="endBtn" style="margin-top:16px" disabled>End session</button>
       <span class="spacer"></span><button class="sm" id="logoutBtn">Sign out</button>
     </div>

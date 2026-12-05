@@ -20,11 +20,14 @@ transformers>=4.45         # IndicConformer (trust_remote_code)
 # torchaudio is only needed for IndicConformer. Install it from the SAME index and version as torch, e.g.
 #   pip install "torchaudio==<your torch version>" --index-url https://download.pytorch.org/whl/cu128
 # A plain PyPI torchaudio does not match a cu128 torch and breaks `import diffusers`.
+# voice conversation (Python >= 3.11): Pipecat pipeline + Silero VAD, Kokoro-82M English voice
+pipecat-ai[silero]==1.18.0 # MABCAT_VOICE_PIPELINE=pipecat (default); "classic" works without it
+kokoro-onnx>=0.6.1         # Kokoro-82M (Apache-2.0); model files download from GitHub on first use
+# Hindi/Malayalam/Tamil/Kannada voices: Indic Parler-TTS runs as a separate service in its own venv,
+# see requirements-indic-tts.txt and docs/mabcat/DEPLOYMENT.md ("Indian-language voices").
 # optional
-# silero-vad>=5.1          # better VAD in noise (torch)
+# silero-vad>=5.1          # Silero VAD for the classic pipeline (torch)
 # noisereduce>=3.0         # MABCAT_NOISE_REDUCTION=spectral
-# kokoro>=0.9              # TTS — needs Python 3.10–3.12 and espeak-ng
-# piper-tts==1.2.0         # TTS — 1.2.0 is MIT; >=1.3 is GPL-3.0
 # psycopg[binary]>=3.1     # PostgreSQL (DATABASE_URL=postgresql+psycopg://…)
 # tests
 pytest>=8.0

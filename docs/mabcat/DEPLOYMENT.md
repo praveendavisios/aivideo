@@ -6,10 +6,10 @@
 sudo apt install -y python3.12 python3.12-venv ffmpeg espeak-ng tesseract-ocr \
      tesseract-ocr-mal tesseract-ocr-hin tesseract-ocr-tam tesseract-ocr-kan
 cd ~/Projects/Videos/ai\ video          # your clone
-python3.12 -m venv .venv && . .venv/bin/activate   # Python 3.12: Kokoro does not build on 3.13
+python3.12 -m venv .venv && . .venv/bin/activate   # Python 3.11 or 3.12 (Pipecat needs >= 3.11)
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt -r requirements-mabcat.txt
-pip install kokoro "piper-tts==1.2.0" silero-vad   # optional voice engines / VAD
+# requirements-mabcat.txt includes Pipecat (+ Silero VAD) and kokoro-onnx (English voice)
 # only for IndicConformer — must match torch exactly, from the same index:
 # pip install "torchaudio==$(python -c 'import torch;print(torch.__version__.split("+")[0])')" --index-url https://download.pytorch.org/whl/cu128
 cp -n .env.example .env                           # edit it
@@ -24,11 +24,47 @@ studio alone on :5000).
 
 First-use model downloads (to `~/.cache/huggingface`): faster-whisper large-v3 ≈ 3 GB,
 IndicConformer 600M ≈ 2.5 GB (may require accepting terms on its Hugging Face page and
-`huggingface-cli login`), Kokoro ≈ 330 MB. Pre-download with `MABCAT_WARMUP=stt,tts`.
+`huggingface-cli login`). Kokoro ≈ 340 MB downloads from GitHub into `storage/mabcat/models/kokoro`.
+Pre-download with `MABCAT_WARMUP=stt,tts`. For natural Hindi, Malayalam, Tamil and Kannada voices also
+start the Indic Parler-TTS service (next section); without it those languages fall back to Kokoro/espeak.
 
 GPU check: `python -c "import torch; print(torch.cuda.get_device_name(0), torch.cuda.get_arch_list())"`
 must list `sm_120`. faster-whisper uses CTranslate2; if it cannot use the GPU it falls back to CPU int8 and
 says so (`device: cpu`) in every transcript.
+
+## A2. Indian-language voices: Indic Parler-TTS service (RTX 5080)
+
+AI4Bharat Indic Parler-TTS (Apache-2.0) speaks Hindi, Malayalam, Tamil and Kannada with recorded
+Indian speakers. It needs `transformers==4.46.1`, so it runs as its own small service in its own venv
+and the main server calls it on `http://127.0.0.1:8010`.
+
+1. Sign in on huggingface.co, open `ai4bharat/indic-parler-tts` and accept its terms (the model is gated).
+2. Create the venv and install (from the repository root):
+
+```bash
+python3.12 -m venv ~/venvs/indic-tts && . ~/venvs/indic-tts/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements-indic-tts.txt
+hf auth login                      # or: huggingface-cli login (read token)
+```
+
+3. Start it (first start downloads ≈ 3.5 GB; `/health` says `ok: true` once loaded):
+
+```bash
+uvicorn mabixai.tts_worker.parler_server:app --host 127.0.0.1 --port 8010
+```
+
+```bash
+curl -s localhost:8010/health
+curl -s -X POST localhost:8010/tts -H 'Content-Type: application/json' -d '{"text":"നമസ്കാരം! ഞാൻ മാബ് ക്യാറ്റ് ആണ്.","language":"ml"}' -o ml.wav
+```
+
+4. Keep `MABCAT_TTS_PROVIDERS=kokoro,parler,espeak` in the main server's `.env`. In the teaching console the
+   Language box shows which voice will speak (for example "Indic Parler-TTS · Anjali"), and 🔊 Test voice
+   says a sentence in that language.
+
+Keep the service on 127.0.0.1. If it must run on another machine, set the same secret in `PARLER_TOKEN`
+(service) and `MABCAT_PARLER_TOKEN` (main server) and put it behind TLS.
 
 ## B. macOS development machine
 

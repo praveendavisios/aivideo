@@ -11,7 +11,7 @@ WORKDIR /app
 # PyTorch for RTX 50-series (sm_120) needs the CUDA 12.8 wheels
 RUN pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 COPY requirements.txt requirements-mabcat.txt ./
-RUN pip install -r requirements.txt -r requirements-mabcat.txt kokoro "piper-tts==1.2.0" silero-vad
+RUN pip install -r requirements.txt -r requirements-mabcat.txt silero-vad
 COPY . .
 RUN useradd -m -u 1000 mabix && mkdir -p /app/storage /models && chown -R mabix /app/storage /models
 USER mabix

@@ -1,26 +1,32 @@
 """Text-to-speech engines behind one interface.
 
-Each engine yields audio sentence by sentence (chunked streaming): the first
-sentence can play while later ones are still being synthesised.
+Each engine yields audio sentence by sentence (chunked streaming): the first sentence can play
+while later ones are still being synthesised. Which engine and voice speak a language comes from
+mabixai/backend/languages.py (English -> Kokoro; Hindi, Malayalam, Tamil, Kannada -> Indic Parler-TTS).
 
-  kokoro  — Kokoro-82M (Apache-2.0 weights). 24 kHz. Languages: en-US, en-GB, hi, es, fr, it, ja, pt-BR, zh.
-            No Malayalam/Tamil/Kannada voice. pip install kokoro (Python 3.10–3.12) + espeak-ng.
-  piper   — Piper ONNX voices, 16–22 kHz, very light (CPU real-time on a Raspberry Pi).
-            piper-tts ≥ 1.3 is GPL-3.0 (piper1-gpl); 1.2.0 is MIT. Each voice has its own licence.
-            Configure voice files per language: MABCAT_PIPER_MODELS="en=/voices/en_US-lessac-medium.onnx,hi=…"
-  espeak  — espeak-ng (GPL-3.0 binary, used as a separate process). Robotic but covers ml/ta/kn/hi/en; dev fallback.
-  gtts    — Google Translate TTS, needs internet; audio leaves the server. Off unless listed.
+  kokoro  Kokoro-82M (Apache-2.0 weights) via kokoro-onnx, the same runtime Pipecat's KokoroTTSService
+          uses. 24 kHz, fast on CPU or GPU. Natural English and Hindi. Model files (~340 MB) download
+          from GitHub on first use into MABCAT_KOKORO_DIR.
+  parler  AI4Bharat Indic Parler-TTS (Apache-2.0) in its own GPU service (mabixai/tts_worker,
+          MABCAT_PARLER_URL). Recorded Indian speakers: natural Hindi, Malayalam, Tamil, Kannada.
+  espeak  espeak-ng (GPL-3.0 binary, run as a separate process). Robotic; development fallback.
+  gtts    Google Translate TTS: needs internet and sends text to Google. Off unless listed.
 """
 import importlib.util
 import io
 import logging
+import os
 import re
 import shutil
 import subprocess
 import threading
+import time
+import urllib.request
 
 import numpy as np
+import requests
 
+from ... import languages
 from ...config import settings
 from ..audio import preprocessing as pp
 
@@ -68,71 +74,88 @@ class TTSEngine:
 
 class KokoroEngine(TTSEngine):
     name = "kokoro"
-    LANG = {"en": "a", "en-gb": "b", "hi": "h", "es": "e", "fr": "f", "it": "i", "ja": "j", "pt": "p", "zh": "z"}
-    DEFAULT_VOICE = {"a": "af_heart", "b": "bf_emma", "h": "hf_alpha", "e": "ef_dora", "f": "ff_siwis",
-                     "i": "if_sara", "j": "jf_alpha", "p": "pf_dora", "z": "zf_xiaobei"}
-    languages = set(LANG)
+    languages = set(languages.LANGUAGES)  # ml/ta/kn only approximately (Hindi voice): languages.APPROXIMATE
+    FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+    URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 
     def __init__(self):
-        self.pipes = {}
+        self.kokoro = None
         self.lock = threading.Lock()
 
-    def status(self):
-        if importlib.util.find_spec("kokoro") is None:
-            return False, "kokoro not installed (needs Python 3.10–3.12)"
-        return True, f"Kokoro-82M, voice {settings.KOKORO_VOICE}, 24 kHz"
+    def _paths(self):
+        return [os.path.join(settings.KOKORO_DIR, f) for f in self.FILES]
 
-    def _pipe(self, code):
+    def status(self):
+        if importlib.util.find_spec("kokoro_onnx") is None:
+            return False, "kokoro-onnx not installed (pip install kokoro-onnx)"
+        missing = [p for p in self._paths() if not os.path.exists(p)]
+        if missing and not settings.KOKORO_DOWNLOAD:
+            return False, f"Kokoro model files missing in {settings.KOKORO_DIR}"
+        return True, "Kokoro-82M via kokoro-onnx, 24 kHz" + (" (model downloads on first use)" if missing else "")
+
+    def _model(self):
         with self.lock:
-            if code not in self.pipes:
-                from kokoro import KPipeline
-                self.pipes[code] = KPipeline(lang_code=code)
-            return self.pipes[code]
+            if self.kokoro is None:
+                os.makedirs(settings.KOKORO_DIR, exist_ok=True)
+                for path in self._paths():
+                    if not os.path.exists(path):
+                        if not settings.KOKORO_DOWNLOAD:
+                            raise TTSUnavailable(f"missing {path}")
+                        log.info("downloading %s", os.path.basename(path))
+                        urllib.request.urlretrieve(self.URL + os.path.basename(path), path + ".part")
+                        os.replace(path + ".part", path)
+                from kokoro_onnx import Kokoro
+                self.kokoro = Kokoro(*self._paths())
+            return self.kokoro
 
     def synth_sentence(self, text, lang, voice=None):
-        code = self.LANG.get(lang, "a")
-        v = voice or (settings.KOKORO_VOICE if code == "a" else self.DEFAULT_VOICE[code])
-        parts = [np.asarray(a, dtype=np.float32) for _, _, a in self._pipe(code)(text, voice=v) if a is not None]
-        return (np.concatenate(parts) if parts else np.zeros(0, np.float32)), 24000
+        k = self._model()
+        v = voice or languages.voice(lang, "kokoro") or settings.KOKORO_VOICE
+        audio, sr = k.create(text, voice=v, lang=languages.kokoro_lang(lang), speed=settings.KOKORO_SPEED)
+        return np.asarray(audio, dtype=np.float32), sr
 
 
-class PiperEngine(TTSEngine):
-    name = "piper"
+class ParlerEngine(TTSEngine):
+    """Client for the Indic Parler-TTS service (mabixai/tts_worker/parler_server.py)."""
+    name = "parler"
 
     def __init__(self):
-        self.paths = {}
-        for part in settings.PIPER_MODELS.split(","):
-            if "=" in part:
-                k, v = part.split("=", 1)
-                self.paths[k.strip()] = v.strip()
-        if settings.PIPER_MODEL and "en" not in self.paths:
-            self.paths["en"] = settings.PIPER_MODEL
-        self.voices = {}
-        self.languages = {k for k, v in self.paths.items()}
+        self.languages = set(languages.LANGUAGES)
+        self._status = (False, "not checked")
+        self._checked = 0.0
+
+    @staticmethod
+    def _headers():
+        return {"X-Token": settings.PARLER_TOKEN} if settings.PARLER_TOKEN else {}
 
     def status(self):
-        if importlib.util.find_spec("piper") is None:
-            return False, "piper-tts not installed"
-        import os
-        ok = {k: v for k, v in self.paths.items() if os.path.exists(v)}
-        if not ok:
-            return False, "no Piper voice files configured (MABCAT_PIPER_MODELS)"
-        self.languages = set(ok)
-        return True, "voices: " + ", ".join(f"{k}={os.path.basename(v)}" for k, v in ok.items())
-
-    def _voice(self, lang):
-        if lang not in self.voices:
-            from piper import PiperVoice
-            self.voices[lang] = PiperVoice.load(self.paths[lang])
-        return self.voices[lang]
+        # cached: this is asked before every sentence
+        if time.time() - self._checked < (15 if self._status[0] else 5):
+            return self._status
+        self._checked = time.time()
+        try:
+            r = requests.get(settings.PARLER_URL.rstrip("/") + "/health", timeout=1.5, headers=self._headers())
+            h = r.json() if r.ok else {}
+            if h.get("ok"):
+                self.languages = set(h.get("languages") or languages.LANGUAGES)
+                self._status = (True, f"Indic Parler-TTS at {settings.PARLER_URL} on {h.get('device', '?')}")
+            else:
+                self._status = (False, f"Indic Parler-TTS service not ready ({h.get('error') or r.status_code})")
+        except (requests.RequestException, ValueError):
+            self._status = (False, f"Indic Parler-TTS service not running at {settings.PARLER_URL}")
+        return self._status
 
     def synth_sentence(self, text, lang, voice=None):
-        v = self._voice(lang)
-        chunks = list(v.synthesize(text))
-        if not chunks:
-            return np.zeros(0, np.float32), 22050
-        pcm = b"".join(c.audio_int16_bytes for c in chunks)
-        return pp.pcm_to_float(pcm, "pcm_s16le", 1), chunks[0].sample_rate
+        b = languages.base(lang) or "en"
+        try:
+            r = requests.post(settings.PARLER_URL.rstrip("/") + "/tts", timeout=settings.PARLER_TIMEOUT, headers=self._headers(),
+                              json={"text": text, "language": b, "speaker": voice or languages.voice(b, "parler")})
+        except requests.RequestException as exc:
+            self._checked = 0.0  # re-check before the next sentence
+            raise TTSUnavailable(f"Indic Parler-TTS service: {exc}") from exc
+        if r.status_code != 200:
+            raise TTSUnavailable(f"Indic Parler-TTS service answered {r.status_code}: {r.text[:200]}")
+        return pp.decode_wav(r.content)
 
 
 class EspeakEngine(TTSEngine):
@@ -148,7 +171,7 @@ class EspeakEngine(TTSEngine):
         exe = shutil.which("espeak-ng")
         if not exe:
             raise TTSUnavailable("espeak-ng not installed")
-        p = subprocess.run([exe, "-v", voice or self.VOICE.get(lang, lang), "-s", "150", "--stdout", text],
+        p = subprocess.run([exe, "-v", self.VOICE.get(lang, lang), "-s", "150", "--stdout", text],
                            capture_output=True, timeout=30)
         if p.returncode != 0:
             raise TTSUnavailable(p.stderr.decode(errors="ignore")[:200])
@@ -171,7 +194,7 @@ class GTTSEngine(TTSEngine):
         return pp.decode_any(buf.getvalue())
 
 
-ENGINES = {"kokoro": KokoroEngine, "piper": PiperEngine, "espeak": EspeakEngine, "gtts": GTTSEngine}
+ENGINES = {"kokoro": KokoroEngine, "parler": ParlerEngine, "espeak": EspeakEngine, "gtts": GTTSEngine}
 _instances = {}
 
 
@@ -179,6 +202,12 @@ def engine(name):
     if name not in _instances:
         _instances[name] = ENGINES[name]()
     return _instances[name]
+
+
+def register(instance):
+    """Add or replace an engine instance (tests and custom engines)."""
+    ENGINES.setdefault(instance.name, type(instance))
+    _instances[instance.name] = instance
 
 
 def status():
@@ -190,13 +219,16 @@ def status():
     return out
 
 
-def choose(lang, prefer=None):
-    """First enabled+available engine supporting the language. Returns engine or raises."""
-    base = (lang or "en").split("-")[0]
-    names = ([prefer] if prefer else []) + [n for n in settings.TTS_PROVIDERS if n != prefer]
-    for n in names:
-        if n not in ENGINES:
+def choose(lang, prefer=None, exclude=()):
+    """First enabled + available engine for the language, in the language's own order
+    (languages.py), then any other enabled engine. Returns the engine or raises TTSUnavailable."""
+    base = languages.base(lang) or "en"
+    order = ([prefer] if prefer else []) + languages.tts_order(base) + list(settings.TTS_PROVIDERS)
+    seen = set(exclude)
+    for n in order:
+        if n in seen or n not in ENGINES or (n not in settings.TTS_PROVIDERS and n != prefer):
             continue
+        seen.add(n)
         e = engine(n)
         ok, _ = e.status()
         if ok and e.supports(base):
@@ -204,15 +236,35 @@ def choose(lang, prefer=None):
     raise TTSUnavailable(f"No TTS engine available for language {base!r} (enabled: {settings.TTS_PROVIDERS})")
 
 
-def synthesize_stream(text, lang="en", prefer=None, out_rate=16000):
-    """Yield dicts {pcm: bytes (s16le @ out_rate), sample_rate, engine, text} per sentence."""
+def sentence_language(sentence, fallback="en"):
+    """The language a sentence is written in (by script), else the session language."""
     from ..language import code_switching
+    sl = code_switching.analyse(sentence)["primary"]
+    return (languages.base(fallback) or "en") if sl == "und" else sl
+
+
+def synth(sentence, lang, prefer=None, out_rate=16000):
+    """One sentence -> {pcm: s16le bytes at out_rate, sample_rate, engine, voice, text, language, approximate}.
+    If the chosen engine fails (e.g. the Parler service stopped), the next one speaks this sentence."""
+    b = languages.base(lang) or "en"
+    failed = []
+    while True:
+        e = choose(b, prefer if prefer not in failed else None, exclude=failed)  # raises when none is left
+        v = languages.voice(b, e.name)
+        try:
+            x, sr = e.synth_sentence(sentence, b, v)
+            break
+        except (TTSUnavailable, pp.AudioError, OSError) as exc:
+            log.warning("TTS engine %s failed for %s (%s); trying the next one", e.name, b, exc)
+            failed.append(e.name)
+    if out_rate and sr != out_rate:
+        x = pp.resample(x, sr, out_rate)
+        sr = out_rate
+    return {"pcm": pp.float_to_pcm16(x), "sample_rate": sr, "engine": e.name, "voice": v, "text": sentence,
+            "language": b, "approximate": (e.name, b) in languages.APPROXIMATE}
+
+
+def synthesize_stream(text, lang="en", prefer=None, out_rate=16000):
+    """Yield dicts {pcm: bytes (s16le @ out_rate), sample_rate, engine, voice, text, language} per sentence."""
     for s in sentences(text):
-        sl = code_switching.analyse(s)["primary"]
-        sl = lang if sl in ("und",) else sl
-        e = choose(sl, prefer)
-        x, sr = e.synth_sentence(s, sl if e.supports(sl) else (lang or "en"))
-        if out_rate and sr != out_rate:
-            x = pp.resample(x, sr, out_rate)
-            sr = out_rate
-        yield {"pcm": pp.float_to_pcm16(x), "sample_rate": sr, "engine": e.name, "text": s, "language": sl}
+        yield synth(s, sentence_language(s, lang), prefer, out_rate)

@@ -47,8 +47,9 @@ no Docker daemon. Real speech for tests was synthesised with espeak-ng (en, ml, 
 |---|---|---|
 | faster-whisper, IndicConformer, OpenAI STT accuracy & latency | code complete, **never run against a model** | GPU PC + real recordings → run the benchmark |
 | Malayalam-English mixed **speech** recognition quality | text-level code-switching verified only | benchmark with real children's recordings (with consent) |
-| Kokoro TTS | does not build on Python 3.13 | Python 3.12 venv on the GPU PC |
-| Piper TTS | package installs; no voice files | download voices; note GPL-3.0 for piper-tts ≥ 1.3 |
+| Kokoro TTS (kokoro-onnx) | ✅ real model, English and Hindi, on CPU | listening test on the robot speaker |
+| Indic Parler-TTS (hi/ml/ta/kn) | service written; client, voices and fallback tested against a fake service; **model never run** | GPU PC with Hugging Face access → run the service, listen, measure latency |
+| Pipecat voice pipeline | ✅ greeting, child speech → Silero VAD → STT (fake) → teacher → voice, interruption, classic fallback (`tests/test_voice_pipecat.py`) | test with the real robot microphone |
 | Silero VAD, spectral noise reduction | optional, not installed | `pip install silero-vad noisereduce` |
 | Real LLM (Ollama/OpenAI/Gemini) teaching quality | code paths tested with a fake | Ollama on the GPU PC |
 | Illustration / video generation for lessons | wired to the studio GPU pipeline, not run | GPU |

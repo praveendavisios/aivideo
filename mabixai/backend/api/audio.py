@@ -4,6 +4,7 @@ import asyncio
 from fastapi import APIRouter, Depends, Form, HTTPException
 from fastapi.responses import Response
 
+from .. import languages
 from ..speech.audio.preprocessing import pcm_to_float, to_wav_bytes
 from ..speech.tts import engines as tts
 from ..security import current_user
@@ -14,6 +15,12 @@ router = APIRouter(prefix="/api/v1/tts", tags=["text-to-speech"])
 @router.get("/status")
 def status(user=Depends(current_user)):
     return tts.status()
+
+
+@router.get("/languages")
+def language_list(user=Depends(current_user)):
+    """Launch languages with the engine and voice that will speak each one right now."""
+    return {"languages": languages.public_list(tts.status())}
 
 
 @router.post("/synthesize")

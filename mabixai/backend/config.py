@@ -71,11 +71,22 @@ class Settings:
     STORE_AUDIO = _bool("MABCAT_STORE_AUDIO", False)             # keep raw child audio (temporary only)
     AUDIO_RETENTION_HOURS = _int("MABCAT_AUDIO_RETENTION_HOURS", 24)
 
-    # Text-to-speech: kokoro | piper | espeak | gtts (first available wins)
-    TTS_PROVIDERS = [p.strip() for p in os.environ.get("MABCAT_TTS_PROVIDERS", "kokoro,piper,espeak").split(",") if p.strip()]
+    # Text-to-speech. Engine order per language is in languages.py; this list says which engines may run.
+    #   kokoro (English, Hindi) · parler (Indic Parler-TTS service: Hindi, Malayalam, Tamil, Kannada) · espeak · gtts
+    TTS_PROVIDERS = [p.strip() for p in os.environ.get("MABCAT_TTS_PROVIDERS", "kokoro,parler,espeak").split(",") if p.strip()]
     KOKORO_VOICE = (os.environ.get("MABCAT_KOKORO_VOICE") or "af_heart")
-    PIPER_MODEL = os.environ.get("MABCAT_PIPER_MODEL", "")       # path to <voice>.onnx
-    PIPER_MODELS = os.environ.get("MABCAT_PIPER_MODELS", "")     # "ml=path.onnx,hi=path.onnx"
+    KOKORO_DIR = os.environ.get("MABCAT_KOKORO_DIR") or os.path.join(DATA_DIR, "models", "kokoro")
+    KOKORO_DOWNLOAD = _bool("MABCAT_KOKORO_DOWNLOAD", True)      # fetch model files from GitHub on first use
+    KOKORO_SPEED = float(os.environ.get("MABCAT_KOKORO_SPEED", "0.95"))  # a little slower for children
+    PARLER_URL = os.environ.get("MABCAT_PARLER_URL", "http://127.0.0.1:8010")  # mabixai/tts_worker service
+    PARLER_TIMEOUT = _int("MABCAT_PARLER_TIMEOUT", 60)
+    PARLER_TOKEN = os.environ.get("MABCAT_PARLER_TOKEN", "")    # only if the service listens beyond 127.0.0.1
+
+    # Voice conversation pipeline for the teaching socket (robot + teaching console):
+    #   pipecat  Pipecat pipeline: Silero VAD -> STT router -> AI teacher -> TTS, with interruptions
+    #   classic  the original hand-written pipeline (speech/session_manager.py)
+    VOICE_PIPELINE = (os.environ.get("MABCAT_VOICE_PIPELINE") or "pipecat").lower()
+    VAD_STOP_SECS = float(os.environ.get("MABCAT_VAD_STOP_SECS", "0.8"))  # silence that ends the child's turn
 
     # Conversation & data retention
     HEARTBEAT_S = _int("MABCAT_HEARTBEAT_S", 30)

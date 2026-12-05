@@ -86,28 +86,64 @@ Limitation: romanised Malayalam/Hindi in Latin letters ("enthanu") is tagged Eng
 |---|---|---|
 | WebRTC VAD (default) | ✅ split two espeak utterances (2.44 s / 2.25 s spoken → 2.67 s / 2.43 s segments incl. pre-roll) with background hiss | CPU, ~µs per frame |
 | Energy (fallback) | ✅ same test after fixing its noise-floor tracker (rolling 10th percentile) | weakest in real noise |
-| Silero VAD | ❌ not tested (needs torch) | better in noise; recommended on the GPU server: `pip install silero-vad`, `MABCAT_VAD=silero` |
+| Silero VAD (Pipecat) | ✅ ended the turn of an espeak question with background hiss on the teaching socket | default with `MABCAT_VOICE_PIPELINE=pipecat` (onnxruntime, no torch). The classic loop can use it with `pip install silero-vad`, `MABCAT_VAD=silero` |
 
 Noise handling defaults to an 80 Hz high-pass + normalisation only. Aggressive denoisers smear consonants
 and are known to hurt recognition of children's speech, so spectral gating is opt-in and capped at 60 %.
 
-## TTS engines
+## Voice conversation pipeline (Pipecat)
 
-| | Kokoro-82M | Piper | espeak-ng | gTTS |
+The teaching socket (`/ws/mabcat/{device_id}`) runs each session's voice through a
+[Pipecat](https://github.com/pipecat-ai/pipecat) pipeline (`mabixai/backend/voice/pipecat_session.py`):
+
+```
+robot/console mic (MC kind 1 frames, 16 kHz)
+  → Silero VAD (Pipecat, onnxruntime)   turn ends after MABCAT_VAD_STOP_SECS of silence
+  → MabCatSTT   (Pipecat SegmentedSTTService → our STT router: IndicConformer / faster-whisper)
+  → TeacherBridge → TeacherEngine (lesson, quiz, grounded chat)
+  → MabCatTTS   (Pipecat TTSService → the engines below, per sentence and per language)
+  → ClientAudioOut (MC kind 2 frames, 4096 B) → robot speaker / browser
+```
+
+The wire protocol is unchanged, so firmware and consoles work with either pipeline. The child talking
+over Mab Cat interrupts it (`stop_speaking`, then `tts_audio_end` with `interrupted: true`).
+`MABCAT_VOICE_PIPELINE=classic` switches back to the older built-in loop; it is also used
+automatically when `pipecat-ai` is not installed. `session_started.voice_pipeline` says which one runs.
+The separate STT socket `/ws/mabcat/audio/{id}` (speech console) still uses the classic loop.
+
+## Voices
+
+One table, `mabixai/backend/languages.py`, says which engine and voice speak each launch language.
+`GET /api/v1/tts/languages` returns it with the engine that will speak right now (the consoles use it).
+
+| Language | Speech-to-text | Voice (first choice) | Fallback |
+|---|---|---|---|
+| English | faster-whisper | Kokoro `af_heart` | Indic Parler `Mary`, espeak-ng |
+| Hindi | IndicConformer | Indic Parler `Divya` | Kokoro `hf_alpha`, espeak-ng |
+| Malayalam | IndicConformer | Indic Parler `Anjali` | Kokoro `hf_alpha` (approximate), espeak-ng |
+| Tamil | IndicConformer | Indic Parler `Jaya` | Kokoro `hf_alpha` (approximate), espeak-ng |
+| Kannada | IndicConformer | Indic Parler `Anu` | Kokoro `hf_alpha` (approximate), espeak-ng |
+
+Change a voice without code: `MABCAT_VOICES="ml=parler:Harish,hi=parler:Rohit,en=kokoro:am_michael"`.
+Check speaker names on the Indic Parler-TTS model card before using them (the card lists the recommended
+speakers per language).
+
+| | Kokoro-82M | Indic Parler-TTS | espeak-ng | gTTS |
 |---|---|---|---|---|
-| Quality | Natural, expressive | Good, slightly flat | Robotic | Good |
-| Languages | en-US, en-GB, hi, es, fr, it, ja, pt-BR, zh — **no ml/ta/kn** | Per-voice ONNX models (en, hi … check the voice list for ml/ta/kn) | ~100 incl. ml, ta, kn, hi | many incl. ml |
-| Output | 24 kHz | 16–22.05 kHz | 22.05 kHz | MP3 |
-| Hardware | GPU fast; CPU usable (82M params) | CPU real-time even on a Raspberry Pi | CPU | Cloud |
-| Streaming | per sentence (we chunk by sentence) | per sentence | per sentence | per sentence |
-| Licence | Apache-2.0 weights | **piper-tts ≥ 1.3 is GPL-3.0** (1.2.0 MIT); each voice has its own licence | GPL-3.0 (used as separate process) | Google ToS; audio leaves the server |
-| Tested here | ❌ build fails on Python 3.13 (spaCy) — use Python 3.10–3.12 | ⚠ package installs, no voice files downloadable | ✅ used for all streaming tests | — |
+| Quality | Natural, expressive | Natural; recorded Indian speakers; style set by a text description | Robotic | Good |
+| Languages | English and Hindi natively. **No Malayalam, Tamil or Kannada voice** (it can only read them with its Hindi voice: "approximate") | Hindi, Malayalam, Tamil, Kannada, English and other Indian languages | ~100 | many |
+| Runtime | `kokoro-onnx` in the main server (the runtime Pipecat's Kokoro service uses) | separate service `mabixai/tts_worker` in its own venv (needs `transformers==4.46.1`) | separate process | cloud |
+| Output | 24 kHz | 44.1 kHz | 22.05 kHz | MP3 |
+| Hardware | CPU is enough; GPU faster | GPU recommended (≈0.9 B parameters) | CPU | internet |
+| Licence | Apache-2.0 weights | Apache-2.0 | GPL-3.0 (separate process) | Google ToS; audio leaves the server |
+| Tested here | ✅ real model: English and Hindi | ⚠ client and fallback tested against a fake service; the model itself was not run (Hugging Face is blocked in the build container and it needs a GPU) | ✅ all streaming tests | — |
 
-The TTS router picks, **per sentence**, the first enabled engine that supports that sentence's language,
-so "Photosynthesis is… നമുക്ക് ഒരു simple example നോക്കാം!" is spoken by an English voice and then a
-Malayalam voice (verified with espeak-ng). Recommended order on the RTX 5080: `kokoro,piper,espeak`
-with Piper Malayalam/Tamil/Kannada voices configured via `MABCAT_PIPER_MODELS`.
+Every sentence is spoken in the language of its script, so "Photosynthesis is… നമുക്ക് ഒരു simple example
+നോക്കാം!" is spoken by Kokoro and then by the Malayalam Parler speaker. If an engine fails mid-lesson
+(for example the Parler service stopped), the next engine in that language's list speaks the sentence
+instead of going silent, and the console shows which voice spoke each reply.
 
-Measured with espeak-ng over a real WebSocket: first TTS audio frame ~40 ms after the reply was ready
-(1.1 s for the very first, cold call). Kokoro/Piper latency must be measured on the target machine:
-`curl -F text="…" -F engine=kokoro http://host/api/v1/tts/synthesize -o out.wav` with timing.
+Measured on a 4-core CPU without GPU (`kokoro-onnx`, after a 1.1 s model load): 3.2 s of English in
+0.94 s and 3.8 s of Hindi in 1.33 s. With espeak-ng over a real WebSocket the first audio frame arrives
+~40 ms after the reply is ready. Indic Parler-TTS latency must be measured on the RTX 5080: the service
+returns it in the `X-Synthesis-Ms` header.

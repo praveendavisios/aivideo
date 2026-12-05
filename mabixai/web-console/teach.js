@@ -1,7 +1,7 @@
 (() => {
   const { $, esc, api } = MC;
   let ws = null, sessionId = null, player = new MC.Player(), mic = null, micSeq = 0, logLines = [], bins = 0;
-  let currentQuiz = null;
+  let currentQuiz = null, lastTeacher = null, langInfo = {};
   Robot.mount($('#robotBox'));
   player.onstate = (playing) => {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: playing ? 'playback_started' : 'playback_finished' }));
@@ -27,12 +27,51 @@
     const d = document.createElement('div'); d.className = 'msg ' + cls; d.innerHTML = html + (meta ? `<div class="meta">${meta}</div>` : '');
     if (cls.startsWith('teacher')) {  // Mab Cat speaks: avatar + bubble
       const row = document.createElement('div'); row.className = 'msg-row teacher';
-      row.innerHTML = MabCatArt.avatar(); row.appendChild(d); $('#chat').appendChild(row);
+      row.innerHTML = MabCatArt.avatar(); row.appendChild(d); $('#chat').appendChild(row); lastTeacher = d;
     } else $('#chat').appendChild(d);
     $('#chat').scrollTop = 1e9; return d;
   }
   $('#chat').innerHTML = `<div id="chatWelcome" class="chat-welcome">${MabCatArt.robot()}
     <h3>Hi! I'm Mab Cat 👋</h3><p>Connect a session, then ask me anything or start a lesson — I'll teach from your curriculum.</p></div>`;
+  /* which voice speaks each sentence (tts_sentence): shown under the teacher's bubble */
+  const ENGINE = { kokoro: 'Kokoro', parler: 'Indic Parler-TTS', espeak: 'eSpeak (robotic)', gtts: 'Google TTS' };
+  function voiceChip(m) {
+    if (!lastTeacher) return;
+    const tag = `🔊 ${ENGINE[m.engine] || m.engine}${m.voice ? ' · ' + m.voice : ''}${m.approximate ? ' (approximate)' : ''}`;
+    let meta = lastTeacher.querySelector('.meta');
+    if (!meta) { meta = document.createElement('div'); meta.className = 'meta'; lastTeacher.appendChild(meta); }
+    if (![...meta.children].some((c) => c.textContent === tag)) meta.insertAdjacentHTML('beforeend', `<span>${esc(tag)}</span>`);
+  }
+
+  /* ---------- languages: names and voices come from the server (GET /api/v1/tts/languages) ---------- */
+  const MIXED = { ml: 'Malayalam + English', hi: 'Hindi + English' };
+  const SAMPLE = {
+    en: 'Hello! I am Mab Cat. Shall we learn something new today?',
+    hi: 'नमस्ते! मैं मैब कैट हूँ। चलो, आज कुछ नया सीखते हैं!',
+    ml: 'നമസ്കാരം! ഞാൻ മാബ് ക്യാറ്റ് ആണ്. നമുക്ക് ഇന്ന് പുതിയ ഒരു കാര്യം പഠിക്കാം!',
+    ta: 'வணக்கம்! நான் மேப் கேட். வா, இன்று புதிதாக ஒன்று கற்றுக்கொள்வோம்!',
+    kn: 'ನಮಸ್ಕಾರ! ನಾನು ಮ್ಯಾಬ್ ಕ್ಯಾಟ್. ಬಾ, ಇವತ್ತು ಹೊಸದೊಂದು ಕಲಿಯೋಣ!',
+  };
+  const baseLang = () => ($('#lang').value === 'auto' ? null : $('#lang').value.split('-')[0]);
+  async function loadLanguages() {
+    let list; try { list = (await api('/api/v1/tts/languages')).languages; } catch (e) { return; }  // keep the built-in list
+    const keep = $('#lang').value;
+    langInfo = Object.fromEntries(list.map((l) => [l.code, l]));
+    $('#lang').innerHTML = '<option value="auto">Auto</option>' + list.map((l) => {
+      const label = l.native === l.name ? l.name : `${l.native} — ${l.name}`;
+      return `<option value="${esc(l.code)}">${esc(label)}</option>` + (MIXED[l.code] ? `<option value="${esc(l.code)}-en">${esc(MIXED[l.code])}</option>` : '');
+    }).join('');
+    if ([...$('#lang').options].some((o) => o.value === keep)) $('#lang').value = keep;
+    showVoice();
+  }
+  function showVoice() {
+    const l = langInfo[baseLang() || 'en'];
+    if (!l) { $('#voiceInfo').textContent = ''; return; }
+    $('#voiceInfo').textContent = !l.speaks_with ? '⚠ no voice running for this language'
+      : `🔊 ${ENGINE[l.speaks_with] || l.speaks_with}${l.voice ? ' · ' + l.voice : ''}${l.approximate ? ' — approximate; start Indic Parler-TTS for a natural voice' : ''}`;
+  }
+  $('#lang').onchange = showVoice;
+  $('#voiceBtn').onclick = () => { const lang = baseLang() || 'en'; send({ type: 'tts_request', text: SAMPLE[lang] || SAMPLE.en, language: lang }); };
   const srcChips = (s) => (s || []).map((x) => `<span class="src">📄 ${esc(x.filename || 'source')} p.${esc(x.page)}</span>`).join('');
 
   /* ---------- sign-in & setup ---------- */
@@ -42,7 +81,7 @@
     $('#device').innerHTML = devices.map((d) => `<option value="${esc(d.id)}">${esc(d.id)} — ${esc(d.name)}</option>`).join('') || '<option value="">(register one under Robot devices)</option>';
     $('#student').innerHTML = students.map((s) => `<option value="${esc(s.id)}">${esc(s.display_name)} (grade ${esc(s.grade || '?')})${s.consent_learning ? '' : ' — no consent'}</option>`).join('');
     const linked = devices[0] && devices[0].student_id; if (linked) $('#student').value = linked;
-    loadLessons();
+    loadLessons(); loadLanguages();
   }
   $('#loginBtn').onclick = async () => { try { await MC.login($('#email').value, $('#pw').value); afterLogin(); } catch (e) { MC.toast(e.message); } };
   $('#pw').onkeydown = (e) => { if (e.key === 'Enter') $('#loginBtn').click(); };
@@ -73,7 +112,7 @@
     ws.onmessage = (e) => (typeof e.data === 'string' ? onJson(JSON.parse(e.data)) : onBinary(e.data));
   };
   let hb;
-  function setEnabled(on) { ['#text', '#sendBtn', '#micBtn', '#lessonBtn', '#endBtn'].forEach((s) => { $(s).disabled = !on; }); }
+  function setEnabled(on) { ['#text', '#sendBtn', '#micBtn', '#lessonBtn', '#endBtn', '#voiceBtn'].forEach((s) => { $(s).disabled = !on; }); }
 
   function onBinary(buf) {
     const f = MC.unpackFrame(buf); if (!f) return log('!', 'bad binary frame');
@@ -90,7 +129,8 @@
           tts: $('#tts').checked, tts_sample_rate: +$('#ttsRate').value });
         hb = setInterval(() => send({ type: 'heartbeat' }), 25000); break;
       case 'session_started':
-        sessionId = m.session_id; setEnabled(true); bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}`);
+        sessionId = m.session_id; setEnabled(true); loadLanguages();
+        bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}${m.voice_pipeline ? ` · voice: ${esc(m.voice_pipeline)}` : ''}`);
         if (m.next_lesson) $('#nextLesson').textContent = `Recommended next: ${m.next_lesson.title}`; break;
       case 'teacher_response': {
         const meta = `<span>${esc(m.engine)}</span>${m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${srcChips(m.sources)}`;
@@ -105,6 +145,8 @@
       case 'robot_expression': Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
       case 'tts_audio_start': player.start(m.sample_rate); break;
       case 'tts_audio_end': if (m.interrupted) player.stop(); break;
+      case 'tts_sentence': voiceChip(m); break;
+      case 'tts_error': bubble('system', `⚠ voice: ${esc(m.message || m.code || 'speech failed')}`); break;
       case 'stop_speaking': player.stop(); bubble('system', '✋ interrupted — Mab Cat stopped talking'); break;
       case 'student_transcript': bubble('student', esc(m.text), `<span>🎤 ${esc(m.provider)}</span><span>${esc(m.language)}</span>`); break;
       case 'partial_transcript': $('#partial').textContent = `… ${m.text}`; break;
@@ -142,7 +184,7 @@
   $('#sendBtn').onclick = () => {
     const t = $('#text').value.trim(); if (!t) return; $('#text').value = '';
     if (player.playing) { player.stop(); send({ type: 'interrupt' }); }
-    if (currentQuiz) answer(t); else { bubble('student', esc(t)); send({ type: 'student_message', text: t, session_id: sessionId }); }
+    if (currentQuiz) answer(t); else { bubble('student', esc(t)); send({ type: 'student_message', text: t, session_id: sessionId, language: baseLang() || undefined }); }
   };
   $('#text').onkeydown = (e) => { if (e.key === 'Enter') $('#sendBtn').click(); };
   $('#lessonBtn').onclick = () => { if ($('#lesson').value) send({ type: 'start_lesson', node_id: $('#lesson').value }); };

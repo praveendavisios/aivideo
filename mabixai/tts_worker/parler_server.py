@@ -1,0 +1,145 @@
+"""Indic Parler-TTS voice service for Mab Cat: natural Hindi, Malayalam, Tamil, Kannada (and English).
+
+Runs on the GPU PC in its OWN virtualenv, because parler-tts needs transformers==4.46.1 while the
+main server (IndicConformer) and the video studio use newer versions. The main server calls it over
+HTTP (MABCAT_PARLER_URL, default http://127.0.0.1:8010). It imports nothing from the main server.
+
+  python3.12 -m venv ~/venvs/indic-tts && . ~/venvs/indic-tts/bin/activate
+  pip install torch --index-url https://download.pytorch.org/whl/cu128     # RTX 50xx needs CUDA 12.8 builds
+  pip install -r requirements-indic-tts.txt
+  hf auth login            # the model is gated: first accept its terms on huggingface.co/ai4bharat/indic-parler-tts
+  uvicorn mabixai.tts_worker.parler_server:app --host 127.0.0.1 --port 8010
+
+  GET  /health                                         {"ok", "device", "model", "languages", "speakers"}
+  POST /tts {"text", "language", "speaker"?, "style"?}  -> audio/wav, mono 16-bit (44.1 kHz)
+
+Model: ai4bharat/indic-parler-tts (Apache-2.0), ~0.9 B parameters, about 2 GB of GPU memory in bfloat16.
+Keep it on 127.0.0.1; if it must listen on the network set PARLER_TOKEN and MABCAT_PARLER_TOKEN.
+"""
+import io
+import logging
+import os
+import threading
+import time
+import wave
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+
+import numpy as np
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+log = logging.getLogger("mabcat.parler")
+MODEL_ID = os.environ.get("PARLER_MODEL", "ai4bharat/indic-parler-tts")
+TOKEN = os.environ.get("PARLER_TOKEN", "")
+# Named speakers from the model card (recorded voices). The first one is the default.
+SPEAKERS = {
+    "en": ["Mary", "Thoma", "Swapna", "Dinesh"],
+    "hi": ["Divya", "Rohit", "Aman", "Rani"],
+    "ml": ["Anjali", "Anju", "Harish"],
+    "ta": ["Jaya", "Kavitha"],
+    "kn": ["Anu", "Suresh", "Chetan", "Vidya"],
+}
+STYLE = os.environ.get("PARLER_STYLE", (
+    "{speaker} speaks in a warm, friendly and expressive voice at a moderate pace, like a kind teacher "
+    "talking to a young child. The recording is very clear and close up, with no background noise."))
+CACHE_SIZE = int(os.environ.get("PARLER_CACHE", "256"))  # repeated phrases ("Correct!") are served from memory
+
+state = {"model": None, "error": None, "device": None}
+gpu_lock = threading.Lock()
+cache = OrderedDict()
+
+
+def load():
+    try:
+        import torch
+        from parler_tts import ParlerTTSForConditionalGeneration
+        from transformers import AutoTokenizer
+        device = os.environ.get("PARLER_DEVICE") or ("cuda:0" if torch.cuda.is_available() else "cpu")
+        dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+        t0 = time.time()
+        model = ParlerTTSForConditionalGeneration.from_pretrained(MODEL_ID).to(device, dtype=dtype)
+        model.eval()
+        prompt_tok = AutoTokenizer.from_pretrained(MODEL_ID)
+        desc_name = getattr(model.config.text_encoder, "_name_or_path", None) or MODEL_ID
+        desc_tok = AutoTokenizer.from_pretrained(desc_name)
+        state.update(model=model, prompt_tok=prompt_tok, desc_tok=desc_tok, device=device,
+                     rate=model.config.sampling_rate)
+        synth("Hello.", "en", None, None)  # warm-up
+        log.info("Indic Parler-TTS ready on %s in %.0f s", device, time.time() - t0)
+    except Exception as exc:  # reported by /health; the main server then uses its fallback voice
+        log.exception("could not load %s", MODEL_ID)
+        state["error"] = f"{type(exc).__name__}: {exc}"
+
+
+def synth(text, language, speaker, style):
+    import torch
+    names = SPEAKERS.get(language) or SPEAKERS["en"]
+    speaker = speaker or names[0]
+    description = (style or STYLE).format(speaker=speaker)
+    key = (text, description)
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    d = state["desc_tok"](description, return_tensors="pt").to(state["device"])
+    p = state["prompt_tok"](text, return_tensors="pt").to(state["device"])
+    with gpu_lock, torch.inference_mode():
+        out = state["model"].generate(input_ids=d.input_ids, attention_mask=d.attention_mask,
+                                      prompt_input_ids=p.input_ids, prompt_attention_mask=p.attention_mask)
+    audio = out.to(torch.float32).cpu().numpy().squeeze()
+    pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(state["rate"])
+        w.writeframes(pcm)
+    wav = buf.getvalue()
+    cache[key] = wav
+    while len(cache) > CACHE_SIZE:
+        cache.popitem(last=False)
+    return wav
+
+
+@asynccontextmanager
+async def lifespan(app):
+    threading.Thread(target=load, daemon=True).start()  # /health answers "loading" meanwhile
+    yield
+
+
+app = FastAPI(title="Mab Cat Indic Parler-TTS", lifespan=lifespan)
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=600)
+    language: str = "en"
+    speaker: str | None = Field(None, max_length=40)
+    style: str | None = Field(None, max_length=400, description="Voice description; {speaker} is replaced")
+
+
+def _auth(token):
+    if TOKEN and token != TOKEN:
+        raise HTTPException(401, "bad token")
+
+
+@app.get("/health")
+def health(x_token: str | None = Header(None)):
+    _auth(x_token)
+    if state["model"] is None:
+        return {"ok": False, "error": state["error"] or "loading", "model": MODEL_ID}
+    return {"ok": True, "device": state["device"], "model": MODEL_ID, "sample_rate": state["rate"],
+            "languages": sorted(SPEAKERS), "speakers": SPEAKERS}
+
+
+@app.post("/tts")
+def tts(req: TTSRequest, x_token: str | None = Header(None)):
+    _auth(x_token)
+    if state["model"] is None:
+        raise HTTPException(503, state["error"] or "model is still loading")
+    lang = req.language.lower().split("-")[0]
+    if lang not in SPEAKERS:
+        raise HTTPException(422, f"language {lang!r} not configured")
+    t0 = time.time()
+    wav = synth(req.text.strip(), lang, req.speaker, req.style)
+    return Response(wav, media_type="audio/wav", headers={"X-Synthesis-Ms": str(round((time.time() - t0) * 1000))})
