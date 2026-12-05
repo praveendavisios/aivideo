@@ -22,7 +22,8 @@ transformers>=4.45         # IndicConformer (trust_remote_code)
 # A plain PyPI torchaudio does not match a cu128 torch and breaks `import diffusers`.
 # voice conversation (Python >= 3.11): Pipecat pipeline + Silero VAD, Kokoro-82M English voice
 pipecat-ai[silero]==1.18.0 # MABCAT_VOICE_PIPELINE=pipecat (default); "classic" works without it
-kokoro-onnx>=0.6.1         # Kokoro-82M (Apache-2.0); model files download from GitHub on first use
+kokoro-onnx>=0.6.1; python_version < "3.14"   # Kokoro-82M (Apache-2.0); model files download from GitHub on first use
+kokoro-onnx==0.4.7; python_version >= "3.14"  # newer releases are marked <3.14; 0.4.7 runs the same model files
 # Hindi/Malayalam/Tamil/Kannada voices: Indic Parler-TTS runs as a separate service in its own venv,
 # see requirements-indic-tts.txt and docs/mabcat/DEPLOYMENT.md ("Indian-language voices").
 # optional

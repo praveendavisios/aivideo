@@ -6,7 +6,7 @@
 sudo apt install -y python3.12 python3.12-venv ffmpeg espeak-ng tesseract-ocr \
      tesseract-ocr-mal tesseract-ocr-hin tesseract-ocr-tam tesseract-ocr-kan
 cd ~/Projects/Videos/ai\ video          # your clone
-python3.12 -m venv .venv && . .venv/bin/activate   # Python 3.11 or 3.12 (Pipecat needs >= 3.11)
+python3.12 -m venv .venv && . .venv/bin/activate   # Python 3.11–3.14 all work (Pipecat needs >= 3.11)
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt -r requirements-mabcat.txt
 # requirements-mabcat.txt includes Pipecat (+ Silero VAD) and kokoro-onnx (English voice)
