@@ -55,6 +55,9 @@ const MC = (() => {
     this.port.postMessage(o,[o.buffer]);this.buf=[];this.n=0}}return true}}registerProcessor('cap',Cap);`;
 
   async function startMic(onChunk, onLevel) {
+    if (!window.isSecureContext || !navigator.mediaDevices) {
+      throw new Error(`the browser only allows the microphone on https:// or http://localhost. On this PC open http://localhost:${location.port || 80}${location.pathname}`);
+    }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true } });
     const ctx = new AudioContext();
     await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));

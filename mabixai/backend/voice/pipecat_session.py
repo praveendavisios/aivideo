@@ -32,7 +32,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.services.settings import TTSSettings
+from pipecat.services.settings import STTSettings, TTSSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.tts_service import TTSService
 from pipecat.workers.runner import WorkerRunner
@@ -61,7 +61,8 @@ class MabCatSTT(SegmentedSTTService):
     """Pipecat segmented STT on top of MabixAI's speech router (one transcript per VAD segment)."""
 
     def __init__(self, voice, **kwargs):
-        super().__init__(sample_rate=16000, audio_passthrough=False, **kwargs)
+        super().__init__(sample_rate=16000, audio_passthrough=False,
+                         settings=STTSettings(model=None, language=None), **kwargs)  # our router picks both
         self.voice = voice
 
     @property

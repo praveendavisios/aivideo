@@ -195,7 +195,10 @@
     try {
       mic = await MC.startMic((pcm) => { if (ws && ws.readyState === 1) ws.send(MC.packFrame(1, 1, micSeq++, pcm)); },
         (rms) => { $('#level').style.width = Math.min(100, rms * 400) + '%'; });
-    } catch (e) { return MC.toast('Microphone unavailable: ' + e.message); }
+    } catch (e) {
+      $('#micState').textContent = 'mic blocked';
+      bubble('system', `⚠ Microphone unavailable: ${esc(e.message)}`); return MC.toast('Microphone unavailable');
+    }
     micSeq = 0;
     send({ type: 'audio_start', student_id: $('#student').value, sample_rate: mic.sampleRate, channels: 1, audio_format: 'pcm_s16le',
       language: $('#lang').value, stream_id: 1 });
