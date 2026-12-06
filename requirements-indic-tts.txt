@@ -5,7 +5,7 @@
 # parler-tts pins transformers==4.46.1, which is why this is not in the main server's environment.
 parler-tts @ git+https://github.com/huggingface/parler-tts.git@d108732cd57788ec86bc857d99a6cabd66663d68
 transformers==4.46.1
-sentencepiece>=0.2
+sentencepiece==0.2.0     # 0.2.1+ needs protobuf >= 5.26; descript-audiotools keeps protobuf 4.x
 fastapi>=0.115
 uvicorn>=0.30
 numpy>=1.26
