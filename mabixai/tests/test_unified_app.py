@@ -155,6 +155,14 @@ def test_console_files_are_not_cached(client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and "Mab Cat robot simulator" in r.text
 
 
+def test_console_without_slash_goes_to_the_console(client):
+    """/console and /mabcat redirect to the console, not to the studio; /mabcat/console stays the studio's
+    page that shows the same console inside the studio (test_menus_follow_the_permission_matrix)."""
+    for path in ("/console", "/mabcat"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code in (307, 308) and r.headers["location"] == "/console/", (path, r.status_code)
+
+
 def test_menus_follow_the_permission_matrix(client, people):
     from mabix import navigation
     web_login(client, "t@school.in", "new-secret")  # reset earlier in this module

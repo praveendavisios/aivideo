@@ -13,6 +13,7 @@ Board coordinates: 800 x 380 (the robot's screen below its 100 px top bar); clie
 """
 import random
 import re
+import unicodedata
 import uuid
 
 from .. import languages
@@ -32,6 +33,10 @@ PHRASES = {
         "start": "Let's do some maths on my board!",
         "add": "What is {a} plus {b}?",
         "sub": "What is {a} minus {b}?",
+        "mul": "What is {a} times {b}?",
+        "div": "What is {a} divided by {b}?",
+        "solve": "Let's solve it on my board!",
+        "your_turn": "Write your answer on my board!",
         "correct": ["Yes! {a} {op} {b} is {c}. Well done!", "Great job! It's {c}!", "Correct! {c}. You're a star!"],
         "wrong": "Not quite. Let's count together.",
         "wrong_big": "Not quite. Try once more.",
@@ -42,16 +47,26 @@ PHRASES = {
         "hint_add": "Count all the dots: the blue ones and the orange ones.",
         "hint_sub": "Count the dots that are not crossed out.",
         "hint_big": "Start at {a} and count {b} {more}.",
+        "hint_mul": "Think of {a} groups of {b}.",
+        "hint_div": "How many times does {b} fit into {a}?",
         "more": {"add": "more", "sub": "back"},
         "done": "You got {k} out of {n}! {cheer}",
         "cheer_good": "Fantastic work!", "cheer_ok": "Good practice! We'll get even better.",
         "stop": "Okay, we'll do more maths later!",
-        "op": {"add": "plus", "sub": "minus"},
+        "op": {"add": "plus", "sub": "minus", "mul": "times", "div": "divided by"},
+        "solved_one": "You did it! Ask me another one any time.",
     },
     "hi": {
         "start": "चलो, मेरे बोर्ड पर थोड़ा गणित करते हैं!",
         "add": "{a} और {b} मिलाकर कितने होते हैं?",
         "sub": "{a} में से {b} घटाएँ तो कितने बचते हैं?",
+        "mul": "{a} गुणा {b} कितना होता है?",
+        "div": "{a} को {b} से भाग दें तो कितना होता है?",
+        "solve": "चलो, इसे मेरे बोर्ड पर हल करते हैं!",
+        "your_turn": "अपना जवाब मेरे बोर्ड पर लिखो!",
+        "hint_mul": "{b} के {a} समूह सोचो।",
+        "hint_div": "{a} में {b} कितनी बार आता है?",
+        "solved_one": "शाबाश! कभी भी मुझसे और सवाल पूछो।",
         "correct": ["शाबाश! सही जवाब {c} है।", "बहुत बढ़िया! {c} बिल्कुल सही है!"],
         "wrong": "थोड़ा और सोचो। चलो साथ में गिनते हैं।",
         "wrong_big": "थोड़ा और सोचो। एक बार फिर कोशिश करो।",
@@ -70,6 +85,13 @@ PHRASES = {
         "start": "വാ, എന്റെ ബോർഡിൽ കുറച്ച് കണക്ക് ചെയ്യാം!",
         "add": "{a} ഉം {b} ഉം കൂട്ടിയാൽ എത്ര?",
         "sub": "{a} ൽ നിന്ന് {b} കുറച്ചാൽ എത്ര?",
+        "mul": "{a} നെ {b} കൊണ്ട് ഗുണിച്ചാൽ എത്ര?",
+        "div": "{a} നെ {b} കൊണ്ട് ഹരിച്ചാൽ എത്ര?",
+        "solve": "വാ, നമുക്ക് ഇത് എന്റെ ബോർഡിൽ ചെയ്യാം!",
+        "your_turn": "ഉത്തരം എന്റെ ബോർഡിൽ എഴുതൂ!",
+        "hint_mul": "{b} വീതമുള്ള {a} കൂട്ടങ്ങൾ ഓർക്കൂ.",
+        "hint_div": "{a} ൽ {b} എത്ര തവണ ഉണ്ട്?",
+        "solved_one": "മിടുക്ക്! ഇനിയും ചോദ്യങ്ങൾ ചോദിക്കൂ.",
         "correct": ["കൊള്ളാം! ശരിയുത്തരം {c} ആണ്.", "അടിപൊളി! {c} തന്നെ!"],
         "wrong": "ശരിയായില്ല. നമുക്ക് ഒരുമിച്ച് എണ്ണാം.",
         "wrong_big": "ശരിയായില്ല. ഒന്നുകൂടി നോക്കൂ.",
@@ -84,12 +106,88 @@ PHRASES = {
         "cheer_good": "അടിപൊളി!", "cheer_ok": "നല്ല പരിശീലനം! നമ്മൾ ഇനിയും മെച്ചപ്പെടും.",
         "stop": "ശരി, കണക്ക് പിന്നെ ചെയ്യാം!",
     },
+    "ta": {
+        "start": "வா, என் பலகையில் கொஞ்சம் கணக்கு போடலாம்!",
+        "add": "{a} உடன் {b} கூட்டினால் எவ்வளவு?",
+        "sub": "{a} இலிருந்து {b} கழித்தால் எவ்வளவு?",
+        "mul": "{a} பெருக்கல் {b} எவ்வளவு?",
+        "div": "{a} ஐ {b} ஆல் வகுத்தால் எவ்வளவு?",
+        "solve": "வா, இதை என் பலகையில் தீர்க்கலாம்!",
+        "your_turn": "உன் விடையை என் பலகையில் எழுது!",
+        "hint_mul": "{b} கொண்ட {a} குழுக்களை நினைத்துப் பார்.",
+        "hint_div": "{a} இல் {b} எத்தனை முறை வரும்?",
+        "solved_one": "சூப்பர்! எப்போது வேண்டுமானாலும் இன்னொரு கேள்வி கேள்.",
+        "correct": ["சபாஷ்! சரியான விடை {c}.", "அருமை! {c} தான் சரி!"],
+        "wrong": "கொஞ்சம் தவறு. சேர்ந்து எண்ணலாம்.",
+        "wrong_big": "கொஞ்சம் தவறு. இன்னொரு முறை முயற்சி செய்.",
+        "solution": "விடை {c}. அடுத்ததைப் பார்க்கலாம்.",
+        "mirrored": "கிட்டத்தட்ட சரி! உன் {d} திரும்பி இருக்கிறது. என்னைப் போல எழுது.",
+        "confirm": "நீ {n} என்று எழுதினாயா?",
+        "unreadable": "என்னால் படிக்க முடியவில்லை. மீண்டும் பெரிதாக எழுது.",
+        "hint_add": "எல்லா புள்ளிகளையும் எண்ணு: நீலமும் ஆரஞ்சும்.",
+        "hint_sub": "அடிக்கப்படாத புள்ளிகளை எண்ணு.",
+        "hint_big": "{a} இலிருந்து தொடங்கி {b} எண்ணு.",
+        "done": "{n} இல் {k} சரி! {cheer}",
+        "cheer_good": "அருமையான வேலை!", "cheer_ok": "நல்ல பயிற்சி! இன்னும் நன்றாகச் செய்வோம்.",
+        "stop": "சரி, கணக்கு அப்புறம் போடலாம்!",
+    },
+    "kn": {
+        "start": "ಬಾ, ನನ್ನ ಬೋರ್ಡ್ ಮೇಲೆ ಸ್ವಲ್ಪ ಲೆಕ್ಕ ಮಾಡೋಣ!",
+        "add": "{a} ಮತ್ತು {b} ಕೂಡಿಸಿದರೆ ಎಷ್ಟು?",
+        "sub": "{a} ರಿಂದ {b} ಕಳೆದರೆ ಎಷ್ಟು?",
+        "mul": "{a} ಗುಣಿಸು {b} ಎಷ್ಟು?",
+        "div": "{a} ಅನ್ನು {b} ಇಂದ ಭಾಗಿಸಿದರೆ ಎಷ್ಟು?",
+        "solve": "ಬಾ, ಇದನ್ನು ನನ್ನ ಬೋರ್ಡ್ ಮೇಲೆ ಬಿಡಿಸೋಣ!",
+        "your_turn": "ನಿನ್ನ ಉತ್ತರವನ್ನು ನನ್ನ ಬೋರ್ಡ್ ಮೇಲೆ ಬರೆ!",
+        "hint_mul": "{b} ಇರುವ {a} ಗುಂಪುಗಳನ್ನು ಯೋಚಿಸು.",
+        "hint_div": "{a} ಅಲ್ಲಿ {b} ಎಷ್ಟು ಸಲ ಬರುತ್ತದೆ?",
+        "solved_one": "ಶಭಾಷ್! ಯಾವಾಗ ಬೇಕಾದರೂ ಇನ್ನೊಂದು ಪ್ರಶ್ನೆ ಕೇಳು.",
+        "correct": ["ಶಭಾಷ್! ಸರಿಯಾದ ಉತ್ತರ {c}.", "ಅದ್ಭುತ! {c} ಸರಿ!"],
+        "wrong": "ಸ್ವಲ್ಪ ತಪ್ಪಾಯಿತು. ಒಟ್ಟಿಗೆ ಎಣಿಸೋಣ.",
+        "wrong_big": "ಸ್ವಲ್ಪ ತಪ್ಪಾಯಿತು. ಇನ್ನೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸು.",
+        "solution": "ಉತ್ತರ {c}. ಮುಂದಿನದನ್ನು ನೋಡೋಣ.",
+        "mirrored": "ಬಹುತೇಕ ಸರಿ! ನಿನ್ನ {d} ತಿರುಗಿದೆ. ನನ್ನ ಹಾಗೆ ಬರೆ.",
+        "confirm": "ನೀನು {n} ಎಂದು ಬರೆದೆಯಾ?",
+        "unreadable": "ನನಗೆ ಓದಲು ಆಗಲಿಲ್ಲ. ಇನ್ನೊಮ್ಮೆ ದೊಡ್ಡದಾಗಿ ಬರೆ.",
+        "hint_add": "ಎಲ್ಲಾ ಚುಕ್ಕೆಗಳನ್ನು ಎಣಿಸು: ನೀಲಿ ಮತ್ತು ಕಿತ್ತಳೆ.",
+        "hint_sub": "ಹೊಡೆದು ಹಾಕದ ಚುಕ್ಕೆಗಳನ್ನು ಎಣಿಸು.",
+        "hint_big": "{a} ಇಂದ ಶುರು ಮಾಡಿ {b} ಎಣಿಸು.",
+        "done": "{n} ರಲ್ಲಿ {k} ಸರಿ! {cheer}",
+        "cheer_good": "ಅದ್ಭುತ ಕೆಲಸ!", "cheer_ok": "ಒಳ್ಳೆಯ ಅಭ್ಯಾಸ! ಇನ್ನೂ ಚೆನ್ನಾಗಿ ಮಾಡೋಣ.",
+        "stop": "ಸರಿ, ಲೆಕ್ಕ ಆಮೇಲೆ ಮಾಡೋಣ!",
+    },
+    "te": {
+        "start": "రా, నా బోర్డు మీద కొంచెం లెక్కలు చేద్దాం!",
+        "add": "{a} కి {b} కలిపితే ఎంత?",
+        "sub": "{a} లో నుంచి {b} తీసేస్తే ఎంత?",
+        "mul": "{a} ని {b} తో గుణిస్తే ఎంత?",
+        "div": "{a} ని {b} తో భాగిస్తే ఎంత?",
+        "solve": "రా, దీన్ని నా బోర్డు మీద చేద్దాం!",
+        "your_turn": "నీ జవాబు నా బోర్డు మీద రాయి!",
+        "hint_mul": "{b} చొప్పున {a} గుంపులు అనుకో.",
+        "hint_div": "{a} లో {b} ఎన్ని సార్లు వస్తుంది?",
+        "solved_one": "శభాష్! ఎప్పుడైనా ఇంకో ప్రశ్న అడుగు.",
+        "correct": ["శభాష్! సరైన జవాబు {c}.", "అద్భుతం! {c} సరిగ్గా ఉంది!"],
+        "wrong": "కొంచెం తప్పు. కలిసి లెక్కపెడదాం.",
+        "wrong_big": "కొంచెం తప్పు. ఇంకోసారి ప్రయత్నించు.",
+        "solution": "జవాబు {c}. తర్వాతది చూద్దాం.",
+        "mirrored": "దాదాపు సరి! నీ {d} తిరగబడింది. నాలాగా రాయి.",
+        "confirm": "నువ్వు {n} అని రాశావా?",
+        "unreadable": "నేను చదవలేకపోయాను. మళ్ళీ పెద్దగా రాయి.",
+        "hint_add": "అన్ని చుక్కలు లెక్కపెట్టు: నీలం, నారింజ రెండూ.",
+        "hint_sub": "కొట్టేయని చుక్కలు లెక్కపెట్టు.",
+        "hint_big": "{a} నుంచి మొదలుపెట్టి {b} లెక్కపెట్టు.",
+        "done": "{n} లో {k} సరి! {cheer}",
+        "cheer_good": "అద్భుతమైన పని!", "cheer_ok": "మంచి సాధన! ఇంకా బాగా చేద్దాం.",
+        "stop": "సరే, లెక్కలు తర్వాత చేద్దాం!",
+    },
 }
 
-# "let's do maths", "teach me addition", "കണക്ക്", "गणित", "கணக்கு", "ಗಣಿತ"
-_ASK = re.compile(r"\b(let'?s|lets|practi[cs]e|play|do|start|teach|learn|want|show)\b", re.I)
-_MATH = re.compile(r"\b(maths?|sums|addition|adding|subtraction|subtracting|counting|numbers)\b", re.I)
-_MATH_INDIC = ("കണക്ക്", "गणित", "கணக்கு", "ಗಣಿತ", "ಲೆಕ್ಕ")
+# "let's do maths", "teach me addition", "കണക്ക്", "गणित", "கணக்கு", "ಗಣಿತ", "లెక్కలు"
+_ASK = re.compile(r"\b(let'?s|lets|practi[cs]e|play|do|start|teach|learn|want|show|solve|give me|try|quiz|test me|please)\b", re.I)
+_MATH = re.compile(r"\b(maths?|sums|addition|adding|subtraction|subtracting|multiplication|multiplying|division|"
+                   r"dividing|times tables?|arithmetic|counting|numbers|problems?)\b", re.I)
+_MATH_INDIC = ("കണക്ക്", "गणित", "கணக்கு", "ಗಣಿತ", "ಲೆಕ್ಕ", "లెక్కలు", "గణితం")
 _STOP = re.compile(r"\b(stop|enough|no more|i'?m done|finish|bye|close the board)\b", re.I)
 _WORDS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
@@ -102,25 +200,131 @@ def wants_math(text):
     return any(w in t for w in _MATH_INDIC) or bool(_ASK.search(t) and _MATH.search(t))
 
 
+_YES = re.compile(r"\b(yes|yeah|yep|yup|right|correct)\b", re.I)
+_NO = re.compile(r"\b(no|nope|not|wrong)\b", re.I)
+_YES_INDIC = ("हाँ", "हां", "जी", "അതെ", "ശരി", "ആ ", "ஆமாம்", "ஆம்", "ಹೌದು", "అవును")
+_NO_INDIC = ("नहीं", "ഇല്ല", "അല്ല", "இல்லை", "ಇಲ್ಲ", "ಅಲ್ಲ", "కాదు", "లేదు")
+
+
+def yes_no(text):
+    """True for yes, False for no, None when it is neither (in any launch language)."""
+    t = f"{text or ''} "
+    if _NO.search(t) or any(w in t for w in _NO_INDIC):
+        return False
+    if _YES.search(t) or any(w in t for w in _YES_INDIC):
+        return True
+    return None
+
+
 def wants_stop(text):
     return bool(_STOP.search(text or ""))
 
 
+SYMBOL = {"add": "+", "sub": "-", "mul": "×", "div": "÷"}
+_NUM_ALT = "|".join(sorted(list(_WORDS) + list(_TENS), key=len, reverse=True))
+_NUM_SEQ = re.compile(rf"\b(?:{_NUM_ALT})(?:[\s-]+(?:{_NUM_ALT}))*\b")
+
+
+def _word_numbers(t):
+    """English number words to digits: "twenty-one plus four" -> "21 plus 4" (up to 99)."""
+    def repl(m):
+        ws, out, i = m.group().replace("-", " ").split(), [], 0
+        while i < len(ws):
+            v = _TENS.get(ws[i])
+            if v is not None and i + 1 < len(ws) and 0 < _WORDS.get(ws[i + 1], 0) < 10:
+                v, i = v + _WORDS[ws[i + 1]], i + 1
+            out.append(str(v if v is not None else _WORDS[ws[i]]))
+            i += 1
+        return " ".join(out)
+    return _NUM_SEQ.sub(repl, t)
+
+
+def _normalize(text):
+    """Lower case, every script's digits as 0-9, English number words as digits."""
+    t = "".join(str(unicodedata.decimal(c)) if c.isdecimal() and not c.isascii() else c for c in (text or "").lower())
+    return _word_numbers(t)
+
+
 def spoken_number(text):
-    """A number in a spoken or typed answer: "3", "३", "it's three", "twenty one" -> int, else None."""
-    t = (text or "").lower().replace("-", " ")
-    m = re.search(r"\d+", t)  # also Devanagari/Malayalam/Tamil/Kannada digits (Unicode decimals)
-    if m:
-        return int(m.group())
-    total, found = 0, False
-    for w in re.findall(r"[a-z]+", t):
-        if w in _TENS:
-            total, found = total + _TENS[w], True
-        elif w in _WORDS:
-            total, found = total + _WORDS[w], True
-        elif found:
-            break
-    return total if found else None
+    """The answer in a spoken or typed reply: "3", "३", "it's three", "twenty one" -> int, else None.
+    The last number counts: children count on ("five, six, seven") or correct themselves ("8, no, 7")."""
+    nums = re.findall(r"\d+", _normalize(text))
+    return int(nums[-1]) if nums else None
+
+
+_OP_WORDS = (
+    (r"\bmultiplied by\b|\btimes\b|गुणा|ഗുണം|×|✕|✖|\*", " * "),
+    (r"\bdivided by\b|\bdivide by\b|÷", " / "),
+    (r"\bplus\b|प्लस|जमा|പ്ലസ്|\+", " + "),
+    (r"\bminus\b|\btake away\b|माइनस|घटा|മൈനസ്|−|–", " - "),
+)
+_EXPR = re.compile(r"(?<![\d.])(\d{1,3})\s*([-+*/])\s*(\d{1,3})(?![\d.])")
+
+
+def _with_ops(text):
+    """Normalized text with operator words as + - * /."""
+    t = _normalize(text)
+    t = re.sub(r"\badd\s+(\d+)\s+(?:and|to)\s+(\d+)", r"\1 + \2", t)
+    t = re.sub(r"\b(?:subtract|take(?: away)?)\s+(\d+)\s+from\s+(\d+)", r"\2 - \1", t)
+    for pat, sym in _OP_WORDS:
+        t = re.sub(pat, sym, t)
+    return re.sub(r"(?<=\d)\s*x\s*(?=\d)", " * ", t)
+
+
+def _check(op, a, b):
+    if (op == "sub" and b > a) or (op == "div" and (b == 0 or a % b)) or \
+            (op == "add" and a + b > 999) or (op == "mul" and a * b > 999):
+        return None
+    return op, a, b
+
+
+def _one_expression(t):
+    """The single a <op> b in t (no longer chains such as 3 + 4 + 5), else None."""
+    found = list(_EXPR.finditer(t))
+    if len(found) != 1:
+        return None
+    m = found[0]
+    if re.match(r"\s*[-+*/]\s*\d", t[m.end():]) or re.search(r"\d\s*[-+*/]\s*$", t[:m.start()]):
+        return None
+    return m
+
+
+def parse_problem(text):
+    """An arithmetic problem in what the child (or the teacher) said or typed:
+    "7 + 5", "what is twelve minus four?", "3 x 4", "add 2 and 6", "subtract 3 from 9", "८ + २ कितना?"
+    -> (op, a, b) with op in add/sub/mul/div, or None. Only one operation; whole-number answers up to 999."""
+    t = _with_ops(text)
+    m = _one_expression(t)
+    if not m or re.match(r"\s*(?:=|is|equals|makes)\s*\d", t[m.end():]):
+        return None  # "3 + 4 = 7" states an answer, it does not ask
+    op = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[m.group(2)]
+    return _check(op, int(m.group(1)), int(m.group(3)))
+
+
+def read_reply(text):
+    """What the child said while a problem is open: {"problem": (op, a, b) or None, "answer": int or None}.
+    "4 plus 3" is reading the problem aloud (no answer yet); "4 plus 3 is 7" and "= 7" answer 7;
+    "five, six, seven" and "8, no, 7" answer the last number."""
+    t = _with_ops(text)
+    m = _one_expression(t)
+    if not m:
+        nums = re.findall(r"\d+", t)
+        return {"problem": None, "answer": int(nums[-1]) if nums else None}
+    op = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[m.group(2)]
+    after = re.findall(r"\d+", t[m.end():])
+    return {"problem": (op, int(m.group(1)), int(m.group(3))), "answer": int(after[-1]) if after else None}
+
+
+def asked_problem(text):
+    """The sum in the teacher's last question ("Great! Now, what is 5 + 2?") -> (op, a, b), else None."""
+    questions = [q for q in re.findall(r"[^.!?।]*\?", text or "") if q.strip()]
+    return parse_problem(questions[-1]) if questions else None
+
+
+def stated_answer(text):
+    """The number after "=" in "3 + 4 = 7", else None."""
+    m = re.search(r"=\s*(\d+)", _normalize(text))
+    return int(m.group(1)) if m else None
 
 
 def level_for(student):
@@ -173,7 +377,7 @@ def _stroke(points, color=INK, width=9):
 class Problem:
     def __init__(self, op, a, b, level, item, total):
         self.op, self.a, self.b, self.level, self.item, self.total = op, a, b, level, item, total
-        self.answer = a + b if op == "add" else a - b
+        self.answer = {"add": a + b, "sub": a - b, "mul": a * b, "div": a // b if b else 0}[op]
         self.id = f"brd_{uuid.uuid4().hex[:8]}"
         self.attempts = 0
         self.hinted = False
@@ -182,11 +386,11 @@ class Problem:
 
     @property
     def tokens(self):
-        return [str(self.a), "+" if self.op == "add" else "-", str(self.b), "="]
+        return [str(self.a), SYMBOL[self.op], str(self.b), "="]
 
     @property
     def expression(self):
-        return f"{self.a} {'+' if self.op == 'add' else '-'} {self.b} = ?"
+        return f"{self.a} {SYMBOL[self.op]} {self.b} = ?"
 
     def _layout(self):
         x, y, w, h = EXPR_AREA
@@ -197,11 +401,18 @@ class Problem:
     def steps(self):
         strokes, boxes, _ = self._layout()
         out = [_stroke(s) for s in strokes]
-        if self.level <= 1:  # first level: counting dots from the start
+        if self.level <= 1 and self.countable:  # first level: counting dots from the start
             out += self.counting_dots(boxes)
         return out
 
+    @property
+    def countable(self):
+        """Small enough to count on dots."""
+        return self.op in ("add", "sub") and self.a <= 10 and self.b <= 10
+
     def counting_dots(self, boxes=None):
+        if not self.countable:
+            return []
         if boxes is None:
             boxes = self._layout()[1]
         ya = EXPR_AREA[1] + EXPR_AREA[3] - 40
@@ -248,6 +459,7 @@ class MathPractice:
         self.misses = 0
         self.seen = set()
         self.problem = None
+        self.single = False  # one problem the child (or the teacher) asked, not a practice round
 
     def say(self, key, **kw):
         return _say(self.language, key, **kw)
@@ -258,6 +470,13 @@ class MathPractice:
             if (op, a, b) not in self.seen:
                 break
         self.seen.add((op, a, b))
+        self.problem = Problem(op, a, b, self.level, self.done + 1, self.total)
+        return self.problem
+
+    def set_problem(self, op, a, b):
+        """Put a given problem on the board (one the child or the teacher asked)."""
+        self.single = True
+        self.total = self.done + 1
         self.problem = Problem(op, a, b, self.level, self.done + 1, self.total)
         return self.problem
 
@@ -308,9 +527,11 @@ class MathPractice:
                 self.say("mirrored", d=d), "concerned"
         if p.attempts == 1:  # first miss: a hint, then try again
             p.hinted = True
-            small = p.a <= 10 and p.b <= 10
+            small = p.countable
             hint = p.counting_dots() if small and p.level > 1 else []
-            if small:
+            if p.op in ("mul", "div"):
+                text = self.say("wrong_big") + " " + self.say("hint_" + p.op, a=p.a, b=p.b)
+            elif small:
                 text = self.say("wrong") + " " + self.say("hint_" + p.op)
             else:
                 text = self.say("wrong_big") + " " + self.say("hint_big", a=p.a, b=p.b, op_name=p.op)
@@ -338,5 +559,7 @@ class MathPractice:
         return self.done >= self.total
 
     def summary_text(self):
+        if self.single:
+            return self.say("solved_one") if self.correct else ""
         good = self.correct >= max(1, self.total - 1)
         return self.say("done", k=self.correct, n=self.total, cheer=self.say("cheer_good" if good else "cheer_ok"))

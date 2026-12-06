@@ -15,7 +15,7 @@ def normalise(code):
     if not code:
         return None
     code = code.lower().split("-")[0].split("_")[0]
-    return {"eng": "en", "mal": "ml", "hin": "hi", "tam": "ta", "kan": "kn"}.get(code, code)
+    return {"eng": "en", "mal": "ml", "hin": "hi", "tam": "ta", "kan": "kn", "tel": "te"}.get(code, code)
 
 
 def route_language(session_hint=None, audio_lid=None, profile_language=None):

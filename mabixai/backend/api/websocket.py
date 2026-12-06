@@ -20,12 +20,14 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ..config import settings
 from ..db import session_scope, utcnow
-from ..models import Device, Student, TeachingSession, User
+from ..models import Device, Student, TeachingSession, Turn, User
 from ..security import audit, authenticate_device, user_from_token, visible_student_ids
 from ..speech.audio.preprocessing import FORMATS as AUDIO_FORMATS, AudioError
 from ..speech.session_manager import AudioSession
 from ..speech.tts import engines as tts
+from .. import languages
 from ..board import handwriting, math_practice
+from ..speech.language import code_switching
 from ..teaching import student_engine
 from ..teaching.teacher import TeacherEngine, expression
 from . import protocol
@@ -433,10 +435,11 @@ async def _teach_message(conn, msg):
             await conn.error("empty_message", "text is required")
             return
         await _stop_speaking(conn)  # the student spoke → stop talking
-        if await _board_text(conn, text, msg.get("input", "text")):
+        if await _board_text(conn, text, msg.get("input", "text"), msg.get("language")):
             return
         out = await asyncio.to_thread(_run_teacher, conn.session_id, "student_message", text[:2000], msg.get("language"),
                                       {"input": msg.get("input", "text")})
+        await _board_from_teacher(conn, out)
         await deliver(conn, out, msg.get("language") or getattr(conn, "language", "en"))
     elif t == "tts_request":
         await deliver(conn, [{"type": "teacher_response", "session_id": conn.session_id, "text": str(msg.get("text", ""))[:1000],
@@ -506,11 +509,12 @@ def _make_on_final(conn, forward):
             return
         await target.send({"type": "student_transcript", "session_id": target.session_id, "text": ev["text"],
                            "language": ev["language"], "provider": ev["provider"]})
-        if await _board_text(target, ev["text"], "voice"):
+        if await _board_text(target, ev["text"], "voice", ev.get("language")):
             return
         out = await asyncio.to_thread(_run_teacher, target.session_id, "student_message", ev["text"], ev["language"],
                                       {"input": "voice", "stt_provider": ev["provider"], "stt_model": ev.get("model"),
                                        "utterance_id": ev["utterance_id"]})
+        await _board_from_teacher(target, out)
         await deliver(target, out, (ev["language"] or "en").split("-")[0])
     return on_final
 
@@ -524,6 +528,42 @@ def _board_say(conn, text, emotion="speaking"):
                                   "emotion": emotion, "engine": "board", "sources": []}]
 
 
+def _board_turns(session_id, turns):
+    """Board talk goes into the chat history too, so the AI teacher knows what was asked and solved."""
+    with session_scope() as db:
+        for role, text in turns:
+            if text:
+                db.add(Turn(session_id=session_id, role=role, text=str(text)[:2000], meta={"kind": "board"}))
+
+
+def _awaiting_lesson_answer(session_id):
+    with session_scope() as db:
+        s = db.get(TeachingSession, session_id)
+        state = s.state if s and isinstance(s.state, dict) else {}
+        return state.get("mode") == "lesson" and state.get("phase") == "awaiting_answer"
+
+
+def _reply_language(conn, text, given=None):
+    """Answer in the language the child just used: the one picked or heard, else the words' script
+    ("What is 7 + 5?" -> en, "७ + ५ कितना?" -> hi); only digits ("7 + 5") -> the session's language."""
+    lang = languages.base(given)
+    if lang in languages.LANGUAGES:
+        return lang
+    if sum(ch.isalpha() and ch not in "xX" for ch in text or "") >= 2:  # words, not only "7 x 5"
+        lang = languages.base(code_switching.label(text))
+        if lang in languages.LANGUAGES:
+            return lang
+    return getattr(conn, "language", None) or "en"
+
+
+def _load_student(conn):
+    with session_scope() as db:
+        st = db.get(Student, conn.student_id) if conn.student_id else None
+        if st:
+            db.expunge(st)
+    return st
+
+
 def _record_board_attempt(session_id, question, answer, expected, correct, evaluator):
     with session_scope() as db:
         s = db.get(TeachingSession, session_id)
@@ -533,20 +573,49 @@ def _record_board_attempt(session_id, question, answer, expected, correct, evalu
                                           correct, evaluator)
 
 
-async def _board_start(conn, msg=None):
+async def _board_start(conn, msg=None, language=None):
+    """A practice round ("let's do maths", or the Math button)."""
     msg = msg or {}
-    with session_scope() as db:
-        st = db.get(Student, conn.student_id) if conn.student_id else None
-        if st:
-            db.expunge(st)
+    st = await asyncio.to_thread(_load_student, conn)
     level = msg.get("level")
-    conn.board = math_practice.MathPractice(st, getattr(conn, "language", "en"),
+    conn.board = math_practice.MathPractice(st, language or getattr(conn, "language", "en"),
                                             level=int(level) if str(level or "").isdigit() else None,
                                             total=max(1, min(10, int(msg.get("count") or math_practice.ROUND))))
     p = conn.board.next_problem()
     await conn.send(p.show())
-    await deliver(conn, _board_say(conn, conn.board.say("start") + " " + conn.board.question_text(), "happy"),
-                  conn.board.language)
+    text = conn.board.say("start") + " " + conn.board.question_text()
+    await asyncio.to_thread(_board_turns, conn.session_id, [("teacher", text)])
+    await deliver(conn, _board_say(conn, text, "happy"), conn.board.language)
+
+
+async def _board_problem(conn, op, a, b, speak=True, language=None):
+    """One problem the child or the teacher asked ("what is 7 + 5?"), on the board: the answer is worked
+    out here, never by the language model. Returns the board problem."""
+    language = language or getattr(conn, "language", None) or "en"
+    if not (conn.board and conn.board.single):
+        st = await asyncio.to_thread(_load_student, conn)
+        conn.board = math_practice.MathPractice(st, language, total=1)
+    conn.board.language = languages.base(language) or "en"
+    p = conn.board.set_problem(op, a, b)
+    await conn.send(p.show())
+    if speak:
+        text = (conn.board.say("solve") + " " if "board" in conn.features else "") + conn.board.question_text()
+        await asyncio.to_thread(_board_turns, conn.session_id, [("teacher", text)])
+        await deliver(conn, _board_say(conn, text, "happy"), conn.board.language)
+    return p
+
+
+async def _board_from_teacher(conn, out):
+    """The AI teacher asked a sum while chatting ("Great! Now, what is 5 + 2?"): open the board with it,
+    so the child writes the answer. Lesson quiz questions keep their own answer flow."""
+    if conn.board or "board" not in conn.features or any(m.get("type") == "quiz_question" for m in out):
+        return
+    said = [m for m in out if m.get("type") == "teacher_response" and m.get("text")]
+    prob = math_practice.asked_problem(said[-1]["text"]) if said else None
+    if not prob or await asyncio.to_thread(_awaiting_lesson_answer, conn.session_id):
+        return
+    await _board_problem(conn, *prob, speak=False, language=_reply_language(conn, said[-1]["text"]))
+    said[-1]["text"] += " " + conn.board.say("your_turn")
 
 
 async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="board"):
@@ -558,6 +627,8 @@ async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="
                                 status == "correct", evaluator)
     for m in msgs:
         await conn.send(m)
+    if status in ("correct", "wrong", "mirrored"):
+        await asyncio.to_thread(_board_turns, conn.session_id, [("student", read), ("teacher", text)])
     if any(m.get("next") for m in msgs) and "board" not in conn.features:
         # a client without a board (older robot firmware): carry on by voice
         text += " " + await _board_advance(conn, speak=False)
@@ -576,7 +647,7 @@ async def _board_advance(conn, speak=True):
         p = b.next_problem()
         await conn.send(p.show())
         text = b.question_text()
-    if speak:
+    if speak and text:
         await deliver(conn, _board_say(conn, text, "happy" if conn.board is None else "speaking"), b.language)
     return text
 
@@ -634,26 +705,38 @@ async def _board_close(conn, reason):
     await deliver(conn, _board_say(conn, b.say("stop"), "happy"), b.language)
 
 
-async def _board_text(conn, text, input_kind="text"):
-    """Typed or spoken words while practising (an answer, yes/no, stop) or "let's do maths".
-    Returns True when the board handled them."""
+async def _board_text(conn, text, input_kind="text", language=None):
+    """Typed or spoken words for the board. Returns True when the board handled them:
+    - a problem is open: an answer ("7", "4 plus 3 is 7"), yes/no for "Did you write 7?", "stop";
+      reading the problem aloud ("4 plus 3...") is thinking, not an answer: Mab Cat waits;
+    - a problem ("what is 7 + 5?", "3 x 4") opens the board with it;
+    - "let's do maths" starts a practice round."""
     b = conn.board
+    asked = math_practice.parse_problem(text)
     if b and b.problem and not b.problem.solved:
-        words = text.lower()
-        if b.problem.pending_confirm is not None and re.search(r"\b(yes|yeah|yep|no|nope)\b", words):
-            await _board_confirm(conn, {"board_id": b.problem.id, "yes": not re.search(r"\b(no|nope)\b", words)})
+        yes = math_practice.yes_no(text) if b.problem.pending_confirm is not None else None
+        if yes is not None:
+            await _board_confirm(conn, {"board_id": b.problem.id, "yes": yes})
             return True
         if math_practice.wants_stop(text):
             await _board_close(conn, "stopped")
             return True
-        n = math_practice.spoken_number(text)
-        if n is not None:
+        reply = math_practice.read_reply(text)
+        if reply["answer"] is None and reply["problem"]:
+            if b.single and asked and asked != (b.problem.op, b.problem.a, b.problem.b):
+                await _board_problem(conn, *asked, language=_reply_language(conn, text, language))  # that one now
+            return True  # reading the problem aloud: wait for the answer
+        if reply["answer"] is not None:
+            n = reply["answer"]
             b.problem.pending_confirm = None
             await _board_send_outcome(conn, b.judge_value(n), str(n), None, f"board-{input_kind}")
             return True
         return False
+    if asked and (not b or (b.single and b.problem and b.problem.solved)):
+        await _board_problem(conn, *asked, language=_reply_language(conn, text, language))
+        return True
     if not b and math_practice.wants_math(text):
-        await _board_start(conn)
+        await _board_start(conn, language=_reply_language(conn, text, language))
         return True
     return False
 

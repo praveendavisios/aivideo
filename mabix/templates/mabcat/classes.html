@@ -12,7 +12,9 @@
     <div class="field"><label for="aStu">Student</label><select id="aStu"></select></div>
     <div class="field"><label for="aCur">Curriculum</label><select id="aCur"></select></div>
     <div class="field" style="justify-content:flex-end"><button class="btn primary" id="aBtn">Assign</button></div>
-    <p class="subtle" style="grid-column:1/-1">Mab Cat only teaches lessons from curricula assigned to the student, in order, recommending the next unmastered topic.</p></div></section>
+    <p class="subtle" style="grid-column:1/-1">Mab Cat only teaches lessons from curricula assigned to the student, in order, recommending the next unmastered topic.
+      A robot teaches the student it is linked to (Robot devices page): assign the curriculum to that student.</p>
+    <div id="aDone" class="subtle" style="grid-column:1/-1"></div></div></section>
 </div>
 <div class="stack" id="classes" style="margin-top:18px"></div>
 {% endblock %}
@@ -22,7 +24,11 @@
   async function load() {
     const [cls, stus, curs] = await Promise.all([mc.api('/classes'), mc.api('/students'), mc.api('/curricula')]);
     $('#aStu').innerHTML = mc.opts(stus.map((s) => ({ id: s.id, label: `${s.display_name} (grade ${s.grade || '?'})` })));
-    $('#aCur').innerHTML = mc.opts(curs.filter((c) => c.status === 'ready').map((c) => ({ id: c.id, label: c.title })));
+    // every curriculum, so one still being read (or that failed) is visible with its state instead of missing
+    const state = (c) => (c.status === 'ready' ? '' : c.status === 'failed' ? ` — failed: ${(c.error || 'could not read the file').slice(0, 80)}` : ' — still processing, refresh in a minute');
+    $('#aCur').innerHTML = curs.length ? curs.map((c) => `<option value="${esc(c.id)}"${c.status === 'ready' ? '' : ' disabled'}>${esc(c.title + (c.subject ? ' · ' + c.subject : '') + (c.grade ? ' · grade ' + c.grade : '') + state(c))}</option>`).join('')
+      : '<option value="">No curriculum yet: upload one on the Curriculum page</option>';
+    const ready = curs.find((c) => c.status === 'ready'); if (ready) $('#aCur').value = ready.id;
     $('#classes').innerHTML = cls.length ? cls.map((c) => `<section class="card"><div class="card-head"><h2>${esc(c.name)}</h2>
       <div class="actions"><span class="badge brand">Join code ${esc(c.join_code)}</span><button class="btn sm" data-an="${c.id}">${ui.icon('grid', 'sm')} Analytics</button></div></div>
       <div class="card-body">${c.students.length ? c.students.map((s) => `<span class="badge" style="margin:2px">${esc(s.display_name)} <button class="linkish" title="Remove from class" aria-label="Remove ${esc(s.display_name)}" data-rm="${c.id}" data-st="${s.id}">×</button></span>`).join('') : '<p class="subtle">No students yet — add them below or share the join code with parents.</p>'}
@@ -37,7 +43,15 @@
   $('#aBtn').onclick = (e) => mc.guard(async () => {
     if (!$('#aStu').value || !$('#aCur').value) throw new Error('Choose a student and a ready curriculum');
     await mc.api(`/assignments?student_id=${$('#aStu').value}&curriculum_id=${$('#aCur').value}`, { method: 'POST' }); ui.toast('Curriculum assigned');
+    showAssigned();
   }, e.currentTarget, 'Assigning…');
+  async function showAssigned() {  // what the chosen student (and so their robot) has now
+    if (!$('#aStu').value) return;
+    const list = await mc.api(`/students/${$('#aStu').value}/assignments`).catch(() => []);
+    $('#aDone').innerHTML = list.length ? '<b>Assigned to this student:</b> ' + list.map((a) => `${esc(a.title)} (${a.lessons.length} lessons)`).join(', ')
+      : 'Nothing assigned to this student yet.';
+  }
+  $('#aStu').onchange = showAssigned;
   $('#classes').addEventListener('click', (e) => {
     const add = e.target.closest('[data-add]');
     if (add) return mc.guard(async () => { const sid = $(`[data-addsel="${add.dataset.add}"]`).value; if (!sid) throw new Error('Choose a student');
@@ -52,6 +66,6 @@
         <div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Accuracy</th><th>Lessons done</th><th>Needs practice</th><th>Minutes</th></tr></thead><tbody>
         ${a.students.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.accuracy == null ? '—' : Math.round(s.accuracy * 100) + '%'}</td><td>${s.completed_lessons}</td><td>${esc(s.needs_practice.join(', ') || '—')}</td><td>${s.learning_minutes}</td></tr>`).join('')}</tbody></table></div>`;
     }, b, '…'); });
-  load().catch((e) => ui.toast(e.message, 'bad'));
+  load().then(showAssigned).catch((e) => ui.toast(e.message, 'bad'));
 })();
 </script>{% endblock %}

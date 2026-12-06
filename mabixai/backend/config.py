@@ -72,7 +72,7 @@ class Settings:
     AUDIO_RETENTION_HOURS = _int("MABCAT_AUDIO_RETENTION_HOURS", 24)
 
     # Text-to-speech. Engine order per language is in languages.py; this list says which engines may run.
-    #   kokoro (English, Hindi) · parler (Indic Parler-TTS service: Hindi, Malayalam, Tamil, Kannada) · espeak · gtts
+    #   kokoro (English, Hindi) · parler (Indic Parler-TTS service: Hindi, Malayalam, Tamil, Kannada, Telugu) · espeak · gtts
     TTS_PROVIDERS = [p.strip() for p in os.environ.get("MABCAT_TTS_PROVIDERS", "kokoro,parler,espeak").split(",") if p.strip()]
     KOKORO_VOICE = (os.environ.get("MABCAT_KOKORO_VOICE") or "af_heart")
     KOKORO_DIR = os.environ.get("MABCAT_KOKORO_DIR") or os.path.join(DATA_DIR, "models", "kokoro")

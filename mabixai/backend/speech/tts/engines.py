@@ -2,13 +2,13 @@
 
 Each engine yields audio sentence by sentence (chunked streaming): the first sentence can play
 while later ones are still being synthesised. Which engine and voice speak a language comes from
-mabixai/backend/languages.py (English -> Kokoro; Hindi, Malayalam, Tamil, Kannada -> Indic Parler-TTS).
+mabixai/backend/languages.py (English -> Kokoro; Hindi, Malayalam, Tamil, Kannada, Telugu -> Indic Parler-TTS).
 
   kokoro  Kokoro-82M (Apache-2.0 weights) via kokoro-onnx, the same runtime Pipecat's KokoroTTSService
           uses. 24 kHz, fast on CPU or GPU. Natural English and Hindi. Model files (~340 MB) download
           from GitHub on first use into MABCAT_KOKORO_DIR.
   parler  AI4Bharat Indic Parler-TTS (Apache-2.0) in its own GPU service (mabixai/tts_worker,
-          MABCAT_PARLER_URL). Recorded Indian speakers: natural Hindi, Malayalam, Tamil, Kannada.
+          MABCAT_PARLER_URL). Recorded Indian speakers: natural Hindi, Malayalam, Tamil, Kannada, Telugu.
   espeak  espeak-ng (GPL-3.0 binary, run as a separate process). Robotic; development fallback.
   gtts    Google Translate TTS: needs internet and sends text to Google. Off unless listed.
 """

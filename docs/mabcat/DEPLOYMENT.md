@@ -19,13 +19,15 @@ uvicorn mabixai.backend.main:app --host 0.0.0.0 --port 8000
 
 Open `http://localhost:8000/console/portal.html` (sign in `admin@mabix.local` / `admin` in development),
 the teaching console at `/console/`, the speech console at `/console/stt.html`, API docs at `/api/docs`.
+`/mabcat/console` is the studio's page (studio menu, teacher or parent sign-in) that shows the same
+console inside the studio.
 The existing video studio is still at `/dashboard` on the same port (`python app.py` still runs the
 studio alone on :5000).
 
 First-use model downloads (to `~/.cache/huggingface`): faster-whisper large-v3 ≈ 3 GB,
 IndicConformer 600M ≈ 2.5 GB (may require accepting terms on its Hugging Face page and
 `huggingface-cli login`). Kokoro ≈ 340 MB downloads from GitHub into `storage/mabcat/models/kokoro`.
-Pre-download with `MABCAT_WARMUP=stt,tts`. For natural Hindi, Malayalam, Tamil and Kannada voices also
+Pre-download with `MABCAT_WARMUP=stt,tts`. For natural Hindi, Malayalam, Tamil, Kannada and Telugu voices also
 start the Indic Parler-TTS service (next section); without it those languages fall back to Kokoro/espeak.
 
 GPU check: `python -c "import torch; print(torch.cuda.get_device_name(0), torch.cuda.get_arch_list())"`
@@ -34,7 +36,7 @@ says so (`device: cpu`) in every transcript.
 
 ## A2. Indian-language voices: Indic Parler-TTS service (RTX 5080)
 
-AI4Bharat Indic Parler-TTS (Apache-2.0) speaks Hindi, Malayalam, Tamil and Kannada with recorded
+AI4Bharat Indic Parler-TTS (Apache-2.0) speaks Hindi, Malayalam, Tamil, Kannada and Telugu with recorded
 Indian speakers. It needs `transformers==4.46.1`, so it runs as its own small service in its own venv
 and the main server calls it on `http://127.0.0.1:8010`.
 

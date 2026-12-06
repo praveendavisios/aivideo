@@ -119,6 +119,12 @@ def create_app(mount_studio=True, database_url=None):
             response.headers["Cache-Control"] = "no-cache"
         return response
 
+    # Without the slash the video studio (mounted at "/") would catch it: send it to the console.
+    # (/mabcat/console, with no slash, is the studio's page that shows this console inside the studio.)
+    @app.get("/console", include_in_schema=False)
+    def _console_slash():
+        return RedirectResponse("/console/")
+
     if os.path.isdir(CONSOLE_DIR):
         app.mount("/console", StaticFiles(directory=CONSOLE_DIR, html=True), name="console")
 

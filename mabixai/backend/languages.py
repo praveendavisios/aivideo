@@ -1,4 +1,5 @@
-"""Mab Cat's launch languages: one table for names, speech-to-text and voices.
+"""Mab Cat's launch languages (English, Malayalam, Hindi, Tamil, Kannada, Telugu): one table for names,
+speech-to-text and voices.
 
 Every part of the system asks this module about a language instead of keeping its own list:
 the STT router default, the TTS engine order and voice, the consoles' language pickers
@@ -6,11 +7,11 @@ the STT router default, the TTS engine order and voice, the consoles' language p
 
 Voices (all free, run locally):
   kokoro   Kokoro-82M (Apache-2.0) through kokoro-onnx, the engine Pipecat uses. Natural English.
-           It has Hindi voices but none for Malayalam, Tamil or Kannada; for those it is only a
+           It has Hindi voices but none for Malayalam, Tamil, Kannada or Telugu; for those it is only a
            last-resort fallback (it reads the sounds with its Hindi voice).
   parler   AI4Bharat Indic Parler-TTS (Apache-2.0), trained on recorded Indian speakers.
            Runs as a separate GPU service (mabixai/tts_worker) because it needs its own
-           `transformers` version. Natural Hindi, Malayalam, Tamil and Kannada.
+           `transformers` version. Natural Hindi, Malayalam, Tamil, Kannada and Telugu.
   espeak   espeak-ng: robotic, development fallback only.
 
 Change a voice without code: MABCAT_VOICES="ml=parler:Harish,en=kokoro:am_michael,hi=parler:Rohit"
@@ -53,11 +54,18 @@ LANGUAGES = {
         "voices": {"parler": "Anu", "kokoro": "hf_alpha"},
         "kokoro_lang": "kn",
     },
+    "te": {
+        "name": "Telugu", "native": "తెలుగు",
+        "stt": "indicconformer",
+        "tts": ["parler", "kokoro", "espeak"],
+        "voices": {"parler": "Lalitha", "kokoro": "hf_alpha"},
+        "kokoro_lang": "te",
+    },
 }
 DEFAULT = "en"
 
 # Engines that only approximate a language (a borrowed voice): used when nothing better is running.
-APPROXIMATE = {("kokoro", "ml"), ("kokoro", "ta"), ("kokoro", "kn")}
+APPROXIMATE = {("kokoro", "ml"), ("kokoro", "ta"), ("kokoro", "kn"), ("kokoro", "te")}
 
 
 def _overrides():

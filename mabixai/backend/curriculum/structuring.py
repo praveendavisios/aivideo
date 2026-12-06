@@ -16,7 +16,7 @@ SUBTOPIC_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{1,2})\s+(.{2,90})$")
 MD_RE = re.compile(r"^(#{1,4})\s+(.+)$")
 GRADE_RE = re.compile(r"\b(?:grade|class|std\.?|standard|year)\s*[-:]?\s*(\d{1,2}|[ivx]{1,4})\b", re.I)
 SUBJECTS = ["mathematics", "maths", "math", "science", "physics", "chemistry", "biology", "english", "malayalam",
-            "hindi", "tamil", "kannada", "social science", "social studies", "history", "geography", "civics",
+            "hindi", "tamil", "kannada", "telugu", "social science", "social studies", "history", "geography", "civics",
             "computer science", "coding", "environmental studies", "evs", "economics", "art", "music"]
 
 SECTION_KEYS = {

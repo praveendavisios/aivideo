@@ -16,7 +16,8 @@ const Board = (() => {
     root.innerHTML = `
       <div class="board-top"><span class="board-face">${MabCatArt.face('width="100%" height="100%"')}</span>
         <span class="board-expr" id="bExpr">🙂</span><span class="board-title" id="bTitle"></span>
-        <span class="spacer"></span><span class="pill" id="bItem"></span>
+        <span class="spacer"></span><span class="board-mic" id="bMic" title="Mab Cat is listening">🎤<i><b id="bLevel"></b></i></span>
+        <span class="pill" id="bItem"></span>
         <button class="sm" id="bClose" title="Close the board">✕</button></div>
       <div class="board-area"><canvas width="800" height="380" aria-label="Mab Cat's board: write your answer in the box"></canvas>
         <div class="board-btns"><button id="bClear">🧽 Clear</button><button class="primary" id="bDone">✅ Done</button></div>
@@ -114,8 +115,11 @@ const Board = (() => {
     clearInterval(nextTimer); pendingNext = 0; closing++;
     show = m; queue = []; progress = 0; ink = []; mark = null; busy = false;
     $b('#bTitle').textContent = m.expression; $b('#bItem').textContent = `${m.item} / ${m.total}`;
+    $b('#bItem').classList.toggle('hidden', m.total <= 1);  // one asked problem: no "1 / 1"
     $b('#bAsk').classList.add('hidden'); note('');
+    const wasOpen = !root.classList.contains('hidden');
     setOpen(true); addSteps(m.steps);
+    if (!wasOpen) root.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
   function result(m) {
     if (!show || m.board_id !== show.board_id) return;
@@ -151,5 +155,11 @@ const Board = (() => {
     } else { show = null; setOpen(false); }
   }
   function setExpression(e) { if (root) $b('#bExpr').textContent = EXPR[e] || '🙂'; }
-  return { mount, open, result, hint, close, setExpression, get active() { return !!show; } };
+  /** Mic level on the board's top bar (rms 0..1; null: mic off). */
+  function setLevel(rms) {
+    if (!root) return;
+    $b('#bMic').classList.toggle('off', rms == null);
+    $b('#bLevel').style.width = rms == null ? '0' : Math.min(100, rms * 400) + '%';
+  }
+  return { mount, open, result, hint, close, setExpression, setLevel, get active() { return !!show; } };
 })();

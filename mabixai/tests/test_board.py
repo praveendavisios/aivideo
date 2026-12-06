@@ -261,3 +261,138 @@ def test_board_rejects_bad_input(client, home):
         send(ws, type="board_answer", board_id=show["board_id"], strokes=[])
         got, _ = recv_until(ws, {"board_result"})
         assert got[-1]["status"] == "unreadable" and got[-1]["clear"]
+
+
+# ---------------------------------------------------------------- any problem opens the board
+@pytest.mark.parametrize("text, want", [
+    ("7 + 5", ("add", 7, 5)), ("what is twelve minus four?", ("sub", 12, 4)), ("3 x 4", ("mul", 3, 4)),
+    ("6 × 7 = ?", ("mul", 6, 7)), ("what's 9 times 9", ("mul", 9, 9)), ("15 / 3", ("div", 15, 3)),
+    ("add 2 and 6", ("add", 2, 6)), ("subtract 3 from 9", ("sub", 9, 3)), ("twenty-one plus four", ("add", 21, 4)),
+    ("Can you tell me what 6 plus 2 is?", ("add", 6, 2)), ("८ + २ कितना?", ("add", 8, 2)), ("൮ + ൨ എത്ര?", ("add", 8, 2)),
+    # not a problem for the board: an answer given, a chain, a negative or fractional answer, dates, plain talk
+    ("3 + 4 = 7", None), ("3 + 4 + 5", None), ("5 - 9", None), ("15 / 4", None), ("2.5 + 1", None),
+    ("I was born on 2019-12-06", None), ("There are 3 cats and 2 dogs", None), ("let's play", None),
+])
+def test_problems_in_what_the_child_says(text, want):
+    assert mp.parse_problem(text) == want
+
+
+def test_reading_the_childs_reply():
+    assert mp.read_reply("4 plus 3") == {"problem": ("add", 4, 3), "answer": None}  # reading it aloud
+    assert mp.read_reply("4 plus 3 is 7") == {"problem": ("add", 4, 3), "answer": 7}
+    assert mp.read_reply("4 + 3 = 7")["answer"] == 7
+    assert mp.read_reply("five, six, seven")["answer"] == 7  # counting on: the last number
+    assert mp.read_reply("8, no, 7")["answer"] == 7
+    assert mp.read_reply("I don't know") == {"problem": None, "answer": None}
+    assert mp.spoken_number("twenty one") == 21 and mp.spoken_number("३") == 3
+
+
+def test_the_teachers_question_is_found():
+    assert mp.asked_problem("Yes! 3 plus 4 is 7. Now, what is 5 + 2?") == ("add", 5, 2)
+    assert mp.asked_problem("Can you tell me what 6 times 3 is?") == ("mul", 6, 3)
+    assert mp.asked_problem("3 + 4 = 7. Well done!") is None  # no question
+    assert mp.asked_problem("What do plants need to grow?") is None
+
+
+def test_times_and_divide_problems():
+    class Kid:
+        grade, age = "3", 8
+    for op, a, b, sym, ans, hint in (("mul", 3, 4, "×", 12, "3 groups of 4"), ("div", 12, 3, "÷", 4, "3 fit into 12")):
+        m = mp.MathPractice(Kid(), "en", seed=1)
+        p = m.set_problem(op, a, b)
+        assert m.single and m.total == 1 and p.answer == ans and sym in p.show()["expression"]
+        assert p.counting_dots() == []  # dots only for small sums and take-aways
+        msgs, said, _ = m.outcome("wrong", "1", {"text": "1", "confidence": 0.9})
+        assert hint in said and [x["steps"] for x in msgs if x["type"] == "board_hint"] == [[]]
+        m.outcome("correct", str(ans), {"text": str(ans), "confidence": 0.9})
+        assert m.finished and m.summary_text() == mp.PHRASES["en"]["solved_one"]
+
+
+def test_a_problem_the_child_asks_goes_on_the_board(client, home):
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
+        open_session(ws, home)
+        send(ws, type="student_message", text="What is 7 + 5?")
+        show = recv_until(ws, {"board_show"})[0][-1]
+        assert show["expression"] == "7 + 5 = ?" and show["total"] == 1
+        got, _ = recv_spoken(ws)
+        assert any(g["type"] == "teacher_response" and g["text"] == "Let's solve it on my board! What is 7 plus 5?"
+                   for g in got)
+        send(ws, type="student_message", text="seven plus five", input="voice")  # thinking aloud: no answer
+        send(ws, type="student_message", text="seven plus five is twelve", input="voice")
+        got, _ = recv_until(ws, {"board_result"})
+        assert got[-1]["status"] == "correct" and got[-1]["read"] == "12" and got[-1]["next"]
+        assert not any(g["type"] in ("teacher_response", "board_result") for g in got[:-1])
+        recv_spoken(ws)
+        send(ws, type="board_next", board_id=show["board_id"])
+        got, _ = recv_until(ws, {"board_close"})
+        assert got[-1]["reason"] == "finished" and got[-1]["summary"]["correct"] == 1
+        got, _ = recv_spoken(ws)
+        assert any(g["type"] == "teacher_response" and "You did it" in g["text"] for g in got)
+        send(ws, type="student_message", text="3 x 4")  # times works too
+        show = recv_until(ws, {"board_show"})[0][-1]
+        assert show["expression"] == "3 × 4 = ?"
+        recv_spoken(ws)
+
+
+def test_the_teachers_sum_opens_the_board(client, home, monkeypatch):
+    from mabixai.backend.api import websocket as wsmod
+
+    def teacher(session_id, method, *args):
+        return [wsmod.expression("happy"), {"type": "teacher_response", "session_id": session_id, "engine": "llm",
+                                            "text": "Good! Now, what is 5 + 2?", "emotion": "happy", "sources": []}]
+    monkeypatch.setattr(wsmod, "_run_teacher", teacher)
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
+        open_session(ws, home)
+        send(ws, type="student_message", text="I like numbers")
+        got, _ = recv_until(ws, {"teacher_response"})
+        types = [g["type"] for g in got]
+        assert "board_show" in types and types.index("board_show") < types.index("teacher_response")
+        show = next(g for g in got if g["type"] == "board_show")
+        assert show["expression"] == "5 + 2 = ?"
+        assert got[-1]["text"] == "Good! Now, what is 5 + 2? Write your answer on my board!"
+        recv_spoken(ws)
+        send(ws, type="student_message", text="7")
+        assert recv_until(ws, {"board_result"})[0][-1]["status"] == "correct"
+        recv_spoken(ws)
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:  # no board screen: the teacher just talks
+        open_session(ws, home, features=())
+        send(ws, type="student_message", text="I like numbers")
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert "board_show" not in [g["type"] for g in got] and got[-1]["text"] == "Good! Now, what is 5 + 2?"
+        recv_spoken(ws)
+
+
+def test_board_speaks_every_launch_language():
+    from mabixai.backend import languages
+
+    class Kid:
+        grade, age = "2", 7
+    for lang in languages.codes():
+        m = mp.MathPractice(Kid(), lang, seed=3)
+        m.set_problem("add", 3, 4)
+        said = m.say("solve") + m.question_text() + m.say("your_turn")
+        assert "3" in said and "4" in said
+        if lang != "en":
+            assert said != mp.MathPractice(Kid(), "en", seed=3).say("solve"), lang
+            assert set(mp.PHRASES[lang]) >= set(mp.PHRASES["en"]) - {"op", "more"}, lang  # nothing falls back to English
+    assert [mp.yes_no(t) for t in ("yes", "అవును", "ಹೌದು", "ஆமாம்", "हाँ", "no", "లేదు", "ഇല്ല", "not right", "hmm")] == \
+        [True] * 5 + [False] * 4 + [None]
+
+
+def test_the_board_answers_in_the_childs_language(client, home):
+    """Mab Cat answers a sum in the language the child used; bare digits keep the session's language."""
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
+        open_session(ws, home)  # the student's language is English
+        for text, want in (("७ + २ कितना?", "कितने होते हैं"), ("౭ + ౨ ఎంత?", "కలిపితే ఎంత"),
+                           ("What is 7 + 2?", "What is 7 plus 2?")):
+            send(ws, type="student_message", text=text)
+            recv_until(ws, {"board_show"})
+            got, _ = recv_spoken(ws)
+            said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+            assert want in said, (text, said)
+            send(ws, type="student_message", text="9")
+            recv_until(ws, {"board_result"})
+            recv_spoken(ws)
+            send(ws, type="board_close")
+            recv_until(ws, {"board_close"})
+            recv_spoken(ws)

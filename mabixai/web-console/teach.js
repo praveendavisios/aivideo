@@ -7,6 +7,16 @@
     send: (m) => send(m), isSpeaking: () => player.playing,
     onToggle: (on) => { $('#robot').style.display = on ? 'none' : ''; },
   });
+  Board.setLevel(null);
+  /* the Hands-free and Barge-in switches are remembered on this computer */
+  ['handsFree', 'bargeIn'].forEach((id) => {
+    try { const v = localStorage.getItem('mabcat-' + id); if (v != null) $('#' + id).checked = v === '1'; } catch (e) { /* private mode */ }
+  });
+  $('#handsFree').onchange = () => {
+    try { localStorage.setItem('mabcat-handsFree', $('#handsFree').checked ? '1' : '0'); } catch (e) { /* private mode */ }
+    if ($('#handsFree').checked && sessionId && !mic) startMic(); else if (!$('#handsFree').checked && mic) stopMic();
+  };
+  $('#bargeIn').onchange = () => { try { localStorage.setItem('mabcat-bargeIn', $('#bargeIn').checked ? '1' : '0'); } catch (e) { /* private mode */ } };
   player.onstate = (playing) => {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: playing ? 'playback_started' : 'playback_finished' }));
     if (!playing && Robot.state === 'speaking') Robot.set('listening');
@@ -121,7 +131,10 @@
   function onBinary(buf) {
     const f = MC.unpackFrame(buf); if (!f) return log('!', 'bad binary frame');
     bins++; if (bins % 10 === 1) log('·bin', `tts frame stream=${f.streamId} seq=${f.seq} ${f.pcm.byteLength}B`);
-    if (f.kind === 2) player.push(f.pcm);
+    if (f.kind === 2) {
+      lastStream = f.streamId;
+      if (f.streamId !== dropStream) player.push(f.pcm);  // frames still on the way after a barge-in are dropped
+    }
   }
 
   function onJson(m) {
@@ -133,7 +146,8 @@
           tts: $('#tts').checked, tts_sample_rate: +$('#ttsRate').value, features: ['board'] });
         hb = setInterval(() => send({ type: 'heartbeat' }), 25000); break;
       case 'session_started':
-        sessionId = m.session_id; setEnabled(true); loadLanguages();
+        sessionId = m.session_id; setEnabled(true); loadLanguages(); loadLessons();  // curricula assigned since the page opened
+        if ($('#handsFree').checked && !mic) startMic();  // hands-free: listen without a tap
         bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}${m.voice_pipeline ? ` · voice: ${esc(m.voice_pipeline)}` : ''}`);
         if (m.next_lesson) $('#nextLesson').textContent = `Recommended next: ${m.next_lesson.title}`; break;
       case 'teacher_response': {
@@ -151,18 +165,18 @@
       case 'board_hint': Board.hint(m); break;
       case 'board_close': Board.close(m); break;
       case 'robot_expression': Board.setExpression(m.expression); Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
-      case 'tts_audio_start': player.start(m.sample_rate); break;
+      case 'tts_audio_start': dropStream = null; player.start(m.sample_rate); break;
       case 'tts_audio_end': if (m.interrupted) player.stop(); break;
       case 'tts_sentence': voiceChip(m); break;
       case 'tts_error': bubble('system', `⚠ voice: ${esc(m.message || m.code || 'speech failed')}`); break;
-      case 'stop_speaking': player.stop(); bubble('system', '✋ interrupted — Mab Cat stopped talking'); break;
+      case 'stop_speaking': dropStream = lastStream; player.stop(); bubble('system', '✋ interrupted — Mab Cat stopped talking'); break;
       case 'student_transcript': bubble('student', esc(m.text), `<span>🎤 ${esc(m.provider)}</span><span>${esc(m.language)}</span>`); break;
       case 'partial_transcript': $('#partial').textContent = `… ${m.text}`; break;
       case 'final_transcript': $('#partial').textContent = `final (${m.provider}, ${m.language}, ${m.processing_ms} ms)`; break;
       case 'speech_detected': Robot.set('listening', 25, 25); break;
       case 'media_ready': $('#images').insertAdjacentHTML('afterbegin', `<p><img src="${esc(m.url)}?t=${Date.now()}" alt="Generated illustration"></p>`); authImgs(); break;
       case 'usage_limit_reached': bubble('system', '⏰ Daily learning time reached'); break;
-      case 'session_ended': bubble('system', `Session ended · ${m.summary.correct}/${m.summary.answers} correct · ${m.summary.learning_minutes} min`); sessionId = null; setEnabled(false); Board.close(); break;
+      case 'session_ended': bubble('system', `Session ended · ${m.summary.correct}/${m.summary.answers} correct · ${m.summary.learning_minutes} min`); sessionId = null; stopMic(); setEnabled(false); Board.close(); break;
       case 'error': case 'transcription_error': bubble('system', `⚠ ${esc(m.code)}: ${esc(m.message)}`); break;
       default: break;
     }
@@ -199,25 +213,62 @@
   $('#endBtn').onclick = () => send({ type: 'session_end' });
   $('#boardBtn').onclick = () => send({ type: 'board_start', activity: 'math' });
 
+  /* ---------- barge-in: talk over Mab Cat and she stops to listen ----------
+     Her voice from the speakers reaches the microphone too. While she speaks (and a moment after), the mic
+     audio goes to the server only when it is clearly louder than her echo for ~0.3 s: then she stops and the
+     held audio (the start of the child's words) is sent. echoK learns how loud her echo is at the mic for
+     her output level, so this works with or without the browser's echo cancellation; headphones are best.
+     Otherwise the server gets silence while she speaks, so she never hears herself. */
+  const BARGE = { min: 0.035, ratio: 2.5, chunks: 3, tailMs: 350, hold: 8 };
+  let echoK = 1, loud = 0, held = [], outHist = [0, 0], echoUntil = 0, micRms = 0, dropStream = null, lastStream = null;
+  function micChunk(pcm) {
+    if (!ws || ws.readyState !== 1) return;
+    const sendPcm = (b) => ws.send(MC.packFrame(1, 1, micSeq++, b));
+    const now = performance.now();
+    if (player.playing) echoUntil = now + BARGE.tailMs;
+    if (now >= echoUntil) { held = []; loud = 0; sendPcm(pcm); return; }
+    outHist.push(player.level()); outHist.shift();
+    const out = Math.max(...outHist), threshold = Math.max(BARGE.min, BARGE.ratio * echoK * out);
+    held.push(pcm); if (held.length > BARGE.hold) held.shift();
+    if ($('#bargeIn').checked && micRms > threshold) loud++;
+    else {
+      loud = 0;
+      if (out > 0.01) echoK = Math.min(2, Math.max(0.02, 0.8 * echoK + 0.2 * (micRms / out)));
+    }
+    if (loud >= BARGE.chunks) {  // the child is talking over Mab Cat
+      loud = 0; echoUntil = 0; dropStream = lastStream; player.stop(); send({ type: 'interrupt' });
+      bubble('system', '✋ You talked — Mab Cat stopped to listen');
+      held.forEach(sendPcm); held = []; return;
+    }
+    sendPcm(new ArrayBuffer(pcm.byteLength));  // only her own voice: silence keeps the stream's timing
+  }
+
   /* ---------- microphone over the teaching socket ---------- */
+  let micStarting = false;
   async function startMic() {
+    if (mic || micStarting) return;  // hands-free and the button may both ask
+    micStarting = true;
     try {
-      mic = await MC.startMic((pcm) => { if (ws && ws.readyState === 1) ws.send(MC.packFrame(1, 1, micSeq++, pcm)); },
-        (rms) => { $('#level').style.width = Math.min(100, rms * 400) + '%'; });
+      mic = await MC.startMic(micChunk, (rms) => {
+        micRms = rms; $('#level').style.width = Math.min(100, rms * 400) + '%'; Board.setLevel(rms);
+      });
     } catch (e) {
+      micStarting = false;
       $('#micState').textContent = 'mic blocked';
       bubble('system', `⚠ Microphone unavailable: ${esc(e.message)}`); return MC.toast('Microphone unavailable');
     }
-    micSeq = 0;
+    micStarting = false; micSeq = 0;
     send({ type: 'audio_start', student_id: $('#student').value, sample_rate: mic.sampleRate, channels: 1, audio_format: 'pcm_s16le',
       language: $('#lang').value, stream_id: 1 });
-    $('#micBtn').textContent = '⏹ Stop'; $('#micBtn').classList.add('rec'); $('#micState').textContent = `listening @ ${mic.sampleRate} Hz`;
+    $('#micBtn').textContent = '⏹ Stop'; $('#micBtn').classList.add('rec');
+    $('#micState').textContent = `listening${$('#handsFree').checked ? ' (hands-free)' : ''} @ ${mic.sampleRate} Hz`;
     Robot.set('listening', 25, 25);
   }
   function stopMic() {
     if (!mic) return; mic.stop(); mic = null;
     if (ws && ws.readyState === 1) send({ type: 'audio_stop' });
     $('#micBtn').textContent = '🎤 Talk'; $('#micBtn').classList.remove('rec'); $('#micState').textContent = 'mic off'; $('#level').style.width = '0';
+    Board.setLevel(null); held = []; loud = 0;
   }
   $('#micBtn').onclick = () => (mic ? stopMic() : startMic());
 

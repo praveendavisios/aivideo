@@ -34,7 +34,7 @@ def persona_for_subject(subject):
         return "math"
     if any(k in s for k in ("science", "physics", "chemistry", "biology", "evs", "environment")):
         return "science"
-    if any(k in s for k in ("english", "malayalam", "hindi", "tamil", "kannada", "language")):
+    if any(k in s for k in ("english", "malayalam", "hindi", "tamil", "kannada", "telugu", "language")):
         return "language"
     if "cod" in s or "computer" in s:
         return "coding"

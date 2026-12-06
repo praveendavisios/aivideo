@@ -1,4 +1,4 @@
-"""Indic Parler-TTS voice service for Mab Cat: natural Hindi, Malayalam, Tamil, Kannada (and English).
+"""Indic Parler-TTS voice service for Mab Cat: natural Hindi, Malayalam, Tamil, Kannada, Telugu (and English).
 
 Runs on the GPU PC in its OWN virtualenv, because parler-tts needs transformers==4.46.1 while the
 main server (IndicConformer) and the video studio use newer versions. The main server calls it over
@@ -40,6 +40,7 @@ SPEAKERS = {
     "ml": ["Anjali", "Anju", "Harish"],
     "ta": ["Jaya", "Kavitha"],
     "kn": ["Anu", "Suresh", "Chetan", "Vidya"],
+    "te": ["Lalitha", "Prakash", "Kiran"],
 }
 STYLE = os.environ.get("PARLER_STYLE", (
     "{speaker} speaks in a warm, friendly and expressive voice at a moderate pace, like a kind teacher "

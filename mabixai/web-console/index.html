@@ -29,7 +29,7 @@
       <label class="f" style="width:200px">Student<select id="student"></select></label>
       <label class="f" style="width:210px">Language<select id="lang">
         <option value="auto">Auto</option><option value="en">English</option><option value="hi">Hindi</option><option value="ml">Malayalam</option><option value="ml-en">Malayalam + English</option>
-        <option value="ta">Tamil</option><option value="kn">Kannada</option></select>
+        <option value="ta">Tamil</option><option value="kn">Kannada</option><option value="te">Telugu</option></select>
         <span class="faint" id="voiceInfo"></span></label>
       <label class="f" style="width:130px">TTS rate<select id="ttsRate"><option>16000</option><option>24000</option></select></label>
       <label class="row" style="margin-top:16px"><input type="checkbox" id="tts" checked style="width:auto"> Speak replies</label>
@@ -62,6 +62,9 @@
           <button id="micBtn" disabled title="Talk to Mab Cat">🎤 Talk</button>
           <button id="boardBtn" disabled title="Mab Cat writes sums on its board; the child writes the answers">🧮 Math board</button></div>
         <div class="row"><div class="meter" style="flex:1"><i id="level"></i></div><span class="faint" id="micState">mic off</span></div>
+        <div class="row faint">
+          <label class="row" title="The microphone opens by itself when the session starts and stays on: no tapping"><input type="checkbox" id="handsFree" checked style="width:auto"> Hands-free listening</label>
+          <label class="row" title="Talk over Mab Cat and she stops to listen. Her voice from the speakers is filtered out; headphones work best"><input type="checkbox" id="bargeIn" checked style="width:auto"> Barge-in</label></div>
         <div class="row faint" id="partial"></div>
       </div>
     </section>

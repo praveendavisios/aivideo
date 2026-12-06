@@ -79,6 +79,11 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
 .board-expr{font-size:22px}
 .board-title{font-weight:800;font-size:20px;letter-spacing:1px}
 .board-top .pill{background:#2a3fc4;color:#fff}
+.board-top .pill.hidden{display:none}
+.board-mic{display:flex;align-items:center;gap:4px;font-size:15px}
+.board-mic i{display:block;width:54px;height:8px;border-radius:99px;background:#2a3fc4;overflow:hidden}
+.board-mic b{display:block;height:100%;width:0;background:#5ee08a;transition:width .08s}
+.board-mic.off{opacity:.35}
 .board-area{position:relative;border-radius:12px;overflow:hidden;background:#fbfaf5}
 .board-area canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}
 .board-btns{position:absolute;right:2.5%;bottom:3%;display:flex;gap:8px}

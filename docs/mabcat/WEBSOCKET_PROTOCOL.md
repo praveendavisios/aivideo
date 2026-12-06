@@ -131,9 +131,19 @@ Mab Cat's eyes change into a whiteboard with a small face in the corner. Mab Cat
 handwriting (`backend/board/handwriting.py`, a small digit network trained on MNIST and finger-style digits),
 works out the right answer in code (never by the language model), and speaks the result.
 
-Starting: the child says or types "let's do maths" (also Hindi/Malayalam words), or the client sends
-`board_start`. While a problem is open, a spoken or typed number is judged as the answer ("seven", "7", "൭"),
-"yes"/"no" answers a confirmation, and "stop" / "I'm done" closes the board.
+Starting (the board opens whenever a problem is being solved):
+- the child says or types a problem: "what is 7 + 5?", "3 x 4", "twelve minus four", "subtract 3 from 9",
+  "८ + २ कितना?" (+ − × ÷, one operation, whole-number answers up to 999). Mab Cat puts that one problem on
+  the board (`total: 1`) and answers in the language the child used (bare digits: the session's language);
+- the AI teacher asks a sum while chatting ("Great! Now, what is 5 + 2?"): the board opens with it and Mab
+  Cat adds "Write your answer on my board!" (not for lesson quiz questions, which keep their own flow);
+- "let's do maths" (or the words in any launch language), or the client's `board_start`: a practice round.
+
+While a problem is open, a spoken or typed number is judged as the answer ("seven", "7", "൭", "4 plus 3 is 7";
+the last number counts, so "five, six, seven" answers 7). Reading the problem aloud ("4 plus 3...") is thinking,
+not an answer: Mab Cat waits. "yes"/"no" (in every launch language) answers a confirmation, and "stop" /
+"I'm done" closes the board. Board talk is saved in the chat history, so the AI teacher knows what was solved.
+Board phrases exist in English, Hindi, Malayalam, Tamil, Kannada and Telugu.
 
 **Coordinates.** The board is a logical **800 × 380** area (the robot's 800 × 480 screen below a 100 px top bar).
 Clients scale it to their size. `y` points down. All points, boxes and sizes below use these units.

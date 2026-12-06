@@ -497,7 +497,7 @@ def test_code_switching_examples():
     assert c.label("Photosynthesis എന്താണ്?") == "ml-en"
     assert c.label("ഈ answer explain ചെയ്യൂ.") == "ml-en"
     assert c.label("What is മഴ in English?") == "en-ml"
-    assert c.label("गुणा क्या है?") == "hi" and c.label("இது என்ன?") == "ta" and c.label("ಇದು ಏನು?") == "kn"
+    assert c.label("गुणा क्या है?") == "hi" and c.label("இது என்ன?") == "ta" and c.label("ಇದು ಏನು?") == "kn" and c.label("ఇది ఏమిటి?") == "te"
 
 
 def test_audio_conversion_formats():
@@ -538,7 +538,7 @@ def test_benchmark_metrics_and_run(tmp_path):
     finally:
         rmod.REGISTRY.pop("test-stt")
     o = res["providers"]["test-stt"]["overall"]
-    assert o["samples"] == 7 and o["failure_rate"] == 0 and o["wer"] is not None
+    assert o["samples"] == len(benchmark.SYNTHETIC) == 8 and o["failure_rate"] == 0 and o["wer"] is not None
     assert (tmp_path / "out" / "latest.md").read_text().startswith("# STT benchmark")
 
 

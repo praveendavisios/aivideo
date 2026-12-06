@@ -123,6 +123,7 @@ One table, `mabixai/backend/languages.py`, says which engine and voice speak eac
 | Malayalam | IndicConformer | Indic Parler `Anjali` | Kokoro `hf_alpha` (approximate), espeak-ng |
 | Tamil | IndicConformer | Indic Parler `Jaya` | Kokoro `hf_alpha` (approximate), espeak-ng |
 | Kannada | IndicConformer | Indic Parler `Anu` | Kokoro `hf_alpha` (approximate), espeak-ng |
+| Telugu | IndicConformer | Indic Parler `Lalitha` (also `Prakash`, `Kiran`) | Kokoro `hf_alpha` (approximate), espeak-ng |
 
 Change a voice without code: `MABCAT_VOICES="ml=parler:Harish,hi=parler:Rohit,en=kokoro:am_michael"`.
 Check speaker names on the Indic Parler-TTS model card before using them (the card lists the recommended
@@ -131,7 +132,7 @@ speakers per language).
 | | Kokoro-82M | Indic Parler-TTS | espeak-ng | gTTS |
 |---|---|---|---|---|
 | Quality | Natural, expressive | Natural; recorded Indian speakers; style set by a text description | Robotic | Good |
-| Languages | English and Hindi natively. **No Malayalam, Tamil or Kannada voice** (it can only read them with its Hindi voice: "approximate") | Hindi, Malayalam, Tamil, Kannada, English and other Indian languages | ~100 | many |
+| Languages | English and Hindi natively. **No Malayalam, Tamil, Kannada or Telugu voice** (it can only read them with its Hindi voice: "approximate") | Hindi, Malayalam, Tamil, Kannada, Telugu, English and other Indian languages | ~100 | many |
 | Runtime | `kokoro-onnx` in the main server (the runtime Pipecat's Kokoro service uses) | separate service `mabixai/tts_worker` in its own venv (needs `transformers==4.46.1`) | separate process | cloud |
 | Output | 24 kHz | 44.1 kHz | 22.05 kHz | MP3 |
 | Hardware | CPU is enough; GPU faster | GPU recommended (≈0.9 B parameters) | CPU | internet |

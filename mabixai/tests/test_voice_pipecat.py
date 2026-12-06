@@ -137,7 +137,8 @@ def test_language_list_endpoint(client, home):
     r = client.get("/api/v1/tts/languages", headers=home["parent"])
     assert r.status_code == 200
     langs = {x["code"]: x for x in r.json()["languages"]}
-    assert list(langs) == ["en", "hi", "ml", "ta", "kn"]
+    assert list(langs) == ["en", "hi", "ml", "ta", "kn", "te"]
+    assert langs["te"]["native"] == "తెలుగు" and langs["te"]["stt"] == "indicconformer"
     assert langs["ml"]["native"] == "മലയാളം" and langs["ml"]["stt"] == "indicconformer"
     assert langs["en"]["speaks_with"] == "espeak"  # only espeak is enabled in tests
 
@@ -149,7 +150,7 @@ class FakeParler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = json.dumps({"ok": True, "device": "test", "languages": ["en", "hi", "ml", "ta", "kn"]}).encode()
+        body = json.dumps({"ok": True, "device": "test", "languages": ["en", "hi", "ml", "ta", "kn", "te"]}).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
@@ -176,13 +177,14 @@ def test_parler_voices_and_fallback(monkeypatch):
     engines.engine("parler")._checked = 0
     try:
         out = {}
-        for text in ("നമസ്കാരം!", "नमस्ते!", "வணக்கம்!", "ನಮಸ್ಕಾರ!"):
+        for text in ("നമസ്കാരം!", "नमस्ते!", "வணக்கம்!", "ನಮಸ್ಕಾರ!", "నమస్కారం!"):
             p = list(engines.synthesize_stream(text, "en", out_rate=16000))[0]  # language from the script
             out[p["language"]] = (p["engine"], p["voice"], len(p["pcm"]))
         assert {k: v[:2] for k, v in out.items()} == {"ml": ("parler", "Anjali"), "hi": ("parler", "Divya"),
-                                                      "ta": ("parler", "Kavitha"), "kn": ("parler", "Anu")}
+                                                      "ta": ("parler", "Kavitha"), "kn": ("parler", "Anu"),
+                                                      "te": ("parler", "Lalitha")}
         assert all(v[2] == 16000 for v in out.values())  # 0.5 s at 44.1 kHz resampled to 16 kHz s16
-        assert [r["speaker"] for r in FakeParler.requests[-4:]] == ["Anjali", "Divya", "Kavitha", "Anu"]
+        assert [r["speaker"] for r in FakeParler.requests[-5:]] == ["Anjali", "Divya", "Kavitha", "Anu", "Lalitha"]
     finally:
         srv.shutdown()
         srv.server_close()

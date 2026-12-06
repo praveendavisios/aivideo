@@ -184,7 +184,8 @@ def markdown(res):
 
 SYNTHETIC = [("en", "Mab Cat, what is photosynthesis?", ["clean"]), ("en", "What is multiplication?", ["clean"]),
              ("en", "Mab Cat, tell me a story.", ["clean"]), ("ml", "മഴ എങ്ങനെ ഉണ്ടാകുന്നു", ["clean"]),
-             ("hi", "गुणा क्या होता है", ["clean"]), ("ta", "இது என்ன", ["clean"]), ("kn", "ಇದು ಏನು", ["clean"])]
+             ("hi", "गुणा क्या होता है", ["clean"]), ("ta", "இது என்ன", ["clean"]), ("kn", "ಇದು ಏನು", ["clean"]),
+             ("te", "ఇది ఏమిటి", ["clean"])]
 
 
 def make_synthetic(out_dir):

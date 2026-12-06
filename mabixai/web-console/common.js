@@ -91,13 +91,27 @@ const MC = (() => {
   /* ---- streamed TTS playback (PCM s16le) with interruption ---- */
   class Player {
     constructor() { this.ctx = null; this.sources = []; this.t = 0; this.rate = 16000; this.onstate = null; }
-    start(rate) { this.rate = rate; if (!this.ctx) this.ctx = new AudioContext(); this.t = Math.max(this.ctx.currentTime + 0.05, this.t); }
+    start(rate) {
+      this.rate = rate;
+      if (!this.ctx) {  // speech -> out -> speakers, with a level tap (barge-in compares it with the mic)
+        this.ctx = new AudioContext(); this.out = this.ctx.createGain(); this.an = this.ctx.createAnalyser();
+        this.an.fftSize = 2048; this.out.connect(this.an); this.out.connect(this.ctx.destination);
+      }
+      this.t = Math.max(this.ctx.currentTime + 0.05, this.t);
+    }
+    /** RMS of what is playing now (0..1). */
+    level() {
+      if (!this.an || !this.playing) return 0;
+      const d = new Float32Array(this.an.fftSize); this.an.getFloatTimeDomainData(d);
+      let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+      return Math.sqrt(s / d.length);
+    }
     push(pcmBuf) {
       if (!this.ctx) this.start(this.rate);
       const i16 = new Int16Array(pcmBuf); const f = new Float32Array(i16.length);
       for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
       const b = this.ctx.createBuffer(1, f.length, this.rate); b.copyToChannel(f, 0);
-      const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.ctx.destination);
+      const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.out);
       this.t = Math.max(this.t, this.ctx.currentTime + 0.02); s.start(this.t); this.t += b.duration;
       this.sources.push(s); s.onended = () => { this.sources = this.sources.filter((x) => x !== s); if (!this.sources.length && this.onstate) this.onstate(false); };
       this.onstate && this.onstate(true);
