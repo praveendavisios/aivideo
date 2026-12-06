@@ -186,6 +186,7 @@ class Assignment(TimestampMixin, Base):
     curriculum_id: Mapped[str] = mapped_column(ForeignKey("curricula.id", ondelete="CASCADE"))
     node_id: Mapped[str | None] = mapped_column(ForeignKey("curriculum_nodes.id", ondelete="CASCADE"), nullable=True)
     assigned_by: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)  # none: until taken away
 
 
 class TeachingSession(TimestampMixin, Base):

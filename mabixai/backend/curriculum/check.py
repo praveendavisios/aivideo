@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from .. import db as dbm
 from ..models import Assignment, Curriculum, CurriculumNode, Device, Student, User
 from . import service
+from ..teaching.student_engine import in_force
 
 
 def report(db):
@@ -42,7 +43,8 @@ def report(db):
     students = db.scalars(select(Student)).all()
     print(f"\nSTUDENTS ({len(students)})")
     for s in students:
-        got = [db.get(Curriculum, a.curriculum_id) for a in db.scalars(select(Assignment).where(Assignment.student_id == s.id))]
+        got = [db.get(Curriculum, a.curriculum_id) for a in db.scalars(select(Assignment).where(
+            Assignment.student_id == s.id, in_force()))]
         print(f"  {s.display_name} (grade {s.grade or '?'})  parent={who(s.parent_id)}  id={s.id}")
         print("      assigned: " + (", ".join(repr(c.title) for c in got if c) or "nothing"))
     devices = db.scalars(select(Device)).all()

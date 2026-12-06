@@ -72,7 +72,9 @@
     <div class="stack col3">
       <section class="card"><h2>Lesson library<span class="spacer"></span>
         <button class="sm hidden" id="assignBtn" title="Give this student another curriculum">＋ Assign</button></h2><div class="body stack">
-        <div class="row hidden" id="assignBox"><select id="assignPick" style="flex:1"></select><button class="sm primary" id="assignGo">Assign</button></div>
+        <div class="row hidden" id="assignBox"><select id="assignPick" style="flex:1"></select>
+          <input type="date" id="assignUntil" title="Optional: the last day it counts (e.g. the end of the term)" style="width:150px">
+          <button class="sm primary" id="assignGo">Assign</button></div>
         <label class="f">Teach on<select id="teachOn"><option value="here">This console (board in the simulator)</option>
           <option value="robot">The robot's own screen</option></select></label>
         <div class="lib" id="library"><div class="lib-empty">Sign in to see the lessons.</div></div>

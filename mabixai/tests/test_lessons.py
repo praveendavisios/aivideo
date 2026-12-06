@@ -340,3 +340,40 @@ def test_teach_on_the_robot_from_the_dashboard(app, home):
         c.post("/api/v1/users", headers=other, json={"email": "x@lessons.test", "role": "parent", "password": "secret-pass"})
         stranger = login(c, "x@lessons.test", "secret-pass")
         assert c.post("/api/v1/devices/mabcat-lessons/teach", headers=stranger, json={}).status_code == 404
+
+
+def test_assignment_end_date_and_history(client, home):
+    """An assignment can end (e.g. with the term): after that Mab Cat no longer teaches it. Who gave or took
+    away what is kept."""
+    from datetime import datetime, timedelta, timezone
+
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import Assignment
+
+    sid, mag = home["student"]["id"], home["other"]["id"]
+    q = {"student_id": sid, "curriculum_id": mag}
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    assert client.post("/api/v1/assignments", headers=home["admin"], params=q | {"expires_at": past}).status_code == 400
+    soon = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    assert client.post("/api/v1/assignments", headers=home["admin"], params=q | {"expires_at": soon}).status_code == 200
+    lib = {c["title"]: c for c in client.get(f"/api/v1/students/{sid}/library", headers=home["parent"]).json()}
+    assert lib["Magnets"]["expires_at"].startswith(soon[:10]) and lib["Plants"]["expires_at"] is None
+    magnets = magnet_lessons(client, home)
+
+    with session_scope() as db:  # the term is over
+        for a in db.query(Assignment).filter(Assignment.curriculum_id == mag):
+            a.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+    lib = client.get(f"/api/v1/students/{sid}/library", headers=home["parent"]).json()
+    assert [c["title"] for c in lib] == ["Plants"]
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=magnets[0])
+        got, _ = recv_until(ws, {"error"})
+        assert got[-1]["code"] == "node_not_found"
+
+    assert client.delete("/api/v1/assignments", headers=home["admin"], params=q).status_code == 200
+    hist = client.get(f"/api/v1/students/{sid}/assignment-history", headers=home["parent"]).json()
+    mags = [h for h in hist if h["title"] == "Magnets"]
+    assert [h["action"] for h in mags][:2] == ["revoked", "assigned"] and mags[1]["expires_at"]
+    assert any(h["title"] == "Plants" and h["action"] == "assigned" for h in hist)
+    assert client.get(f"/api/v1/students/{sid}/assignment-history").status_code == 401  # signed in only

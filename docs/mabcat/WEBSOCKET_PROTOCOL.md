@@ -44,8 +44,9 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | type | fields | notes |
 |---|---|---|
 | `heartbeat` | — | every ≤ 30 s; server closes after 3 × `heartbeat_s` silence |
-| `session_start` | `student_id`, `session_id?`, `curriculum_id?`, `node_id?`, `language?`, `persona?`, `tts` (bool, default true), `tts_sample_rate` (16000), `features?` (list, e.g. `["board"]`) | needs parent learning consent and remaining daily time. `features: ["board"]` says the client can show Mab Cat's board (§7) |
-| `start_lesson` | `node_id` | node must be assigned to the student |
+| `session_start` | `student_id`, `session_id?`, `curriculum_id?`, `node_id?`, `language?`, `persona?`, `tts` (bool, default true), `tts_sample_rate` (16000), `features?` (list, e.g. `["board", "teach"]`) | needs parent learning consent and remaining daily time. `"board"`: the client can show Mab Cat's math board (§7); `"teach"`: it can show lessons on the lesson board (§8) |
+| `start_lesson` | `node_id?`, `course?` (bool) | the lesson must be in a curriculum assigned to the student (`node_not_found` otherwise). No `node_id`: the next lesson the student has not finished. `course: true`: when it ends, go on to the following lesson by itself |
+| `teach_next`, `teach_back`, `teach_repeat`, `teach_close` | `step?` | lesson board buttons (§8). `step` is the step on screen: a late `teach_next` for a step already left is ignored |
 | `student_message` | `text`, `language?` | free question or answer; language auto-labelled (e.g. `ml-en`) |
 | `student_answer` | `text` or (`option_index` + `options`) | touch or voice answer to the pending `quiz_question` |
 | `audio_start` | `sample_rate`, `channels`, `audio_format`, `language` (`auto`/`en`/`ml`/`ml-en`…), `stream_id` | starts mic streaming on this socket; needs voice consent |
@@ -67,7 +68,7 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `teacher_response` | `session_id`, `text`, `emotion`, `engine` (`offline` / `llm:<provider>:<model>` / `system`), `sources` [{`filename`,`page`,`document_id`}], `in_curriculum?`, `audio_status` (`generating`/`disabled`), `lesson_complete?` |
 | `quiz_question` | `question_index`, `total`, `text`, `input` (`voice_or_touch`), `options` (null or list) |
 | `answer_evaluation` | `question_index`, `score` 0–1, `correct`, `evaluator` (`keyword-overlap`/`llm:<model>`/`ungraded`), `attempt` |
-| `lesson_update` | `step` (`introduction`/`completed`), `node_id`, `title`, `plan_id`, `plan_generator`, `questions`, `objectives`, `score`, `next`, `revision` |
+| `lesson_update` | `step` (`introduction`/`completed`), `node_id`, `title`, `plan_id`, `plan_generator`, `questions`, `objectives`, `score`, `next`, `revision`; on the lesson board also `board_steps`, `steps_by` (`offline`/`llm:…`), `course` |
 | `robot_expression` | `expression` ∈ neutral, happy, excited, thinking, listening, speaking, sleeping, concerned, surprised; `ear_left`, `ear_right` (degrees, 0 = flat, 90 = upright) |
 | `tts_audio_start` | `stream_id`, `format` `pcm_s16le`, `sample_rate`, `channels` 1, `engine` |
 | `tts_sentence` | `stream_id`, `text`, `language` (for captions on the screen) |
@@ -80,6 +81,8 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `usage_limit_reached` | daily limit hit |
 | `session_ended` | `summary` (answers, correct, accuracy, level, strengths, needs_practice, next) |
 | `board_show`, `board_result`, `board_hint`, `board_close` | see §7 |
+| `teach_show`, `teach_close` | see §8 |
+| `curriculum_changed` | `student_id`, `curriculum_id`, `action` (`assigned`/`revoked`): a curriculum was given to or taken from the student — reload the lesson library |
 | `heartbeat_ack` | `server_time` |
 | `error` | `code`, `message` — codes: `auth_failed`, `auth_timeout`, `consent_required`, `audio_consent_required`, `student_not_found`, `usage_limit_reached`, `no_session`, `node_not_found`, `bad_json`, `bad_message`, `bad_frame`, `bad_audio`, `audio_not_started`, `unknown_type`, `heartbeat_timeout`, `server_error`, `board_not_open`, `bad_strokes` |
 
@@ -208,3 +211,65 @@ child writes 7, pauses                   → board_answer {strokes}
 (TTS finished)                           → board_next → board_show (item 2) …
 after the last problem                   → board_close {reason:"finished", summary} + "You got 4 out of 5!"
 ```
+
+## 8. Lesson board (lessons step by step)
+
+A lesson from the child's **assigned** curriculum, one step at a time, on a whiteboard. The face moves to a
+small face in the top bar. Each step has a picture that Mab Cat draws shape by shape, a title, and one to three
+short lines written in word by word, with the key words marked; Mab Cat says the step, then the board goes on
+by itself (or the child taps **Next**). After the steps come the lesson's questions, then a done screen with
+stars and the next lesson. Clients that sent `"teach"` in `session_start.features` get this; others get the
+spoken lesson as before.
+
+Steps (`kind`): `title` (lesson name and what we will learn) → `explain` (up to five, two sentences each) →
+`words` (key words and what they mean) → `example` → `activity` ("try it") → `recap` → the questions → `done`.
+They come from the lesson plan and the curriculum's own text (`backend/teaching/lesson_board.py`); with a
+language model configured they are rewritten for the child's grade and cached in the lesson plan. The board's
+own words ("New words", "Well done!") are in the curriculum's language (en, hi, ml, ta, kn, te).
+
+Starting a lesson: `start_lesson` (a button), the child asking ("teach me about leaves", "next lesson", and the
+same in every launch language — only lessons in assigned curricula; anything else is answered "that is not in
+your lessons"), or the dashboard (`POST /api/v1/devices/{device_id}/teach`, which starts it on the robot's own
+connection). While a step is on the board the child can say "okay / next", "say it again", "go back" or "stop
+the lesson", or ask a question: it is answered from the lesson's text only, then the lesson goes on.
+
+`teach_show` — one step:
+```json
+{"type":"teach_show","session_id":"ses_…","node_id":"nod_…","lesson_title":"Photosynthesis","step":2,"total":7,
+ "kind":"explain","title":"What is Photosynthesis?","lines":["Photosynthesis is the way green plants make their own food.",
+ "They use sunlight, water and carbon dioxide."],"highlight":["Photosynthesis","Chlorophyll"],
+ "picture":{"name":"sun","emoji":"☀️","shapes":[{"t":"circle","x":50,"y":50,"r":22,"fill":"#ffd34d","line":"#e0a106","lw":3}, …]},
+ "image":null,"auto_next":true,"language":"en"}
+```
+- `picture.shapes` are in a **100 × 100** box (scale them to the picture card). Draw them in order, one after
+  another, so the child sees the picture being drawn:
+
+  | `t` | fields | notes |
+  |---|---|---|
+  | `circle` | `x`, `y`, `r` | |
+  | `ellipse` | `x`, `y`, `rx`, `ry` | |
+  | `rect` | `x`, `y`, `w`, `h`, `r?` (corner radius) | |
+  | `poly` | `pts` `[x0, y0, x1, y1, …]` | closed; a fan from its centre fills it |
+  | `line` | `pts` | open, round ends |
+  | `arc` | `x`, `y`, `r`, `a0`, `a1` | degrees, 0 = right, clockwise |
+
+  Every shape may have `fill` and `line` (`#rrggbb`, or `"bg"` for the card's own colour) and `lw` (line width
+  in box units). 38 pictures (sun, plant, leaf, water, earth, abacus, magnet, …) are picked from the step's words
+  (English and the Indian languages); `emoji` is a fallback for screens that cannot draw.
+- `highlight`: key words to mark (any word of a phrase).
+- `image` (title step only): a ready illustration of the lesson (`/api/v1/materials/{id}/file`, with the user token).
+- `auto_next`: ask for the next step (`teach_next` with `step`) about 1.2 s after Mab Cat has finished saying it
+  (`teacher_response` follows each `teach_show`), or after reading time when there is no voice. Wait while the
+  child is talking.
+
+The done screen is a `teach_show` with `kind: "done"`, `stars` (right answers), `out_of`, and `next_lesson`
+(`{node_id, title}` or null); `auto_next` is true only when teaching every lesson in order (`course`). `teach_next`
+then starts the next lesson.
+
+Questions: after the last step the server sends the usual `quiz_question` (show it on the board with the answers
+to tap), `answer_evaluation` (tick / cross), and a hint after the first miss (or the first "I don't know"). After
+the second miss Mab Cat says the answer and goes on.
+
+`teach_close` — `{"type":"teach_close","session_id":"…","reason":"closed"}`: back to the face (also sent when the
+child says "stop the lesson" or presses ✕, which sends `teach_close`).
+

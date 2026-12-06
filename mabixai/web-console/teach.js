@@ -144,7 +144,8 @@
       return `<div class="lib-cur"><div class="lib-head"><b>${esc(c.title)}</b>
           ${canAssign() ? `<button class="sm" data-revoke="${ci}" title="Take this curriculum away from the student (progress is kept)">✕</button>` : ''}</div>
         <div class="row" style="margin-top:4px"><span class="pill">${esc(c.subject || 'lesson')}${c.grade ? ' · grade ' + esc(c.grade) : ''}</span>
-          ${c.language ? `<span class="pill info">${esc(c.language)}</span>` : ''}${ready ? '' : `<span class="pill warn">${esc(c.status)}</span>`}</div>
+          ${c.language ? `<span class="pill info">${esc(c.language)}</span>` : ''}${ready ? '' : `<span class="pill warn">${esc(c.status)}</span>`}
+          ${c.expires_at ? `<span class="pill warn" title="Mab Cat stops teaching it after this day">until ${esc(new Date(c.expires_at).toLocaleDateString())}</span>` : ''}</div>
         <div class="lib-bar"><i style="width:${pct}%"></i></div>
         <div class="row"><span class="faint">${c.done} of ${c.lessons} lessons finished</span><span class="spacer"></span>
           ${c.next ? `<button class="sm primary" data-course="${esc(c.next.node_id)}" title="Teach every lesson in order, starting with ${esc(c.next.title)}">▶ Teach all</button>` : (c.lessons ? '<span class="pill good">all done 🎉</span>' : '')}</div>
@@ -186,7 +187,9 @@
   };
   $('#assignGo').onclick = async () => {
     const cid = $('#assignPick').value; if (!cid) return;
-    try { await api(`/api/v1/assignments?student_id=${encodeURIComponent($('#student').value)}&curriculum_id=${encodeURIComponent(cid)}`, { method: 'POST' }); }
+    const until = $('#assignUntil').value;  // the end of that day, local time
+    const end = until ? `&expires_at=${encodeURIComponent(new Date(until + 'T23:59:59').toISOString())}` : '';
+    try { await api(`/api/v1/assignments?student_id=${encodeURIComponent($('#student').value)}&curriculum_id=${encodeURIComponent(cid)}${end}`, { method: 'POST' }); }
     catch (e) { return MC.toast(e.message); }
     $('#assignBox').classList.add('hidden'); loadLessons();
   };

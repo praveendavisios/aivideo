@@ -1,6 +1,7 @@
 """Curriculum upload, structure, search, lesson plans, materials and assignments."""
 import os
 import shutil
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -10,9 +11,11 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..curriculum import extraction, lesson_planner, materials, rag, service
-from ..db import get_db
-from ..models import Assignment, Curriculum, CurriculumNode, Document, LessonPlan, Material, Progress, Student
+from ..db import get_db, utcnow
+from ..models import (Assignment, AuditLog, Curriculum, CurriculumNode, Document, LessonPlan, Material, Progress,
+                      Student, User)
 from ..security import audit, current_user, get_student_for, require, visible_student_ids
+from ..teaching.student_engine import in_force
 
 router = APIRouter(prefix="/api/v1")
 UPLOAD_DIR = os.path.join(settings.DATA_DIR, "documents")
@@ -263,16 +266,29 @@ def _changed(student_id, curriculum_id, action):
 
 
 @router.post("/assignments", tags=["assignments"])
-def assign(student_id: str, curriculum_id: str, node_id: str | None = None, db: Session = Depends(get_db),
-           user=Depends(require("teacher", "parent"))):
+def assign(student_id: str, curriculum_id: str, node_id: str | None = None, expires_at: datetime | None = None,
+           db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+    """Give a student a curriculum (Mab Cat teaches only assigned ones). `expires_at` (ISO date-time, UTC):
+    the last moment it counts, e.g. the end of a term; none = until it is taken away. Assigning again
+    changes the end date."""
     c = get_curriculum(db, user, curriculum_id)
     if c.status != "ready":
         raise HTTPException(409, f"{c.title!r} is {c.status}: it can be assigned once its files have been read")
     st = get_student_for(db, user, student_id)
-    if not db.scalar(select(Assignment).where(Assignment.student_id == st.id, Assignment.curriculum_id == curriculum_id,
-                                              Assignment.node_id == node_id)):
-        db.add(Assignment(student_id=st.id, curriculum_id=curriculum_id, node_id=node_id, assigned_by=user.id))
-    audit(db, user.id, "assignment.create", st.id, curriculum=curriculum_id, node=node_id)
+    if expires_at is not None:
+        if expires_at.tzinfo:
+            expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
+        if expires_at <= utcnow():
+            raise HTTPException(400, "expires_at is in the past")
+    a = db.scalar(select(Assignment).where(Assignment.student_id == st.id, Assignment.curriculum_id == curriculum_id,
+                                           Assignment.node_id == node_id))
+    if a:
+        a.expires_at = expires_at
+    else:
+        db.add(Assignment(student_id=st.id, curriculum_id=curriculum_id, node_id=node_id, assigned_by=user.id,
+                          expires_at=expires_at))
+    audit(db, user.id, "assignment.create", st.id, curriculum=curriculum_id, node=node_id,
+          expires_at=expires_at.isoformat() if expires_at else None)
     db.commit()
     _changed(st.id, curriculum_id, "assigned")
     return {"ok": True}
@@ -300,7 +316,7 @@ def revoke(student_id: str, curriculum_id: str, db: Session = Depends(get_db), u
 def assignments(student_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
     st = get_student_for(db, user, student_id)
     out = []
-    for a in db.scalars(select(Assignment).where(Assignment.student_id == st.id)):
+    for a in db.scalars(select(Assignment).where(Assignment.student_id == st.id, in_force())):
         c = db.get(Curriculum, a.curriculum_id)
         out.append({"curriculum_id": a.curriculum_id, "title": c.title if c else "?", "node_id": a.node_id,
                     "lessons": [{"node_id": n.id, "title": n.title, "level": n.level}
@@ -314,8 +330,12 @@ def library(student_id: str, db: Session = Depends(get_db), user=Depends(current
     student has finished or started, and the recommended next lesson. Only assigned curricula: this is what
     Mab Cat may teach (the server checks it again when a lesson starts)."""
     st = get_student_for(db, user, student_id)
-    assigned = list(dict.fromkeys(db.scalars(select(Assignment.curriculum_id).where(Assignment.student_id == st.id)
-                                             .order_by(Assignment.id))))
+    rows = db.scalars(select(Assignment).where(Assignment.student_id == st.id, in_force()).order_by(Assignment.id)).all()
+    assigned = list(dict.fromkeys(a.curriculum_id for a in rows))
+    ends = {}  # when each curriculum stops counting: the latest end date; no end date beats any date
+    for a in rows:
+        old = ends.get(a.curriculum_id, a.expires_at)
+        ends[a.curriculum_id] = None if old is None or a.expires_at is None else max(old, a.expires_at)
     done = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
     out = []
     for c in (db.get(Curriculum, cid) for cid in assigned):
@@ -342,6 +362,27 @@ def library(student_id: str, db: Session = Depends(get_db), user=Depends(current
         nxt = next((ls for ls in lessons if not ls["done"]), None)
         out.append({"curriculum_id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade,
                     "language": c.language, "status": c.status, "error": c.error, "assigned": True,
+                    "expires_at": ends[c.id].isoformat() + "Z" if ends.get(c.id) else None,
                     "lessons": len(lessons), "done": sum(ls["done"] for ls in lessons),
                     "next": {"node_id": nxt["node_id"], "title": nxt["title"]} if nxt else None, "chapters": chapters})
     return out
+
+
+@router.get("/students/{student_id}/assignment-history", tags=["assignments"])
+def assignment_history(student_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Who gave or took away which curriculum, and when (newest first), from the audit log."""
+    st = get_student_for(db, user, student_id)
+    rows = db.scalars(select(AuditLog).where(AuditLog.target == st.id,
+                                             AuditLog.action.in_(("assignment.create", "assignment.revoke")))
+                      .order_by(AuditLog.id.desc()).limit(200)).all()
+    out = []
+    for r in rows:
+        cid = (r.detail or {}).get("curriculum")
+        c = db.get(Curriculum, cid) if cid else None
+        who = db.get(User, r.actor)
+        out.append({"at": r.created_at.isoformat() + "Z", "action": "assigned" if r.action.endswith("create") else "revoked",
+                    "curriculum_id": cid, "title": c.title if c else None,
+                    "by": (who.name or who.email) if who else r.actor,
+                    "expires_at": (r.detail or {}).get("expires_at")})
+    return out
+

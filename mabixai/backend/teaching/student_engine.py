@@ -1,5 +1,5 @@
 """Student learning engine: mastery tracking, level adaptation, recommendations."""
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from ..db import utcnow
 from ..models import Assignment, Attempt, CurriculumNode, Progress, Student, TeachingSession
@@ -39,8 +39,15 @@ def difficulty(student, node_progress=None):
     return base
 
 
+def in_force():
+    """Assignments that count now: no end date, or an end date still ahead."""
+    return or_(Assignment.expires_at.is_(None), Assignment.expires_at > utcnow())
+
+
 def curricula_for(db, student):
-    return [a.curriculum_id for a in db.scalars(select(Assignment).where(Assignment.student_id == student.id))]
+    """The curricula Mab Cat may teach this student: assigned and not expired, in the order they were given."""
+    return list(dict.fromkeys(db.scalars(select(Assignment.curriculum_id).where(
+        Assignment.student_id == student.id, in_force()).order_by(Assignment.id))))
 
 
 def summary(db, student):
@@ -63,7 +70,7 @@ def summary(db, student):
 def next_node(db, student):
     """First assigned teachable node that is not yet mastered, in curriculum order."""
     done = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == student.id))}
-    for a in db.scalars(select(Assignment).where(Assignment.student_id == student.id).order_by(Assignment.id)):
+    for a in db.scalars(select(Assignment).where(Assignment.student_id == student.id, in_force()).order_by(Assignment.id)):
         nodes = service.leaf_nodes_in_order(db, a.curriculum_id)
         if a.node_id:
             nodes = [n for n in nodes if n.id == a.node_id or n.parent_id == a.node_id] or nodes

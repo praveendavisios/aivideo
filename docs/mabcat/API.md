@@ -56,11 +56,11 @@ curl -s http://localhost:8000/api/v1/health
 | Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST/GET /users` (admin) |
 | Students | `GET/POST /students`, `PATCH/DELETE /students/{id}`, `PUT /students/{id}/consent`, `GET /students/{id}/progress`, `/sessions`, `/assignments` |
 | Classes | `POST/GET /classes`, `POST /classes/join`, `GET /classes/{id}/analytics` |
-| Devices | `POST/GET /devices`, `PATCH/DELETE /devices/{id}`, `POST /devices/{id}/rotate-token` |
+| Devices | `POST/GET /devices`, `PATCH/DELETE /devices/{id}`, `POST /devices/{id}/rotate-token`, `POST /devices/{id}/teach` `{node_id?, course?}` (start a lesson on the robot's own screen; 409 when it is not connected) |
 | Curriculum | `POST/GET /curricula`, `GET/DELETE /curricula/{id}`, `POST /curricula/{id}/documents`, `GET /curricula/{id}/search`, `GET/PATCH /nodes/{id}` |
 | Plans | `POST /nodes/{id}/plans`, `PATCH /plans/{id}` |
 | Materials | `POST /nodes/{id}/materials?kind=`, `GET /materials/{id}`, `GET /materials/{id}/file` |
-| Assignments | `POST /assignments` |
+| Assignments | `POST /assignments?student_id&curriculum_id[&expires_at]` (only `ready` curricula, else 409; `expires_at` ISO date-time: the assignment stops counting after it), `GET /students/{id}/assignment-history`, `DELETE /assignments?student_id&curriculum_id` (progress is kept), `GET /students/{id}/library` (the assigned curricula with their chapters and every lesson: done / started / mastery, and the next lesson). Open teaching screens get `curriculum_changed` |
 | Speech | `GET /stt/status`, `POST /stt/transcribe`, `POST /stt/analyse-text`, `GET /stt/benchmark`, `GET /tts/status`, `POST /tts/synthesize` |
 | Admin | `GET /analytics/overview`, `GET /audit`, `GET /health` |
 | WebSocket | `/ws/mabcat/{device_id}`, `/ws/mabcat/audio/{device_id}` — see WEBSOCKET_PROTOCOL.md |
