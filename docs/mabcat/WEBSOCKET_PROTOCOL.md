@@ -44,7 +44,7 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | type | fields | notes |
 |---|---|---|
 | `heartbeat` | — | every ≤ 30 s; server closes after 3 × `heartbeat_s` silence |
-| `session_start` | `student_id`, `session_id?`, `curriculum_id?`, `node_id?`, `language?`, `persona?`, `tts` (bool, default true), `tts_sample_rate` (16000) | needs parent learning consent and remaining daily time |
+| `session_start` | `student_id`, `session_id?`, `curriculum_id?`, `node_id?`, `language?`, `persona?`, `tts` (bool, default true), `tts_sample_rate` (16000), `features?` (list, e.g. `["board"]`) | needs parent learning consent and remaining daily time. `features: ["board"]` says the client can show Mab Cat's board (§7) |
 | `start_lesson` | `node_id` | node must be assigned to the student |
 | `student_message` | `text`, `language?` | free question or answer; language auto-labelled (e.g. `ml-en`) |
 | `student_answer` | `text` or (`option_index` + `options`) | touch or voice answer to the pending `quiz_question` |
@@ -57,6 +57,7 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `robot_expression` | `expression`, `ear_left` 0–90, `ear_right` 0–90, `duration_ms?` | test/remote command; validated and relayed to all screens of the device |
 | `tts_request` | `text`, `language?` | speak arbitrary text (testing) |
 | `session_end` | — | returns a learning summary |
+| `board_start`, `board_answer`, `board_confirm`, `board_next`, `board_close` | see §7 | math practice on the board |
 
 ## 4. Teaching socket — server → client
 
@@ -78,8 +79,9 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `media_ready` | `kind` (`illustration`), `material_id`, `url` (GET with the user token; robots fetch via their owner's API) |
 | `usage_limit_reached` | daily limit hit |
 | `session_ended` | `summary` (answers, correct, accuracy, level, strengths, needs_practice, next) |
+| `board_show`, `board_result`, `board_hint`, `board_close` | see §7 |
 | `heartbeat_ack` | `server_time` |
-| `error` | `code`, `message` — codes: `auth_failed`, `auth_timeout`, `consent_required`, `audio_consent_required`, `student_not_found`, `usage_limit_reached`, `no_session`, `node_not_found`, `bad_json`, `bad_message`, `bad_frame`, `bad_audio`, `audio_not_started`, `unknown_type`, `heartbeat_timeout`, `server_error` |
+| `error` | `code`, `message` — codes: `auth_failed`, `auth_timeout`, `consent_required`, `audio_consent_required`, `student_not_found`, `usage_limit_reached`, `no_session`, `node_not_found`, `bad_json`, `bad_message`, `bad_frame`, `bad_audio`, `audio_not_started`, `unknown_type`, `heartbeat_timeout`, `server_error`, `board_not_open`, `bad_strokes` |
 
 Mic events on the teaching socket use the same messages as the audio socket (`audio_ready` instead of `session_ready`).
 
@@ -120,4 +122,79 @@ audio_start {16000, 1, pcm_s16le, language:"auto"}       → audio_ready
                                                           → robot_expression(thinking) → teacher_response → tts_audio_start → [binary kind 2] → tts_audio_end
 playback_started / playback_finished                      (so the server can detect barge-in)
 child talks during playback                               → stop_speaking  (stop the speaker immediately)
+```
+
+## 7. Board (math practice)
+
+Mab Cat's eyes change into a whiteboard with a small face in the corner. Mab Cat writes a problem
+("4 + 3 =") stroke by stroke; the child writes the answer in a box with a finger. The server reads the
+handwriting (`backend/board/handwriting.py`, a small digit network trained on MNIST and finger-style digits),
+works out the right answer in code (never by the language model), and speaks the result.
+
+Starting: the child says or types "let's do maths" (also Hindi/Malayalam words), or the client sends
+`board_start`. While a problem is open, a spoken or typed number is judged as the answer ("seven", "7", "൭"),
+"yes"/"no" answers a confirmation, and "stop" / "I'm done" closes the board.
+
+**Coordinates.** The board is a logical **800 × 380** area (the robot's 800 × 480 screen below a 100 px top bar).
+Clients scale it to their size. `y` points down. All points, boxes and sizes below use these units.
+
+### Client → server
+
+| type | fields | notes |
+|---|---|---|
+| `board_start` | `activity: "math"`, `level?` 1–4, `count?` 1–10 (default 5) | level defaults to the student's grade (or age) |
+| `board_answer` | `board_id`, `strokes`: `[[[x, y, t_ms], …], …]` | the child's ink in board units; `t` is ms since the first point. At most 40 strokes and 6 000 points. Send when the child presses **Done** or stops writing for ~2.5 s |
+| `board_confirm` | `board_id`, `yes` (bool) | answer to a `board_result` with `status: "confirm"` |
+| `board_next` | `board_id` | after a result with `next: true`, once the client has shown it **and Mab Cat has finished speaking** |
+| `board_close` | — | the child pressed ✕ |
+
+### Server → client
+
+`board_show` — a new problem:
+```json
+{"type":"board_show","board_id":"brd_1a2b3c4d","activity":"math","item":1,"total":5,"level":2,
+ "op":"add","expression":"4 + 3 = ?","size":[800,380],"answer_box":[548,24,232,232],"max_digits":2,
+ "steps":[{"op":"stroke","points":[[24,57],[24,140],[80,140]],"width":9,"color":"#1d2b53"},
+          {"op":"dot","x":24,"y":216,"r":11,"color":"#3b82f6"}, …]}
+```
+Draw `steps` in order, **animated**: a `stroke` point by point (round caps and joins, `width` in board units),
+a `dot` as a filled circle. That way the child sees Mab Cat writing. `answer_box` is `[x, y, w, h]`:
+draw it (dashed outline) and accept ink only inside it (a 10-unit margin is fine).
+
+`board_result` — what the server read:
+```json
+{"type":"board_result","board_id":"brd_1a2b3c4d","status":"correct","read":"7","confidence":0.996,"attempt":1,
+ "correct":true,"next":true,"steps":[]}
+```
+
+| status | meaning | client does |
+|---|---|---|
+| `correct` | right answer | show ✓, keep the ink; `next: true` |
+| `wrong` | first miss | show ✗; `clear: true` → wipe the ink after ~1 s; a `board_hint` follows |
+| `wrong` (second miss) | answer shown | `next: true`, `steps` write the answer in green in the box, `expected` is the answer |
+| `mirrored` | a digit written back to front (Ɛ for 3) | `clear: true`, `mirrored: 3`, `steps` write a model digit to copy |
+| `confirm` | unsure reading | show "Did you write `read`?" with Yes / No → `board_confirm` (the child may also say yes/no) |
+| `unreadable` | could not read it | `clear: true`; ask the child to write again |
+| `unavailable` | the reader is not installed on the server | ask the child to say the answer |
+
+`board_hint` — `{"type":"board_hint","board_id":"…","steps":[…]}`: counting dots (crossed out for take-away)
+to draw under the problem. Steps may be empty when the numbers are too big for dots (then the hint is spoken).
+
+`board_close` — `{"type":"board_close","reason":"finished|stopped|closed","summary":{"correct":4,"total":5,"level":3}}`:
+show the stars briefly, then go back to the face.
+
+Every result is also spoken: a normal `teacher_response` (`engine: "board"`) with TTS audio and
+`robot_expression`. Board answers are saved as learning attempts and appear in the session summary.
+
+**Older clients.** If `session_start` did not include `"board"` in `features`, the round still works by voice:
+the server sends the board messages (which old clients ignore as unknown types) and speaks the next question
+straight after each result, so `board_next` is not needed.
+
+Flow:
+```
+"let's do maths" / board_start           → board_show (steps animate) + teacher_response "4 and 3 makes?" + TTS
+child writes 7, pauses                   → board_answer {strokes}
+                                          → robot_expression(thinking) → board_result {status:correct, next:true} + "Yes! 7!" + TTS
+(TTS finished)                           → board_next → board_show (item 2) …
+after the last problem                   → board_close {reason:"finished", summary} + "You got 4 out of 5!"
 ```

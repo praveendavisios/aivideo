@@ -28,6 +28,19 @@ no Docker daemon. Real speech for tests was synthesised with espeak-ng (en, ml, 
 | Usage limits, robot commands, heartbeat, erasure + audit | | ✅ |
 | Video material | creates a Short-Answer job in the existing studio queue | ✅ (render needs the GPU) |
 
+## Board (math practice) — `pytest mabixai/tests/test_board.py` → 15 passed (whole suite: 64 passed)
+
+| Area | What ran for real | Result |
+|---|---|---|
+| Problems | levels 1–4 give correct sums/differences in range; level from grade or age; adaptive level up/down | ✅ |
+| Mab Cat's writing | every glyph stays inside its box; the expression fits left of the answer box; hint dots never overlap each other, the box or the buttons (all problems up to 10) | ✅ |
+| Handwriting reader | simulated child strokes (random slant, size, wobble, joins): single digits ≥ 95 % right, two-digit answers, back-to-front digits detected as mirrored | ✅ model: MNIST test 99.4 %, synthetic finger digits 99.9 %; about 10–17 ms per answer on CPU |
+| Judging | correct / wrong → hint → answer shown / mirrored → model digit / unsure → "Did you write 7?" / unreadable | ✅ |
+| Full socket round | "let's do maths" → board_show → correct answer by handwriting → wrong by text → hint → right by text → "I'm done" → summary 2/2; the answers appear in the session summary | ✅ |
+| Old firmware | without `features:["board"]` the round continues by voice (next question spoken after each result) | ✅ |
+| Bad input | too many strokes/points, wrong board_id, garbage points → `bad_strokes` / `board_not_open` | ✅ |
+| Browser console (Playwright) | board opens over the robot, problem animates, mouse-written 18 read as 18 (99.6 %), ✓, next problem automatically after speech; wrong answer → ✗ + crossed-out dots hint; ✕ closes and the face comes back. No page errors | ✅ |
+
 ## Live tests (uvicorn on TCP)
 
 * External Python `websockets` client (behaves like the firmware): full lesson over the network,

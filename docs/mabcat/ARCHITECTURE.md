@@ -21,6 +21,8 @@ are produced by the same studio pipeline, queue and library.
               providers/ indicconformer · faster_whisper · cloud_stt   router · session_manager
               language/ detection · code_switching          tts/engines (kokoro, parler, espeak, gtts)
    voice/     pipecat_session ── Pipecat pipeline per session: Silero VAD → STT → teacher → TTS
+   board/     math_practice (problems, levels, hints) · glyphs (single-stroke digits for "writing")
+              handwriting (finger strokes → digits: small CNN, numpy only, ~10 ms per answer)
    languages.py ── the 5 launch languages: STT model, voice order, speakers
    tts_worker/parler_server.py ── Indic Parler-TTS GPU service (own venv, port 8010)
    db: SQLAlchemy (SQLite default, PostgreSQL via DATABASE_URL) — see models.py
@@ -41,9 +43,10 @@ backend/
                language/ detection.py code_switching.py
                tts/ engines.py
   voice/       pipecat_session.py
+  board/       math_practice.py glyphs.py handwriting.py digits_cnn.npz train_digits.py (dev tool, needs torch)
   languages.py
 tts_worker/    parler_server.py  (separate service, requirements-indic-tts.txt)
-web-console/   index.html (teaching + robot simulator) · stt.html · portal.html
+web-console/   index.html (teaching + robot simulator, board.js) · stt.html · portal.html
 esp32-firmware/ device_simulator.py (reference client) · README.md
 tests/         integration tests + real document fixtures
 ```
@@ -66,6 +69,9 @@ objectives, definitions, examples, activities, questions, prerequisites, sources
 * **Offline mode is real, not a mock**: without an LLM the teacher still runs the full loop using only what
   extraction found (book questions/answers, definitions, examples) and grades by key-word overlap. Every
   response says which engine produced it.
+* **The board shows strokes, not pictures**: the server sends Mab Cat's writing as short polylines and the
+  child's ink comes back as finger strokes (a few KB). The robot needs no fonts or images for it, and the
+  right answer is always computed in code; the language model never grades arithmetic.
 * **Approved plans win**: teachers review/edit generated plans; the robot teaches from the approved one.
 * **Transport-independent engines**: the teacher and audio session return protocol messages; WebSocket
   and REST layers only deliver them, which keeps them unit-testable.

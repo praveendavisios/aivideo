@@ -11,6 +11,7 @@ See docs/mabcat/WEBSOCKET_PROTOCOL.md for every message.
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -24,6 +25,7 @@ from ..security import audit, authenticate_device, user_from_token, visible_stud
 from ..speech.audio.preprocessing import FORMATS as AUDIO_FORMATS, AudioError
 from ..speech.session_manager import AudioSession
 from ..speech.tts import engines as tts
+from ..board import handwriting, math_practice
 from ..teaching import student_engine
 from ..teaching.teacher import TeacherEngine, expression
 from . import protocol
@@ -95,6 +97,8 @@ class Conn:
         self.audio = None          # classic AudioSession
         self.voice = None          # Pipecat VoiceSession (speech in and out for this connection)
         self.voice_audio = None    # microphone format while the Pipecat pipeline is listening
+        self.board = None          # math_practice.MathPractice while the board is open
+        self.features = set()      # what the client can show, e.g. {"board"}
         self.last_activity = time.time()
         self.closed = False
 
@@ -385,6 +389,8 @@ async def _teach_message(conn, msg):
         conn.tts_enabled = msg.get("tts", True) is not False
         conn.tts_rate = int(msg.get("tts_sample_rate", 16000))
         conn.language = msg.get("language") or info["language"]
+        conn.features = {str(f) for f in (msg.get("features") or [])}
+        conn.board = None
         await conn.send({"type": "session_started", "session_id": conn.session_id, "student": info["student"],
                          "next_lesson": info["next"], "voice_pipeline": "pipecat" if use_pipecat() else "classic"})
         if use_pipecat():
@@ -427,6 +433,8 @@ async def _teach_message(conn, msg):
             await conn.error("empty_message", "text is required")
             return
         await _stop_speaking(conn)  # the student spoke → stop talking
+        if await _board_text(conn, text, msg.get("input", "text")):
+            return
         out = await asyncio.to_thread(_run_teacher, conn.session_id, "student_message", text[:2000], msg.get("language"),
                                       {"input": msg.get("input", "text")})
         await deliver(conn, out, msg.get("language") or getattr(conn, "language", "en"))
@@ -457,6 +465,16 @@ async def _teach_message(conn, msg):
                 await conn.audio.stop()
                 await conn.send({"type": "audio_stopped", **conn.audio.stats()})
                 conn.audio = None
+    elif t == "board_start":
+        await _board_start(conn, msg)
+    elif t == "board_answer":
+        await _board_answer(conn, msg)
+    elif t == "board_confirm":
+        await _board_confirm(conn, msg)
+    elif t == "board_next":
+        await _board_next(conn, msg)
+    elif t == "board_close":
+        await _board_close(conn, "closed")
     elif t == "session_end":
         await _end_session(conn)
     else:
@@ -472,6 +490,7 @@ async def _end_session(conn):
     await conn.send({"type": "session_ended", "session_id": conn.session_id, "summary": summary})
     await conn.send(expression("sleeping"))
     conn.session_id = None
+    conn.board = None
     await _stop_voice(conn)
 
 
@@ -487,11 +506,156 @@ def _make_on_final(conn, forward):
             return
         await target.send({"type": "student_transcript", "session_id": target.session_id, "text": ev["text"],
                            "language": ev["language"], "provider": ev["provider"]})
+        if await _board_text(target, ev["text"], "voice"):
+            return
         out = await asyncio.to_thread(_run_teacher, target.session_id, "student_message", ev["text"], ev["language"],
                                       {"input": "voice", "stt_provider": ev["provider"], "stt_model": ev.get("model"),
                                        "utterance_id": ev["utterance_id"]})
         await deliver(target, out, (ev["language"] or "en").split("-")[0])
     return on_final
+
+
+# ------------------------------------------------------------- board (math practice)
+MAX_STROKES, MAX_POINTS = 40, 6000
+
+
+def _board_say(conn, text, emotion="speaking"):
+    return [expression(emotion), {"type": "teacher_response", "session_id": conn.session_id, "text": text,
+                                  "emotion": emotion, "engine": "board", "sources": []}]
+
+
+def _record_board_attempt(session_id, question, answer, expected, correct, evaluator):
+    with session_scope() as db:
+        s = db.get(TeachingSession, session_id)
+        st = db.get(Student, s.student_id) if s else None
+        if s and st:
+            student_engine.record_attempt(db, s, st, None, question, str(answer), str(expected), 1.0 if correct else 0.0,
+                                          correct, evaluator)
+
+
+async def _board_start(conn, msg=None):
+    msg = msg or {}
+    with session_scope() as db:
+        st = db.get(Student, conn.student_id) if conn.student_id else None
+        if st:
+            db.expunge(st)
+    level = msg.get("level")
+    conn.board = math_practice.MathPractice(st, getattr(conn, "language", "en"),
+                                            level=int(level) if str(level or "").isdigit() else None,
+                                            total=max(1, min(10, int(msg.get("count") or math_practice.ROUND))))
+    p = conn.board.next_problem()
+    await conn.send(p.show())
+    await deliver(conn, _board_say(conn, conn.board.say("start") + " " + conn.board.question_text(), "happy"),
+                  conn.board.language)
+
+
+async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="board"):
+    b = conn.board
+    p = b.problem
+    msgs, text, emotion = b.outcome(status, read, reading)
+    if status in ("correct", "wrong", "mirrored"):
+        await asyncio.to_thread(_record_board_attempt, conn.session_id, p.expression, read, p.answer,
+                                status == "correct", evaluator)
+    for m in msgs:
+        await conn.send(m)
+    if any(m.get("next") for m in msgs) and "board" not in conn.features:
+        # a client without a board (older robot firmware): carry on by voice
+        text += " " + await _board_advance(conn, speak=False)
+    await deliver(conn, _board_say(conn, text, emotion), b.language)
+
+
+async def _board_advance(conn, speak=True):
+    """Next problem, or the end of the round. Returns the text to say."""
+    b = conn.board
+    if b.finished:
+        text = b.summary_text()
+        await conn.send({"type": "board_close", "reason": "finished",
+                         "summary": {"correct": b.correct, "total": b.total, "level": b.level}})
+        conn.board = None
+    else:
+        p = b.next_problem()
+        await conn.send(p.show())
+        text = b.question_text()
+    if speak:
+        await deliver(conn, _board_say(conn, text, "happy" if conn.board is None else "speaking"), b.language)
+    return text
+
+
+async def _board_answer(conn, msg):
+    b = conn.board
+    if not b or not b.problem or msg.get("board_id") != b.problem.id or b.problem.solved:
+        await conn.error("board_not_open", "No open board problem with this board_id")
+        return
+    strokes = msg.get("strokes")
+    try:
+        assert isinstance(strokes, list) and len(strokes) <= MAX_STROKES
+        assert sum(len(s) for s in strokes) <= MAX_POINTS
+        strokes = [[[float(v) for v in pt[:3]] for pt in s] for s in strokes]
+    except (AssertionError, TypeError, ValueError):
+        await conn.error("bad_strokes", f"strokes: up to {MAX_STROKES} lists of [x, y(, t)] points, {MAX_POINTS} in all")
+        return
+    await _stop_speaking(conn)
+    await conn.send(expression("thinking"))
+    try:
+        status, reading = await asyncio.to_thread(b.judge_strokes, strokes)
+    except handwriting.HandwritingUnavailable as exc:
+        log.warning("handwriting: %s", exc)
+        await conn.send({"type": "board_result", "board_id": b.problem.id, "status": "unavailable", "clear": False})
+        await deliver(conn, _board_say(conn, "I can't read writing right now. Please tell me the answer.", "concerned"),
+                      b.language)
+        return
+    await _board_send_outcome(conn, status, reading["text"], reading, "board-handwriting")
+
+
+async def _board_confirm(conn, msg):
+    b = conn.board
+    if not b or not b.problem or b.problem.pending_confirm is None or msg.get("board_id") != b.problem.id:
+        return
+    read, b.problem.pending_confirm = b.problem.pending_confirm, None
+    if msg.get("yes"):
+        await _board_send_outcome(conn, b.judge_value(int(read)), read, None, "board-handwriting")
+    else:
+        await _board_send_outcome(conn, "unreadable")
+
+
+async def _board_next(conn, msg):
+    """The client showed the result (and Mab Cat finished speaking): next problem or the end."""
+    b = conn.board
+    if b and b.problem and b.problem.solved and (msg or {}).get("board_id") in (None, b.problem.id):
+        await _board_advance(conn)
+
+
+async def _board_close(conn, reason):
+    b, conn.board = conn.board, None
+    if not b:
+        return
+    await conn.send({"type": "board_close", "reason": reason,
+                     "summary": {"correct": b.correct, "total": b.done, "level": b.level}})
+    await deliver(conn, _board_say(conn, b.say("stop"), "happy"), b.language)
+
+
+async def _board_text(conn, text, input_kind="text"):
+    """Typed or spoken words while practising (an answer, yes/no, stop) or "let's do maths".
+    Returns True when the board handled them."""
+    b = conn.board
+    if b and b.problem and not b.problem.solved:
+        words = text.lower()
+        if b.problem.pending_confirm is not None and re.search(r"\b(yes|yeah|yep|no|nope)\b", words):
+            await _board_confirm(conn, {"board_id": b.problem.id, "yes": not re.search(r"\b(no|nope)\b", words)})
+            return True
+        if math_practice.wants_stop(text):
+            await _board_close(conn, "stopped")
+            return True
+        n = math_practice.spoken_number(text)
+        if n is not None:
+            b.problem.pending_confirm = None
+            await _board_send_outcome(conn, b.judge_value(n), str(n), None, f"board-{input_kind}")
+            return True
+        return False
+    if not b and math_practice.wants_math(text):
+        await _board_start(conn)
+        return True
+    return False
 
 
 async def _start_voice_audio(conn, msg):

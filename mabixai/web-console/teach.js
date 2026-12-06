@@ -3,6 +3,10 @@
   let ws = null, sessionId = null, player = new MC.Player(), mic = null, micSeq = 0, logLines = [], bins = 0;
   let currentQuiz = null, lastTeacher = null, langInfo = {};
   Robot.mount($('#robotBox'));
+  Board.mount($('#robotBox'), {
+    send: (m) => send(m), isSpeaking: () => player.playing,
+    onToggle: (on) => { $('#robot').style.display = on ? 'none' : ''; },
+  });
   player.onstate = (playing) => {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: playing ? 'playback_started' : 'playback_finished' }));
     if (!playing && Robot.state === 'speaking') Robot.set('listening');
@@ -112,7 +116,7 @@
     ws.onmessage = (e) => (typeof e.data === 'string' ? onJson(JSON.parse(e.data)) : onBinary(e.data));
   };
   let hb;
-  function setEnabled(on) { ['#text', '#sendBtn', '#micBtn', '#lessonBtn', '#endBtn', '#voiceBtn'].forEach((s) => { $(s).disabled = !on; }); }
+  function setEnabled(on) { ['#text', '#sendBtn', '#micBtn', '#lessonBtn', '#endBtn', '#voiceBtn', '#boardBtn'].forEach((s) => { $(s).disabled = !on; }); }
 
   function onBinary(buf) {
     const f = MC.unpackFrame(buf); if (!f) return log('!', 'bad binary frame');
@@ -126,7 +130,7 @@
       case 'connected':
         $('#conn').textContent = 'connected'; $('#conn').className = 'pill good';
         send({ type: 'session_start', student_id: $('#student').value, language: $('#lang').value === 'auto' ? undefined : $('#lang').value.split('-')[0],
-          tts: $('#tts').checked, tts_sample_rate: +$('#ttsRate').value });
+          tts: $('#tts').checked, tts_sample_rate: +$('#ttsRate').value, features: ['board'] });
         hb = setInterval(() => send({ type: 'heartbeat' }), 25000); break;
       case 'session_started':
         sessionId = m.session_id; setEnabled(true); loadLanguages();
@@ -142,7 +146,11 @@
         $('#lessonPill').className = 'pill ' + (m.step === 'completed' ? 'good' : 'brand');
         if (m.step === 'completed') { $('#quizBox').classList.add('hidden'); currentQuiz = null; if (m.next) $('#nextLesson').textContent = `Next: ${m.next.title}`; }
         if (m.plan_generator) bubble('system', `Lesson plan: ${esc(m.plan_generator)} · ${m.questions} questions`); break;
-      case 'robot_expression': Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
+      case 'board_show': Board.open(m); break;
+      case 'board_result': Board.result(m); if (m.read != null && m.status !== 'unavailable') bubble('student', `✍️ ${esc(m.read)}`, `<span>handwriting ${Math.round((m.confidence || 0) * 100)}%</span>`); break;
+      case 'board_hint': Board.hint(m); break;
+      case 'board_close': Board.close(m); break;
+      case 'robot_expression': Board.setExpression(m.expression); Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
       case 'tts_audio_start': player.start(m.sample_rate); break;
       case 'tts_audio_end': if (m.interrupted) player.stop(); break;
       case 'tts_sentence': voiceChip(m); break;
@@ -154,7 +162,7 @@
       case 'speech_detected': Robot.set('listening', 25, 25); break;
       case 'media_ready': $('#images').insertAdjacentHTML('afterbegin', `<p><img src="${esc(m.url)}?t=${Date.now()}" alt="Generated illustration"></p>`); authImgs(); break;
       case 'usage_limit_reached': bubble('system', '⏰ Daily learning time reached'); break;
-      case 'session_ended': bubble('system', `Session ended · ${m.summary.correct}/${m.summary.answers} correct · ${m.summary.learning_minutes} min`); sessionId = null; setEnabled(false); break;
+      case 'session_ended': bubble('system', `Session ended · ${m.summary.correct}/${m.summary.answers} correct · ${m.summary.learning_minutes} min`); sessionId = null; setEnabled(false); Board.close(); break;
       case 'error': case 'transcription_error': bubble('system', `⚠ ${esc(m.code)}: ${esc(m.message)}`); break;
       default: break;
     }
@@ -189,6 +197,7 @@
   $('#text').onkeydown = (e) => { if (e.key === 'Enter') $('#sendBtn').click(); };
   $('#lessonBtn').onclick = () => { if ($('#lesson').value) send({ type: 'start_lesson', node_id: $('#lesson').value }); };
   $('#endBtn').onclick = () => send({ type: 'session_end' });
+  $('#boardBtn').onclick = () => send({ type: 'board_start', activity: 'math' });
 
   /* ---------- microphone over the teaching socket ---------- */
   async function startMic() {
