@@ -11,3 +11,13 @@ os.environ["MABCAT_LLM_PROVIDER"] = "none"     # offline teaching unless a test 
 os.environ["MABCAT_TTS_PROVIDERS"] = "espeak"
 os.environ["MABCAT_VAD"] = "webrtc"
 os.environ["MABCAT_EOU_MS"] = "600"
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Say it plainly when espeak-ng is missing: the speech tests use it for the child's voice and as the
+    only TTS engine, so about 16 of them fail without it (with errors that do not name the cause)."""
+    import shutil
+    if not shutil.which("espeak-ng"):
+        terminalreporter.write_line(
+            "espeak-ng is NOT installed: the speech tests fail without it. "
+            "Install it with: sudo apt install -y espeak-ng   (macOS: brew install espeak-ng)", red=True, bold=True)
