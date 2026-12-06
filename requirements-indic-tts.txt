@@ -1,6 +1,6 @@
 # Indic Parler-TTS voice service (mabixai/tts_worker/parler_server.py), in its OWN virtualenv:
 #   uv venv --seed --python 3.12 ~/venvs/indic-tts && . ~/venvs/indic-tts/bin/activate   (Python 3.12/3.13, not 3.14)
-#   pip install torch --index-url https://download.pytorch.org/whl/cu128      # first; RTX 50xx needs cu128
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128   # first, as a pair; RTX 50xx needs cu128
 #   pip install -r requirements-indic-tts.txt
 # parler-tts pins transformers==4.46.1, which is why this is not in the main server's environment.
 parler-tts @ git+https://github.com/huggingface/parler-tts.git@d108732cd57788ec86bc857d99a6cabd66663d68

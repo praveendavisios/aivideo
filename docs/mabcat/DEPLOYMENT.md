@@ -49,10 +49,14 @@ and the main server calls it on `http://127.0.0.1:8010`.
 pip install uv                     # inside the main server's .venv
 uv venv --seed --python 3.12 ~/venvs/indic-tts
 deactivate; . ~/venvs/indic-tts/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128   # as a pair
 pip install -r requirements-indic-tts.txt
 hf auth login                      # or: huggingface-cli login (read token)
 ```
+   Install `torch` and `torchaudio` together from the cu128 index, before the requirements. Otherwise
+   the requirements bring a `torchaudio` from PyPI built for another `torch`, and loading fails with
+   `libtorchaudio.so: undefined symbol: torch_exception_get_what_without_backtrace`. To repair:
+   `pip install --force-reinstall --no-deps "torchaudio==<your torch version>" --index-url https://download.pytorch.org/whl/cu128`.
 
 3. Start it (first start downloads ≈ 3.5 GB; `/health` says `ok: true` once loaded):
 
