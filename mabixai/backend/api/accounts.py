@@ -74,7 +74,8 @@ def student_out(s):
     return {"id": s.id, "display_name": s.display_name, "grade": s.grade, "age": s.age, "level": s.level,
             "preferred_language": s.preferred_language, "subjects": s.subjects, "persona": s.persona,
             "consent_learning": s.consent_learning, "consent_audio": s.consent_audio,
-            "daily_limit_minutes": s.daily_limit_minutes, "center_id": s.center_id, "parent_id": s.parent_id}
+            "daily_limit_minutes": s.daily_limit_minutes, "center_id": s.center_id, "parent_id": s.parent_id,
+            "curiosity_mode": bool(s.curiosity_mode)}
 
 
 # ------------------------------------------------------------------ auth
@@ -264,6 +265,23 @@ def set_consent(student_id: str, body: ConsentIn, db: Session = Depends(get_db),
         raise HTTPException(403, "Only the parent can give consent")
     s.consent_learning, s.consent_audio, s.consent_at = body.learning, body.audio and body.learning, utcnow()
     audit(db, user.id, "student.consent", s.id, learning=body.learning, audio=s.consent_audio)
+    db.commit()
+    return student_out(s)
+
+
+class CuriosityIn(BaseModel):
+    enabled: bool
+
+
+@router.put("/students/{student_id}/curiosity", tags=["students"])
+def set_curiosity(student_id: str, body: CuriosityIn, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Curiosity mode on or off. Only the child's parent, a teacher who teaches the child, or an admin.
+    Off (the default): Mab Cat answers only from the assigned curricula."""
+    s = get_student_for(db, user, student_id, write=False)
+    if user.role not in ("parent", "teacher", "admin") or (user.role == "parent" and s.parent_id != user.id):
+        raise HTTPException(403, "Only the child's parent or teacher can change curiosity mode")
+    s.curiosity_mode = body.enabled
+    audit(db, user.id, "student.curiosity", s.id, enabled=body.enabled)
     db.commit()
     return student_out(s)
 

@@ -229,9 +229,10 @@
         sessionId = m.session_id; setEnabled(true); loadLanguages(); loadLessons();  // curricula assigned since the page opened
         if ($('#handsFree').checked && !mic) startMic();  // hands-free: listen without a tap
         bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}${m.voice_pipeline ? ` · voice: ${esc(m.voice_pipeline)}` : ''}`);
+        if (m.language) $('#convLang').textContent = `🌐 ${m.language}`;
         break;
       case 'teacher_response': {
-        const meta = `<span>${esc(m.engine)}</span>${m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${srcChips(m.sources)}`;
+        const meta = `<span>${esc(m.engine)}</span>${m.mode === 'curiosity' ? '<span>curiosity mode</span>' : m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${m.support ? `<span>${esc(m.support)}</span>` : ''}${srcChips(m.sources)}`;
         bubble('teacher', esc(m.text), meta); break; }
       case 'quiz_question': showQuiz(m); break;
       case 'answer_evaluation': Lesson.evaluated(m); bubble('system', `${m.correct ? '✅ correct' : '❌ not yet'} · score ${m.score} · ${esc(m.evaluator)} · attempt ${m.attempt}`); break;
@@ -251,7 +252,23 @@
       case 'robot_expression': Board.setExpression(m.expression); Lesson.setExpression(m.expression); Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
       case 'tts_audio_start': dropStream = null; player.start(m.sample_rate); Lesson.speech('start'); break;
       case 'tts_audio_end': if (m.interrupted) player.stop(); break;
-      case 'tts_sentence': voiceChip(m); break;
+      case 'tts_sentence': voiceChip(m);
+        if (m.latency) $('#partial').textContent = `⏱ first sound ${m.latency.first_audio_ms ?? '?'} ms after the reply` +
+          (m.latency.since_speech_end_ms != null ? ` · ${m.latency.since_speech_end_ms} ms after you stopped talking` : '');
+        break;
+      case 'language_changed':
+        bubble('system', `🌐 Now talking in ${esc(m.native)} (${esc(m.name)})${m.explicit ? '' : ' — you kept speaking it'}`);
+        if ([...$('#lang').options].some((o) => o.value === m.language)) { $('#lang').value = m.language; showVoice(); }
+        $('#convLang').textContent = `🌐 ${m.native}`;
+        break;
+      case 'lesson_paused': Lesson.held({ reason: 'paused' }); bubble('system', '⏸ Lesson paused — say "continue"'); break;
+      case 'lesson_resumed': bubble('system', '▶ Lesson continues'); break;
+      case 'teach_held': Lesson.held(m); break;
+      case 'interrupt_ack': if (m.reason === 'voice') bubble('system', `✋ interrupted (${m.unsaid_sentences} sentence(s) not said yet)`); break;
+      case 'speech_resumed': bubble('system', '↩ That was only a noise — Mab Cat goes on where she stopped'); break;
+      case 'standby': bubble('system', m.on ? '😴 Resting — say "Hey Mab Cat"' : '👋 Awake'); break;
+      case 'standby_ignored': break;  // resting: what was heard is not shown or kept
+      case 'wake': bubble('system', '👋 "Hey Mab Cat" — awake'); break;
       case 'tts_error': bubble('system', `⚠ voice: ${esc(m.message || m.code || 'speech failed')}`); break;
       case 'stop_speaking': dropStream = lastStream; player.stop(); bubble('system', '✋ interrupted — Mab Cat stopped talking'); break;
       case 'student_transcript': bubble('student', esc(m.text), `<span>🎤 ${esc(m.provider)}</span><span>${esc(m.language)}</span>`); break;

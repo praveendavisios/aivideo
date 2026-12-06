@@ -53,6 +53,12 @@ PHRASES = {
         "done": "You got {k} out of {n}! {cheer}",
         "cheer_good": "Fantastic work!", "cheer_ok": "Good practice! We'll get even better.",
         "stop": "Okay, we'll do more maths later!",
+        "explain_count": "Let's count the dots together, one by one.",
+        "explain_add": "Let's split it. {a} plus {t} is {p}. Now add {u} more.",
+        "explain_sub": "Let's split it. {a} minus {t} is {p}. Now take away {u} more.",
+        "explain_mul": "{a} groups of {b}: {b}, {b2}, and so on, {a} times.",
+        "explain_div": "Count in {b}s until you reach {a}. How many did you count?",
+        "together": "Let's solve it together.",
         "op": {"add": "plus", "sub": "minus", "mul": "times", "div": "divided by"},
         "solved_one": "You did it! Ask me another one any time.",
     },
@@ -80,6 +86,12 @@ PHRASES = {
         "done": "तुमने {n} में से {k} सही किए! {cheer}",
         "cheer_good": "बहुत बढ़िया!", "cheer_ok": "अच्छा अभ्यास! हम और बेहतर करेंगे।",
         "stop": "ठीक है, गणित बाद में करेंगे!",
+        "explain_count": "चलो, बिंदुओं को एक-एक करके साथ में गिनते हैं।",
+        "explain_add": "इसे तोड़ते हैं। {a} में {t} जोड़ो तो {p}। अब {u} और जोड़ो।",
+        "explain_sub": "इसे तोड़ते हैं। {a} में से {t} घटाओ तो {p}। अब {u} और घटाओ।",
+        "explain_mul": "{b} के {a} समूह: {b}, {b2}, ऐसे ही {a} बार।",
+        "explain_div": "{b}-{b} करके {a} तक गिनो। कितनी बार गिना?",
+        "together": "चलो, इसे साथ में हल करते हैं।",
     },
     "ml": {
         "start": "വാ, എന്റെ ബോർഡിൽ കുറച്ച് കണക്ക് ചെയ്യാം!",
@@ -105,6 +117,12 @@ PHRASES = {
         "done": "{n} ൽ {k} ശരി! {cheer}",
         "cheer_good": "അടിപൊളി!", "cheer_ok": "നല്ല പരിശീലനം! നമ്മൾ ഇനിയും മെച്ചപ്പെടും.",
         "stop": "ശരി, കണക്ക് പിന്നെ ചെയ്യാം!",
+        "explain_count": "നമുക്ക് കുത്തുകൾ ഓരോന്നായി ഒരുമിച്ച് എണ്ണാം.",
+        "explain_add": "നമുക്ക് ഇത് പിരിക്കാം. {a} കൂട്ടം {t} = {p}. ഇനി {u} കൂടി കൂട്ടൂ.",
+        "explain_sub": "നമുക്ക് ഇത് പിരിക്കാം. {a} ൽ നിന്ന് {t} കുറച്ചാൽ {p}. ഇനി {u} കൂടി കുറയ്ക്കൂ.",
+        "explain_mul": "{b} വീതമുള്ള {a} കൂട്ടങ്ങൾ: {b}, {b2}, അങ്ങനെ {a} തവണ.",
+        "explain_div": "{b} വീതം എണ്ണി {a} വരെ എത്തൂ. എത്ര തവണ എണ്ണി?",
+        "together": "നമുക്ക് ഇത് ഒരുമിച്ച് ചെയ്യാം.",
     },
     "ta": {
         "start": "வா, என் பலகையில் கொஞ்சம் கணக்கு போடலாம்!",
@@ -130,6 +148,12 @@ PHRASES = {
         "done": "{n} இல் {k} சரி! {cheer}",
         "cheer_good": "அருமையான வேலை!", "cheer_ok": "நல்ல பயிற்சி! இன்னும் நன்றாகச் செய்வோம்.",
         "stop": "சரி, கணக்கு அப்புறம் போடலாம்!",
+        "explain_count": "புள்ளிகளை ஒவ்வொன்றாகச் சேர்ந்து எண்ணலாம்.",
+        "explain_add": "இதைப் பிரிக்கலாம். {a} உடன் {t} கூட்டினால் {p}. இப்போது இன்னும் {u} கூட்டு.",
+        "explain_sub": "இதைப் பிரிக்கலாம். {a} இல் {t} கழித்தால் {p}. இப்போது இன்னும் {u} கழி.",
+        "explain_mul": "{b} கொண்ட {a} குழுக்கள்: {b}, {b2}, இப்படி {a} முறை.",
+        "explain_div": "{b} {b} ஆக {a} வரை எண்ணு. எத்தனை முறை எண்ணினாய்?",
+        "together": "இதைச் சேர்ந்து தீர்க்கலாம்.",
     },
     "kn": {
         "start": "ಬಾ, ನನ್ನ ಬೋರ್ಡ್ ಮೇಲೆ ಸ್ವಲ್ಪ ಲೆಕ್ಕ ಮಾಡೋಣ!",
@@ -155,6 +179,12 @@ PHRASES = {
         "done": "{n} ರಲ್ಲಿ {k} ಸರಿ! {cheer}",
         "cheer_good": "ಅದ್ಭುತ ಕೆಲಸ!", "cheer_ok": "ಒಳ್ಳೆಯ ಅಭ್ಯಾಸ! ಇನ್ನೂ ಚೆನ್ನಾಗಿ ಮಾಡೋಣ.",
         "stop": "ಸರಿ, ಲೆಕ್ಕ ಆಮೇಲೆ ಮಾಡೋಣ!",
+        "explain_count": "ಚುಕ್ಕೆಗಳನ್ನು ಒಂದೊಂದಾಗಿ ಜೊತೆಯಾಗಿ ಎಣಿಸೋಣ.",
+        "explain_add": "ಇದನ್ನು ಒಡೆಯೋಣ. {a} ಗೆ {t} ಸೇರಿಸಿದರೆ {p}. ಈಗ ಇನ್ನೂ {u} ಸೇರಿಸು.",
+        "explain_sub": "ಇದನ್ನು ಒಡೆಯೋಣ. {a} ರಿಂದ {t} ಕಳೆದರೆ {p}. ಈಗ ಇನ್ನೂ {u} ಕಳೆ.",
+        "explain_mul": "{b} ಇರುವ {a} ಗುಂಪುಗಳು: {b}, {b2}, ಹೀಗೆ {a} ಸಲ.",
+        "explain_div": "{b} {b} ಆಗಿ {a} ವರೆಗೆ ಎಣಿಸು. ಎಷ್ಟು ಸಲ ಎಣಿಸಿದೆ?",
+        "together": "ಇದನ್ನು ಜೊತೆಯಾಗಿ ಬಿಡಿಸೋಣ.",
     },
     "te": {
         "start": "రా, నా బోర్డు మీద కొంచెం లెక్కలు చేద్దాం!",
@@ -180,6 +210,12 @@ PHRASES = {
         "done": "{n} లో {k} సరి! {cheer}",
         "cheer_good": "అద్భుతమైన పని!", "cheer_ok": "మంచి సాధన! ఇంకా బాగా చేద్దాం.",
         "stop": "సరే, లెక్కలు తర్వాత చేద్దాం!",
+        "explain_count": "చుక్కలను ఒక్కొక్కటిగా కలిసి లెక్కపెడదాం.",
+        "explain_add": "దీన్ని విడగొడదాం. {a} కి {t} కలిపితే {p}. ఇప్పుడు ఇంకా {u} కలుపు.",
+        "explain_sub": "దీన్ని విడగొడదాం. {a} నుండి {t} తీసివేస్తే {p}. ఇప్పుడు ఇంకా {u} తీసివేయి.",
+        "explain_mul": "{b} ఉన్న {a} గుంపులు: {b}, {b2}, ఇలా {a} సార్లు.",
+        "explain_div": "{b} {b} గా {a} వరకు లెక్కపెట్టు. ఎన్ని సార్లు లెక్కపెట్టావు?",
+        "together": "దీన్ని కలిసి చేద్దాం.",
     },
 }
 
@@ -537,10 +573,29 @@ class MathPractice:
                 text = self.say("wrong_big") + " " + self.say("hint_big", a=p.a, b=p.b, op_name=p.op)
             return [base | {"correct": False, "clear": True},
                     {"type": "board_hint", "board_id": p.id, "steps": hint}], text, "concerned"
-        p.solved = True  # finished (not solved by the child): show the answer in green, then move on
+        if p.attempts == 2:  # second miss: worked on the board, a smaller step, then try again (no answer yet)
+            text, dots = self.explain(p)
+            return [base | {"correct": False, "clear": True, "support": "explain"},
+                    {"type": "board_hint", "board_id": p.id, "steps": dots}], text, "concerned"
+        p.solved = True  # third miss: solved together, the answer in green, then the next one
         self._finish(False)
-        return [base | {"correct": False, "next": True, "steps": p.solution_steps(), "expected": p.answer}], \
-            self.say("solution", c=p.answer), "neutral"
+        return [base | {"correct": False, "next": True, "steps": p.solution_steps(), "expected": p.answer,
+                        "support": "together"}], \
+            self.say("together") + " " + self.say("solution", c=p.answer), "neutral"
+
+    def explain(self, p):
+        """(what to say, dots for the board) for the second try: count the dots, or split the sum into a
+        tens step the child can do (the partial result only, never the answer)."""
+        if p.countable:
+            return self.say("explain_count"), p.counting_dots()
+        if p.op in ("add", "sub") and p.b >= 10 and p.b % 10:
+            t, u = p.b - p.b % 10, p.b % 10
+            return self.say("explain_" + p.op, a=p.a, t=t, u=u, p=p.a + t if p.op == "add" else p.a - t), []
+        if p.op == "mul":
+            return self.say("explain_mul", a=p.a, b=p.b, b2=2 * p.b), []
+        if p.op == "div":
+            return self.say("explain_div", a=p.a, b=p.b), []
+        return self.say("hint_big", a=p.a, b=p.b, op_name=p.op), []
 
     def _finish(self, ok):
         self.done += 1

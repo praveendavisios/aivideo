@@ -132,8 +132,13 @@ def test_outcomes_hint_then_answer_and_score():
     msgs, text, emotion = game.outcome("wrong", "1")
     assert msgs[0]["status"] == "wrong" and msgs[0]["clear"] and msgs[1]["type"] == "board_hint"
     assert "count" in text.lower() or "start at" in text.lower()
-    msgs, text, _ = game.outcome("wrong", "1")
+    msgs, text, _ = game.outcome("wrong", "1")  # second miss: explained on the board, no answer yet
+    assert not msgs[0].get("next") and msgs[0]["support"] == "explain" and not p.solved
+    assert msgs[1]["type"] == "board_hint" and "expected" not in msgs[0]
+    assert str(p.answer) not in text.replace(str(p.a), "").replace(str(p.b), "") or p.answer in (p.a, p.b)
+    msgs, text, _ = game.outcome("wrong", "1")  # third: solved together
     assert msgs[0]["next"] and msgs[0]["expected"] == p.answer and str(p.answer) in text and p.solved
+    assert "together" in text.lower() and msgs[0]["support"] == "together"
     game.next_problem()
     msgs, text, emotion = game.outcome("correct", str(game.problem.answer))
     assert msgs[0]["correct"] and emotion == "happy" and game.finished and game.correct == 1

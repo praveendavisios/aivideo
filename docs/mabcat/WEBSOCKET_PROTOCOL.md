@@ -44,9 +44,9 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | type | fields | notes |
 |---|---|---|
 | `heartbeat` | — | every ≤ 30 s; server closes after 3 × `heartbeat_s` silence |
-| `session_start` | `student_id`, `session_id?`, `curriculum_id?`, `node_id?`, `language?`, `persona?`, `tts` (bool, default true), `tts_sample_rate` (16000), `features?` (list, e.g. `["board", "teach"]`) | needs parent learning consent and remaining daily time. `"board"`: the client can show Mab Cat's math board (§7); `"teach"`: it can show lessons on the lesson board (§8) |
+| `session_start` | `student_id`, `session_id?`, `curriculum_id?`, `node_id?`, `language?` (`auto` = the student's profile), `persona?`, `tts` (bool, default true), `tts_sample_rate` (16000), `features?` (list, e.g. `["board", "teach"]`) | needs parent learning consent and remaining daily time. `"board"`: the client can show Mab Cat's math board (§7); `"teach"`: it can show lessons on the lesson board (§8). A lesson dropped by a disconnect in the last 12 h is offered again in the greeting (§9) |
 | `start_lesson` | `node_id?`, `course?` (bool) | the lesson must be in a curriculum assigned to the student (`node_not_found` otherwise). No `node_id`: the next lesson the student has not finished. `course: true`: when it ends, go on to the following lesson by itself |
-| `teach_next`, `teach_back`, `teach_repeat`, `teach_close` | `step?` | lesson board buttons (§8). `step` is the step on screen: a late `teach_next` for a step already left is ignored |
+| `teach_next`, `teach_back`, `teach_repeat`, `teach_close` | `step?`, `auto?` | lesson board buttons (§8). `step` is the step on screen: a late `teach_next` for a step already left is ignored. `auto: true`: sent by the step timer, not a tap; held (answer `teach_held`) while the lesson waits (§9) |
 | `student_message` | `text`, `language?` | free question or answer; language auto-labelled (e.g. `ml-en`) |
 | `student_answer` | `text` or (`option_index` + `options`) | touch or voice answer to the pending `quiz_question` |
 | `audio_start` | `sample_rate`, `channels`, `audio_format`, `language` (`auto`/`en`/`ml`/`ml-en`…), `stream_id` | starts mic streaming on this socket; needs voice consent |
@@ -54,7 +54,8 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `speech_ended` | — | client-side end of utterance (push-to-talk released) |
 | `audio_stop` | — | ends mic streaming |
 | `playback_started` / `playback_finished` | — | robot speaker state, enables barge-in detection |
-| `interrupt` | — | stop current TTS (e.g. touch on screen) |
+| `interrupt` | `reason?` (`voice`/`touch`), `played_ms?` | stop current TTS. `played_ms`: how much of the reply reached the speaker, so the server knows which sentences were not heard (§9) |
+| `standby` | `on` (bool) | the robot rests: only speech with the wake phrase is answered (§9) |
 | `robot_expression` | `expression`, `ear_left` 0–90, `ear_right` 0–90, `duration_ms?` | test/remote command; validated and relayed to all screens of the device |
 | `tts_request` | `text`, `language?` | speak arbitrary text (testing) |
 | `session_end` | — | returns a learning summary |
@@ -64,14 +65,14 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 
 | type | fields |
 |---|---|
-| `session_started` | `session_id`, `student`, `next_lesson` |
-| `teacher_response` | `session_id`, `text`, `emotion`, `engine` (`offline` / `llm:<provider>:<model>` / `system`), `sources` [{`filename`,`page`,`document_id`}], `in_curriculum?`, `audio_status` (`generating`/`disabled`), `lesson_complete?` |
+| `session_started` | `session_id`, `student`, `next_lesson`, `voice_pipeline`, `language` (the conversation language), `language_switch` (`auto`/`explicit`) |
+| `teacher_response` | `session_id`, `text`, `emotion`, `engine` (`offline` / `llm:<provider>:<model>` / `conversation` / `system`), `sources` [{`filename`,`page`,`document_id`}], `in_curriculum?`, `mode?` (`curriculum` / `curiosity`), `audio_status` (`generating`/`disabled`), `lesson_complete?` |
 | `quiz_question` | `question_index`, `total`, `text`, `input` (`voice_or_touch`), `options` (null or list) |
-| `answer_evaluation` | `question_index`, `score` 0–1, `correct`, `evaluator` (`keyword-overlap`/`llm:<model>`/`ungraded`), `attempt` |
+| `answer_evaluation` | `question_index`, `score` 0–1, `correct`, `evaluator` (`keyword-overlap`/`llm:<model>`/`ungraded`), `attempt`, `support` (wrong answers: `hint` → `explain` → `together`; the answer is never given at once) |
 | `lesson_update` | `step` (`introduction`/`completed`), `node_id`, `title`, `plan_id`, `plan_generator`, `questions`, `objectives`, `score`, `next`, `revision`; on the lesson board also `board_steps`, `steps_by` (`offline`/`llm:…`), `course` |
 | `robot_expression` | `expression` ∈ neutral, happy, excited, thinking, listening, speaking, sleeping, concerned, surprised; `ear_left`, `ear_right` (degrees, 0 = flat, 90 = upright) |
 | `tts_audio_start` | `stream_id`, `format` `pcm_s16le`, `sample_rate`, `channels` 1, `engine` |
-| `tts_sentence` | `stream_id`, `text`, `language` (for captions on the screen) |
+| `tts_sentence` | `stream_id`, `text`, `language` (for captions on the screen), `engine`, `voice`; the first sentence of a reply also has `latency` {`first_audio_ms`, `since_speech_end_ms`} |
 | *(binary kind 2)* | TTS PCM frames for `stream_id` |
 | `tts_audio_end` | `stream_id`, `frames`, `interrupted?` — **match `stream_id`**: an interrupted older stream also ends with this message |
 | `tts_error` | `stream_id`, `message` |
@@ -82,6 +83,7 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `session_ended` | `summary` (answers, correct, accuracy, level, strengths, needs_practice, next) |
 | `board_show`, `board_result`, `board_hint`, `board_close` | see §7 |
 | `teach_show`, `teach_close` | see §8 |
+| `language_changed`, `teach_held`, `lesson_paused`, `lesson_resumed`, `interrupt_ack`, `speech_resumed`, `standby`, `standby_ignored`, `wake` | see §9 |
 | `curriculum_changed` | `student_id`, `curriculum_id`, `action` (`assigned`/`revoked`): a curriculum was given to or taken from the student — reload the lesson library |
 | `heartbeat_ack` | `server_time` |
 | `error` | `code`, `message` — codes: `auth_failed`, `auth_timeout`, `consent_required`, `audio_consent_required`, `student_not_found`, `usage_limit_reached`, `no_session`, `node_not_found`, `bad_json`, `bad_message`, `bad_frame`, `bad_audio`, `audio_not_started`, `unknown_type`, `heartbeat_timeout`, `server_error`, `board_not_open`, `bad_strokes` |
@@ -272,4 +274,76 @@ the second miss Mab Cat says the answer and goes on.
 
 `teach_close` — `{"type":"teach_close","session_id":"…","reason":"closed"}`: back to the face (also sent when the
 child says "stop the lesson" or presses ✕, which sends `teach_close`).
+
+## 9. Voice-first conversation
+
+The child talks to Mab Cat without buttons. Everything here also works by touch, and every message is
+optional for a client: older firmware ignores what it does not know.
+
+### Language
+
+The conversation has one language at a time (speech-to-text route, reply language, voice and lesson
+language change together). It changes when the child asks ("can you speak Malayalam?", "മലയാളത്തിൽ
+പറയൂ", "हिंदी में बोलो", … in the six languages), or, with `MABCAT_LANGUAGE_SWITCH=auto` (default), after
+`MABCAT_LANGUAGE_AUTO_AFTER` (2) utterances in a row in another language with audio language-ID confidence
+of at least `MABCAT_LID_MIN` (0.75). One foreign word never switches.
+
+```json
+{"type":"language_changed","session_id":"…","language":"ml","name":"Malayalam","native":"മലയാളം","reason":"explicit","explicit":true}
+```
+
+The lesson stays on the same step; its steps are shown again in the new language (translated by the
+language model when one is configured, else kept and only Mab Cat's words change).
+
+### Barge-in and interruptions
+
+```json
+{"type":"interrupt","reason":"voice","played_ms":2140}
+{"type":"interrupt_ack","session_id":"…","reason":"voice","unsaid_sentences":2}
+{"type":"speech_resumed","session_id":"…","reason":"false_interruption","sentences":2}
+```
+
+* `interrupt` stops her voice. The server remembers the sentences not yet heard (from `played_ms`, else the
+  time since the stream started) and the lesson step, and holds the lesson until the child says "continue"
+  (or taps). A question asked in between is answered, then "Shall we go on with the lesson?".
+* Nothing understandable within `MABCAT_FALSE_INTERRUPT_S` (2.5 s) — a cough, a door, her own echo — and she
+  says the unheard sentences again (`speech_resumed`).
+* The robot detects the child talking over her with its echo canceller (firmware `main/mc_aec.c`); the
+  microphone stream itself stays off while she speaks.
+
+### The lesson waits
+
+```json
+{"type":"teach_next","step":3,"auto":true}
+{"type":"teach_held","session_id":"…","step":4,"reason":"paused"}
+{"type":"lesson_paused","session_id":"…"}
+{"type":"lesson_resumed","session_id":"…"}
+```
+
+"Wait" / "one minute" (six languages) pauses: `lesson_paused`, the step timer's `teach_next` (`auto:true`)
+is answered with `teach_held`. "Continue" resumes: `lesson_resumed`, then the step again (`teach_show`). A
+tap on the board (no `auto`) always goes on.
+
+### Standby and the wake phrase
+
+```json
+{"type":"standby","on":true}
+{"type":"standby","on":true,"session_id":"…"}
+{"type":"standby_ignored","session_id":"…","utterance_id":"…-u7"}
+{"type":"wake","session_id":"…","utterance_id":"…-u8"}
+```
+
+After a long silence the robot rests and sends `standby`. It opens the microphone only when its voice gate
+hears someone. In standby the server transcribes each utterance **without storing, showing or teaching from
+it**; if it has the wake phrase ("Mab Cat", "Hey Mab Cat", in the six languages' scripts) it sends `wake`
+and handles the rest of the sentence ("Hey Mab Cat, can we start today's lesson?" starts the lesson),
+otherwise `standby_ignored`. `standby` with `on:false` (or a tap, or any reply she speaks) ends it.
+
+### Conversation (no new messages)
+
+Greeting by name with the time of day and the last lesson, offers answered by "okay" / "no", subject
+choice ("can we start mathematics?"), hints ("give me a hint"), "explain again", "bye" (ends the session):
+all arrive as ordinary `teacher_response` / `teach_show` / `board_show` messages. Replies made by the
+conversation layer have `engine: "conversation"`. Curiosity mode (off by default; `PUT
+/api/v1/students/{id}/curiosity` by a parent, teacher or admin) marks its answers `mode: "curiosity"`.
 

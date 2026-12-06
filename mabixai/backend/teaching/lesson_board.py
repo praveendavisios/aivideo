@@ -287,19 +287,27 @@ def source_key(content):
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
-def steps_for(plan, node, persona="friendly", lang="en", grade=""):
-    """(steps, generator, cache) for a lesson plan. `cache` is the plan content to store when the model
-    made new steps (None otherwise)."""
+def steps_for(plan, node, persona="friendly", lang="en", grade="", base_lang=None):
+    """(steps, generator, cache) for a lesson plan in one language. `cache` is the plan content to store when
+    the model made new steps (None otherwise). Steps cached before languages were recorded count as
+    `base_lang` (the curriculum's language)."""
     c = plan.content or {}
     key = source_key(c)
+    lang = languages.base(lang) or "en"
     cached = c.get("board_steps") if isinstance(c.get("board_steps"), dict) else None
-    if cached and cached.get("key") == key and cached.get("steps"):
+    if cached and cached.get("key") == key and cached.get("steps") and cached.get("lang", languages.base(base_lang) or lang) == lang:
         return cached["steps"], cached.get("generator", "llm"), None
+    other = ((c.get("board_steps_i18n") or {}).get(lang) if isinstance(c.get("board_steps_i18n"), dict) else None)
+    if other and other.get("key") == key and other.get("steps"):
+        return other["steps"], other.get("generator", "llm"), None
     if llm.available():
         try:
             steps = llm_steps(node, c, lang, grade)
             gen = f"llm:{llm.model_name()}"
-            return steps, gen, {**c, "board_steps": {"key": key, "generator": gen, "steps": steps}}
+            entry = {"key": key, "generator": gen, "steps": steps, "lang": lang}
+            if cached and cached.get("key") == key and cached.get("lang", languages.base(base_lang) or lang) != lang:  # keep the first language too
+                return steps, gen, {**c, "board_steps_i18n": {**(c.get("board_steps_i18n") or {}), lang: entry}}
+            return steps, gen, {**c, "board_steps": entry}
         except (llm.LLMUnavailable, ValueError, TypeError) as exc:
             log.warning("board steps from the model failed, building them offline: %s", exc)
     return offline_steps(node, c, persona, lang), "offline", None

@@ -1,0 +1,129 @@
+"""What the child meant, decided by rules first (six languages). A language model is asked only for
+sentences the rules cannot place, and only for a label from the list below; it never changes lesson state.
+
+    greeting  start_learning  select_subject  select_lesson  ask_question  request_explanation
+    request_hint  repeat_explanation  next_step  previous_step  pause_learning  resume_learning
+    change_language  stop_learning  end_session  yes  no  statement
+"""
+import re
+
+from ..teaching import lesson_board
+from .language import requested_language
+
+INTENTS = ("greeting", "start_learning", "select_subject", "select_lesson", "ask_question", "request_explanation",
+           "request_hint", "repeat_explanation", "next_step", "previous_step", "pause_learning", "resume_learning",
+           "change_language", "stop_learning", "end_session", "yes", "no", "statement")
+
+WAKE = re.compile(r"\b(?:hey|hi|hello|ok|okay)?[\s,]*m[ae]b+[\s-]*(?:c|k)at+\b|mabcat|\bmab\s*kat\b"
+                  r"|മാബ്\s*ക്യാറ്റ്|മാബ്\s*കാറ്റ്|मैब\s*कैट|माब\s*कैट|மேப்\s*கேட்|மாப்\s*கேட்|ಮ್ಯಾಬ್\s*ಕ್ಯಾಟ್|ಮಾಬ್\s*ಕ್ಯಾಟ್"
+                  r"|మ్యాబ్\s*క్యాట్|మాబ్\s*క్యాట్", re.I)
+GREETING = re.compile(r"^\W*(hi|hello|hey|hai|hiya|good (morning|afternoon|evening)|namaste|namaskar\w*|vanakkam)\b"
+                      r"|^\W*(ഹായ്|ഹലോ|നമസ്കാരം|സുപ്രഭാതം|नमस्ते|नमस्कार|हैलो|हाय|सुप्रभात|வணக்கம்|ஹாய்|ஹலோ|ನಮಸ್ಕಾರ|ಹಾಯ್|ಹಲೋ"
+                      r"|నమస్తే|నమస్కారం|హాయ్|హలో)", re.I)
+YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|ok|okay|alright|all right|of course|let'?s (do it|go|start)|why not|"
+                 r"fine|please|go ahead|ready|i'?m ready)\b|^\W*(അതെ|ശരി|ഓക്കെ|ഉം|ആം|തുടങ്ങാം|हाँ|हां|हा|ठीक है|ज़रूर|जरूर|चलो"
+                 r"|ஆமா|ஆம்|சரி|ஓகே|ಹೌದು|ಸರಿ|ಓಕೆ|ಆಯ್ತು|అవును|సరే|ఓకే|తప్పకుండా)", re.I)
+NO = re.compile(r"^\W*(no|nope|nah|not now|later|not today|no thanks|i don'?t want)\b|^\W*(ഇല്ല|വേണ്ട|പിന്നെ"
+                r"|नहीं|ना\b|बाद में|இல்லை|வேண்டாம்|அப்புறம்|ಇಲ್ಲ|ಬೇಡ|ಆಮೇಲೆ|లేదు|వద్దు|తర్వాత)", re.I)
+BYE = re.compile(r"\b(bye|goodbye|good night|see you|that'?s all for today|i (have|need) to go|i'?m done for today)\b"
+                 r"|ബൈ|പോട്ടെ|നാളെ കാണാം|बाय|अलविदा|फिर मिलेंगे|பை\b|போயிட்டு வர|நாளை பார்ப்போம்|ಬೈ|ಹೋಗಿ ಬರ|ನಾಳೆ ಸಿಗೋಣ"
+                 r"|బై|వెళ్తాను|రేపు కలుద్దాం", re.I)
+PAUSE = re.compile(r"\b(wait|pause|hold on|one minute|a minute|one second|a second|take a break|break please|"
+                   r"give me a (minute|second))\b|ഒരു മിനിറ്റ്|നിൽക്ക്|കാത്തിരിക്ക്|ഒന്ന് നിൽക്ക|रुको|एक मिनट|ठहरो|ज़रा रुको"
+                   r"|ஒரு நிமிடம்|காத்திரு|கொஞ்சம் நில்|ಒಂದು ನಿಮಿಷ|ಸ್ವಲ್ಪ ನಿಲ್ಲು|ಕಾಯಿ|ఒక్క నిమిషం|ఆగు|ఆగండి", re.I)
+RESUME = re.compile(r"\b(continue|go on|resume|carry on|i'?m back|let'?s continue|keep going|where were we)\b"
+                    r"|തുടര|തുടർന്ന|आगे चलो|जारी रख|फिर से शुरू|தொடர|ಮುಂದುವರಿಸ|కొనసాగ", re.I)
+HINT = re.compile(r"\b(hint|clue|help me|i need help|give me a (hint|clue)|can you help)\b|സൂചന|സഹായിക്ക|संकेत|इशारा|मदद"
+                  r"|हिंट|குறிப்பு|உதவி|ಸುಳಿವು|ಸಹಾಯ|సూచన|సహాయం|హింట్", re.I)
+EXPLAIN = re.compile(r"\b(i (don'?t|do not|didn'?t|did not) (understand|get it|get that)|explain (it |that |this )?"
+                     r"(again|differently|another way|in another way|more)|what does (that|it) mean|i'?m confused|confusing)\b"
+                     r"|മനസ്സിലായില്ല|മനസിലായില്ല|समझ नहीं आ|समझ में नहीं|புரியவில்லை|புரியல|ಅರ್ಥವಾಗಲಿಲ್ಲ|ಅರ್ಥ ಆಗಲಿಲ್ಲ"
+                     r"|అర్థం కాలేదు|అర్థం కాలే", re.I)
+START = re.compile(r"\b(start (the |our |my |today'?s |a )?(lesson|class|learning)|(can|shall) we (start|begin|learn|study)|"
+                   r"let'?s (learn|study|start|begin)|today'?s lesson|our lesson|teach me|i want to (learn|study)|"
+                   r"next lesson|begin (the )?lesson)\b", re.I)
+SUBJECTS = {
+    "math": r"\b(math|maths|mathematics|arithmetic|numbers|sums)\b|കണക്ക്|ഗണിത|गणित|हिसाब|கணக்கு|கணித|ಗಣಿತ|ಲೆಕ್ಕ|గణిత|లెక్కలు",
+    "science": r"\b(science|evs|environmental studies|biology|physics|chemistry)\b|ശാസ്ത്ര|विज्ञान|அறிவியல்|ವಿಜ್ಞಾನ|సైన్స్|విజ్ఞాన",
+    "english": r"\benglish\b|ഇംഗ്ലീഷ്|अंग्रेज़ी|अंग्रेजी|ஆங்கில|ಇಂಗ್ಲಿಷ್|ఇంగ్లీష్",
+    "malayalam": r"\bmalayalam\b|മലയാള",
+    "hindi": r"\bhindi\b|हिंदी|हिन्दी",
+    "tamil": r"\btamil\b|தமிழ்",
+    "kannada": r"\bkannada\b|ಕನ್ನಡ",
+    "telugu": r"\btelugu\b|తెలుగు",
+    "social": r"\b(social|social studies|history|geography|civics)\b|സാമൂഹ്യ|सामाजिक|இतिहास|சமூக|ಸಮಾಜ|సాంఘిక",
+    "computer": r"\b(computer|computers|coding|programming)\b|കമ്പ്യൂട്ടർ|कंप्यूटर|கணினி|ಕಂಪ್ಯೂಟರ್|కంప్యూటర్",
+}
+SUBJECT_ASK = re.compile(r"\b(start|learn|study|do|doing|practice|practise|lesson|class|can we|shall we|let'?s|want|"
+                         r"teach)\b|പഠിക്ക|തുടങ്ങ|ചെയ്യ|पढ़|सीख|शुरू|करें|கற்|படி|தொடங்க|செய்ய|ಕಲಿ|ಓದ|ಶುರು|ಮಾಡ|నేర్చ|చదువ|మొదలు|చేద్దా",
+                         re.I)
+QUESTION = re.compile(r"\?\s*$|^\W*(what|why|how|when|where|who|which|whose|can you|could you|tell me|explain|is it|are|"
+                      r"does|do|did|will|would|should)\b|എന്താണ്|എന്ത്|എന്തുകൊണ്ട്|എങ്ങനെ|എപ്പോൾ|എവിടെ|ആര്|क्या|क्यों|कैसे"
+                      r"|कब|कहाँ|कौन|என்ன|ஏன்|எப்படி|எப்போது|எங்கே|யார்|ಏನು|ಯಾಕೆ|ಏಕೆ|ಹೇಗೆ|ಯಾವಾಗ|ಎಲ್ಲಿ|ಯಾರು|ఏమిటి|ఎందుకు"
+                      r"|ఎలా|ఎప్పుడు|ఎక్కడ|ఎవరు", re.I)
+
+
+def strip_wake(text):
+    """("Hey Mab Cat, can we start?") -> (True, "can we start?")."""
+    m = WAKE.search(text or "")
+    if not m:
+        return False, text
+    rest = (text[:m.start()] + " " + text[m.end():]).strip(" ,.!?-")
+    return True, rest
+
+
+def _short(text, n=6):
+    return len((text or "").split()) <= n
+
+
+def subject_of(text):
+    for name, rx in SUBJECTS.items():
+        if re.search(rx, text or "", re.I):
+            return name
+    return None
+
+
+def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
+    """{"intent": one of INTENTS, ...details}. `phase` is the lesson phase (teaching / awaiting_answer)."""
+    t = (text or "").strip()
+    if not t:
+        return {"intent": "statement"}
+    lang = requested_language(t)
+    if lang:
+        return {"intent": "change_language", "language": lang}
+    question = bool(QUESTION.search(t))
+    if offer and _short(t, 6) and not question:
+        if NO.search(t):
+            return {"intent": "no"}
+        if YES.search(t) or lesson_board.intent(t) == "next":
+            return {"intent": "yes"}
+    if BYE.search(t) and _short(t, 8):
+        return {"intent": "end_session"}
+    if (in_lesson or paused) and RESUME.search(t) and not question and _short(t, 7):
+        return {"intent": "resume_learning"}
+    if PAUSE.search(t) and not question and _short(t, 6):
+        return {"intent": "pause_learning"}
+    if HINT.search(t) and _short(t, 8):
+        return {"intent": "request_hint"}
+    if EXPLAIN.search(t) and _short(t, 10):
+        return {"intent": "request_explanation"}
+    act = lesson_board.intent(t)
+    if in_lesson and act:
+        return {"intent": {"next": "next_step", "back": "previous_step", "repeat": "repeat_explanation",
+                           "close": "stop_learning"}[act]}
+    if act == "close":
+        return {"intent": "stop_learning"}
+    subject = subject_of(t)
+    starts = bool(START.search(t)) or lesson_board.wants_lesson(t)
+    if subject and (starts or SUBJECT_ASK.search(t)) and _short(t, 10) and not re.search(r"\b(what|why|how)\b", t, re.I):
+        return {"intent": "select_subject", "subject": subject}
+    if starts:
+        return {"intent": "start_learning", "topic": True}
+    greeted = bool(GREETING.search(t))
+    if greeted and _short(t, 5) and not question:
+        return {"intent": "greeting"}
+    if question:
+        return {"intent": "ask_question", "greeted": greeted}
+    if not in_lesson and RESUME.search(t) and _short(t, 6):
+        return {"intent": "resume_learning"}
+    return {"intent": "statement", "greeted": greeted}

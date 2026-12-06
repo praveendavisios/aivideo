@@ -15,12 +15,15 @@ import json
 import logging
 import random
 import re
+import time
 
 from sqlalchemy import select
 
 from ..curriculum import lesson_planner, rag, service
 from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress, Turn
 from ..speech.language import code_switching
+from .. import languages
+from ..conversation import phrases
 from . import lesson_board, llm, student_engine
 from .personas import persona_for_subject, system_prompt
 
@@ -84,14 +87,19 @@ Question: {question}
 Reference answer from the curriculum: {expected or '(none — judge if the answer is reasonable)'}
 Child's answer (original words, may mix languages): {answer}
 
-Return JSON: {{"score": 0.0-1.0, "correct": true/false, "feedback": "1-2 encouraging sentences to the child in the language they used",
+Return JSON: {{"score": 0.0-1.0, "correct": true/false, "feedback": "1-2 encouraging sentences to the child, written in {_lang_name(language)}",
 "hint": "a hint that helps without giving the answer away", "misconception": "what the child may have misunderstood, or empty"}}
 Accept answers that are correct in meaning even with spelling mistakes, simple words or another language."""
-    data = llm.chat_json([{"role": "system", "content": system_prompt(persona, student)}, {"role": "user", "content": prompt}])
+    data = llm.chat_json([{"role": "system", "content": system_prompt(persona, student, language)},
+                          {"role": "user", "content": prompt}])
     score = float(data.get("score", 0) or 0)
     return {"score": max(0.0, min(1.0, score)), "correct": bool(data.get("correct", score >= 0.6)),
             "feedback": data.get("feedback", ""), "hint": data.get("hint", ""),
             "misconception": data.get("misconception", ""), "evaluator": f"llm:{llm.model_name()}"}
+
+
+def _lang_name(code):
+    return (languages.LANGUAGES.get(languages.base(code) or "en") or {}).get("name", "English")
 
 
 # --------------------------------------------------------------- engine
@@ -116,7 +124,8 @@ class TeacherEngine:
 
     def _history(self):
         rows = self.db.scalars(select(Turn).where(Turn.session_id == self.session.id).order_by(Turn.id.desc())
-                               .limit(HISTORY)).all()
+                               .limit(HISTORY * 2)).all()
+        rows = [t for t in rows if (t.meta or {}).get("kind") != "curiosity"][:HISTORY]  # curiosity stays apart
         return [{"role": "assistant" if t.role == "teacher" else "user", "content": t.text} for t in reversed(rows)]
 
     def say(self, text, emotion="happy", engine="offline", sources=None, kind="teacher_response", **extra):
@@ -146,11 +155,28 @@ class TeacherEngine:
         return plan
 
     # -- lesson flow
-    KEEP = ("teach",)  # session settings that survive a new lesson (the client can show the lesson board)
+    KEEP = ("teach", "conv")  # survive a new lesson: the client shows the lesson board; the conversation layer
+
+    @property
+    def conv(self):
+        return self.state.setdefault("conv", {})
 
     def _lang(self, node):
+        """The language the lesson is explained in: the conversation language once the child chose one
+        ("Can we speak in Malayalam?"), else the curriculum's. The curriculum itself never changes."""
+        if self.conv.get("language_set") and self.conv.get("language"):
+            return self.conv["language"]
         cur = self.db.get(Curriculum, node.curriculum_id)
         return (cur.language if cur and cur.language else None) or self.student.preferred_language or "en"
+
+    def reply_language(self):
+        """The language Mab Cat answers in: the conversation language (it changes only when the child asks
+        or clearly keeps speaking another language, never because of one foreign word)."""
+        return languages.base(self.conv.get("language")) or languages.base(self.student.preferred_language) or "en"
+
+    def _p(self, key, **kw):
+        return phrases.pick(self.reply_language(), key, self.conv.setdefault("memory", {}),
+                            name=self.student.display_name, **kw)
 
     def _illustration(self, node):
         m = self.db.scalar(select(Material).where(Material.node_id == node.id, Material.kind == "illustration",
@@ -173,6 +199,8 @@ class TeacherEngine:
             return self.out
         plan = self._plan(node)
         c = plan.content
+        for k in ("offer", "paused", "interrupted"):
+            self.conv.pop(k, None)
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
         progress = self.db.scalar(select(Progress).where(Progress.student_id == self.student.id, Progress.node_id == node.id))
         diff = student_engine.difficulty(self.student, progress)
@@ -213,7 +241,8 @@ class TeacherEngine:
     def _start_board_lesson(self, node, plan, qs):
         cur = self.db.get(Curriculum, node.curriculum_id)
         lang = self._lang(node)
-        steps, gen, cache = lesson_board.steps_for(plan, node, self._persona(), lang, cur.grade if cur else "")
+        steps, gen, cache = lesson_board.steps_for(plan, node, self._persona(), lang, cur.grade if cur else "",
+                                                   cur.language if cur else None)
         if cache is not None:
             plan.content = cache  # the model's board steps, kept until the plan changes
         self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
@@ -233,8 +262,9 @@ class TeacherEngine:
         self.out.append(lesson_board.show_message(self.session.id, node, steps, i, lang, self.state.get("image")))
         st = steps[i]
         say = st["say"]
-        if i == 0:
+        if i == 0 and not self.state.get("greeted_step"):
             say = lesson_board.phrase(lang, "hello", name=self.student.display_name) + " " + say
+            self.state["greeted_step"] = True
         self.say(say, lesson_board.EMOTION.get(st["kind"], "speaking"), self.state.get("steps_by", "offline"),
                  teach_step=i + 1)
 
@@ -247,10 +277,22 @@ class TeacherEngine:
             return {"node_id": n.id, "title": n.title, "curriculum_id": n.curriculum_id}
         return None
 
-    def teach(self, action, step=None):
+    def teach(self, action, step=None, auto=False):
         """teach_next / teach_back / teach_repeat / teach_close from the board (or the child's words).
-        `step` is the step the screen shows: a late "next" for a step already left is ignored."""
+        `step` is the step the screen shows: a late "next" for a step already left is ignored.
+        `auto`: the screen's timer moved on by itself. Ignored while the lesson waits (the child said "wait",
+        or talked over Mab Cat and has not said "continue" yet); a tap or a spoken command always counts."""
         st = self.state
+        conv = self.conv
+        if auto and (conv.get("paused") or conv.get("interrupted") or (conv.get("offer") or {}).get("kind") == "continue"):
+            self.out.append({"type": "teach_held", "session_id": self.session.id, "step": (st.get("step") or 0) + 1,
+                             "reason": "paused" if conv.get("paused") else "interrupted"})
+            return self.out
+        if not auto:
+            for k in ("paused", "interrupted"):
+                conv.pop(k, None)
+            if (conv.get("offer") or {}).get("kind") == "continue":
+                conv.pop("offer", None)
         after = st.get("after")
         if st.get("mode") != "lesson":
             if after and action == "next" and after.get("next"):
@@ -298,19 +340,26 @@ class TeacherEngine:
         self._save()
         return self.out
 
-    def _ask(self):
+    def _ask(self, announce=True):
         q = self.state["questions"][self.state["q_index"]]
         n, total = self.state["q_index"] + 1, len(self.state["questions"])
+        text = self._question_text(q)
         self.out.append(expression("thinking"))
         msg = {"type": "quiz_question", "session_id": self.session.id, "question_index": n, "total": total,
-               "text": q["question"], "input": "voice_or_touch", "options": q.get("options") or None}
+               "text": text, "input": "voice_or_touch", "options": q.get("options") or None}
+        if not announce:
+            msg["repeat"] = True
+            msg["silent"] = True  # already said by the line before it
         self.out.append(msg)
-        self.db.add(Turn(session_id=self.session.id, role="teacher", text=q["question"], meta={"kind": "quiz_question"}))
+        if announce:
+            self.db.add(Turn(session_id=self.session.id, role="teacher", text=text, meta={"kind": "quiz_question"}))
         self.out.append(expression("listening"))
 
     def _next_question(self):
         self.state["q_index"] += 1
         self.state["attempts"] = 0
+        self.state.pop("hints", None)
+        self.state.pop("say_back", None)
         if self.state["q_index"] < len(self.state["questions"]):
             self._ask()
             return
@@ -341,31 +390,35 @@ class TeacherEngine:
                          "score": f"{right}/{total}", "next": following or nxt,
                          "revision": student_engine.revision_list(self.db, self.student)})
 
-    def _hint(self, q, evaluation):
+    def _hint(self, q, evaluation, more=False):
         if evaluation.get("hint"):
             return evaluation["hint"]
         exp = q.get("expected_answer", "")
         words = exp.split()
-        if len(words) > 3:
-            return f"Think about this: it starts with \"{' '.join(words[:max(2, len(words) // 3)])}…\""
-        return "Think about what we just learned. Take your time!"
+        if len(words) > 3 or (more and len(words) > 1):
+            n = max(2, len(words) // (2 if more else 3)) if len(words) > 3 else 1
+            return self._p("hint_starts", start=" ".join(words[:n]) + "…")
+        return self._p("hint_default")
+
+    # -- answers: hint, explain another way, an easier question, then solve it together (never straight away)
+    SCAFFOLD = ("hint", "explain", "together")
 
     def answer(self, text, language=None):
         q = self.state["questions"][self.state["q_index"]]
+        if self.state.get("say_back"):  # the child says the answer we worked out together
+            return self._said_back(q, text)
         if DONT_KNOW.search(text):
             self.state["attempts"] += 1
-            if self.state["attempts"] >= 2:  # counts as a try (score 0): the lesson shows as started, not mastered
+            if self.state["attempts"] >= len(self.SCAFFOLD):  # a try (score 0): the lesson shows as started, not mastered
                 student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
                                               text, q.get("expected_answer", ""), 0.0, False, "dont_know")
-                return self._reveal(q, "That's okay! Let's learn it together.")
-            self.say(f"That's okay, it's fine not to know yet! {self._hint(q, {})}", "encouraging")
-            self.out.append(expression("listening"))
-            return
+            return self._scaffold(q, {}, self._p("dont_know"))
         persona, engine = self._persona(), "offline"
         ev = None
         if llm.available():
             try:
-                ev = evaluate_llm(q["question"], q.get("expected_answer", ""), text, self.student, persona, language)
+                ev = evaluate_llm(q["question"], q.get("expected_answer", ""), text, self.student, persona,
+                                  self.reply_language())
                 engine = ev["evaluator"]
             except llm.LLMUnavailable as exc:
                 log.warning("LLM evaluation failed: %s", exc)
@@ -375,26 +428,170 @@ class TeacherEngine:
                                       q.get("expected_answer", ""), ev["score"], ev["correct"], ev["evaluator"])
         self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
                          "score": ev["score"], "correct": ev["correct"], "evaluator": ev["evaluator"],
-                         "attempt": self.state["attempts"]})
+                         "attempt": self.state["attempts"],
+                         "support": None if ev["correct"] else self.SCAFFOLD[min(self.state["attempts"], 3) - 1]})
         if ev["correct"]:
             self.state["correct"] += 1
-            fb = ev.get("feedback") or f"{random.choice(PRAISE)}, {self.student.display_name}! " + (
-                f"Yes — {q['expected_answer']}" if q.get("expected_answer") and ev["evaluator"] != "ungraded" else
-                "Thanks for sharing your answer!")
+            fb = ev.get("feedback") or self._p("praise") + (
+                f" {q['expected_answer']}" if q.get("expected_answer") and ev["evaluator"] != "ungraded" else "")
             self.say(fb, "happy", engine)
             self._next_question()
-        elif self.state["attempts"] < 2:
-            fb = ev.get("feedback") or f"{random.choice(TRY_AGAIN)}! {self._hint(q, ev)}"
-            self.say(fb, "encouraging", engine)
+            return
+        self._scaffold(q, ev, ev.get("feedback") or self._p("try_again"), engine)
+
+    def _scaffold(self, q, ev, lead, engine="offline"):
+        """Help after a wrong answer or "I don't know", one level per try:
+        1. a hint; 2. explain it another way (the board / the curriculum's example) and ask an easier question;
+        3. solve it together, then the child says the answer back."""
+        level = min(self.state["attempts"], len(self.SCAFFOLD))
+        if level <= 1:
+            self.say(f"{lead} {self._hint(q, ev)}", "encouraging", engine, support="hint")
+            self.out.append(expression("listening"))
+        elif level == 2:
+            self.say(f"{lead} {self._p('explain_again')}", "encouraging", engine, support="explain")
             self._reteach(q, ev)
+            self._easier_question(q)
             self.out.append(expression("listening"))
         else:
-            self._reveal(q, ev.get("feedback") or "Good effort! Let's look at the answer together.")
+            self._together(q)
 
-    def _reveal(self, q, lead):
-        exp = q.get("expected_answer") or "Let's ask your teacher about this one."
-        self.say(f"{lead} The answer is: {exp}", "empathetic")
+    def _easier_question(self, q):
+        """The same question asked more simply (the model, from the question and its answer only), else
+        the question again."""
+        if llm.available() and q.get("expected_answer"):
+            try:
+                name = (languages.LANGUAGES.get(self.reply_language()) or {}).get("name", "English")
+                data = llm.chat_json([{"role": "system", "content": system_prompt(self._persona(), self.student,
+                                                                                  self.reply_language())},
+                                      {"role": "user", "content": f"Question: {q['question']}\nAnswer: {q['expected_answer']}\n"
+                                       f"Ask an EASIER version of this question for a child who is stuck (a yes/no or "
+                                       f"either-or question that leads to the same answer). Do not say the answer. "
+                                       f"Write it in {name}. Return JSON {{\"question\": str}}"}])
+                easy = str(data.get("question") or "").strip()
+                if easy:
+                    self.say(f"{self._p('simpler')} {easy}", "thinking", f"llm:{llm.model_name()}", support="easier")
+                    return
+            except llm.LLMUnavailable:
+                pass
+        self.say(self._p("back_to_question", q=self._question_text(q)), "thinking", support="again")
+
+    def _together(self, q):
+        exp = q.get("expected_answer")
+        if not exp:
+            self.say(f"{self._p('together')} {self._p('insufficient')}", "empathetic", support="together")
+            self._next_question()
+            return
+        self.say(f"{self._p('together')} {self._p('answer_was', answer=exp)} {self._p('say_with_me')}", "empathetic",
+                 support="together")
+        self.state["say_back"] = True
+        self.out.append(expression("listening"))
+
+    def _said_back(self, q, text):
+        self.state.pop("say_back", None)
+        ok = evaluate_offline(text, q.get("expected_answer", ""), q["question"])["correct"]
+        self.say(self._p("said_back_ok") if ok else self._p("said_back_try"), "happy")
         self._next_question()
+
+    def _reveal(self, q, lead):  # kept for callers outside the answer flow
+        self.say(f"{lead} {self._p('answer_was', answer=q.get('expected_answer') or '?')}", "empathetic")
+        self._next_question()
+
+    def give_hint(self):
+        """The child asked for a hint ("give me a hint", "സൂചന തരാമോ"): it does not count as a try."""
+        if self.state.get("phase") != "awaiting_answer":
+            return self.explain_step_again()
+        q = self.state["questions"][self.state["q_index"]]
+        self.state["hints"] = self.state.get("hints", 0) + 1
+        self.say(self._hint(q, {}, more=self.state["hints"] > 1), "encouraging", support="hint")
+        self.out.append(expression("listening"))
+        return self.out
+
+    def explain_question_again(self):
+        q = self.state["questions"][self.state["q_index"]]
+        self.say(self._p("explain_again"), "speaking")
+        self._reteach(q, {})
+        return self.repeat_question()
+
+    def explain_step_again(self):
+        """ "I don't understand" during a step: the step again in simpler words (the model, from the step's
+        own text only), else the step again."""
+        steps, i = self.state.get("steps") or [], self.state.get("step", 0)
+        if steps and llm.available():
+            st = steps[i]
+            name = (languages.LANGUAGES.get(self.state.get("lang") or self.reply_language()) or {}).get("name", "English")
+            try:
+                data = llm.chat_json([{"role": "system", "content": system_prompt(self._persona(), self.student,
+                                                                                  self.reply_language())},
+                                      {"role": "user", "content": f"The child did not understand this part of the lesson: "
+                                       f"{json.dumps({'title': st['title'], 'lines': st['lines'], 'say': st['say']}, ensure_ascii=False)}\n"
+                                       f"Explain it again in simpler words with an everyday example (2-3 short sentences), "
+                                       f"using only these facts. Write it in {name}. Return JSON {{\"text\": str}}"}])
+                if str(data.get("text") or "").strip():
+                    self.say(f"{self._p('explain_again')} {data['text']}", "speaking", f"llm:{llm.model_name()}")
+                    return self.out
+            except llm.LLMUnavailable:
+                pass
+        self.say(self._p("explain_again"), "speaking")
+        if steps:
+            self._show_step()
+        return self.out
+
+    def repeat_question(self):
+        q = self.state["questions"][self.state["q_index"]]
+        self.say(self._p("back_to_question", q=self._question_text(q)), "thinking", kind="teacher_response")
+        self._ask(announce=False)
+        return self.out
+
+    def _question_text(self, q):
+        """The quiz question in the conversation language (translated by the model once and kept), else as written."""
+        lang = self.state.get("lang") or self.reply_language()
+        cur = self.db.get(Curriculum, self.session.curriculum_id) if self.session.curriculum_id else None
+        if not self.conv.get("language_set") or not cur or languages.base(cur.language) == languages.base(lang):
+            return q["question"]
+        tr = q.setdefault("tr", {})
+        if lang not in tr and llm.available():
+            name = (languages.LANGUAGES.get(lang) or {}).get("name", "English")
+            try:
+                data = llm.chat_json([{"role": "user", "content": f"Translate this question for a child into {name}. "
+                                       f"Keep its meaning exactly. Return JSON {{\"text\": str}}\n{q['question']}"}])
+                if str(data.get("text") or "").strip():
+                    tr[lang] = str(data["text"]).strip()
+            except llm.LLMUnavailable:
+                pass
+        return tr.get(lang) or q["question"]
+
+    def set_language(self, lang, manager=None, same=False):
+        """The child asked for another language (or clearly kept speaking it). The lesson, its step and its
+        questions stay; only the language they are explained in changes."""
+        lang = languages.base(lang) or "en"
+        self.conv.update(language=lang, language_set=True)
+        if manager:
+            self.conv["lm"] = manager
+        self.say(self._p("already" if same else "switched"), "happy", "conversation", language=lang)
+        if same:
+            self._save()
+            return self.out
+        st = self.state
+        if st.get("mode") == "lesson" and st.get("phase") == "teaching" and st.get("steps"):
+            node = self.db.get(CurriculumNode, st["node_id"])
+            plan = self.db.get(LessonPlan, st.get("plan_id")) if st.get("plan_id") else None
+            if node and plan:
+                cur = self.db.get(Curriculum, node.curriculum_id)
+                steps, gen, cache = lesson_board.steps_for(plan, node, self._persona(), lang, cur.grade if cur else "",
+                                                           cur.language if cur else None)
+                if cache is not None:
+                    plan.content = cache
+                st.update(steps=steps, step=min(st.get("step", 0), len(steps) - 1), lang=lang, steps_by=gen,
+                          greeted_step=True)
+                self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id,
+                                 "title": node.title, "plan_id": plan.id, "step": "language", "language": lang,
+                                 "board_steps": len(steps), "steps_by": gen, "course": bool(st.get("course"))})
+                self._show_step()
+        elif st.get("mode") == "lesson" and st.get("phase") == "awaiting_answer":
+            st["lang"] = lang
+            self.repeat_question()
+        self._save()
+        return self.out
 
     def _reteach(self, q, ev):
         """Explain again differently: another example from the curriculum or the LLM."""
@@ -404,40 +601,54 @@ class TeacherEngine:
             ctx = "\n".join(f"[S{i + 1}] {h['text']}" for i, h in enumerate(hits))
             try:
                 data = llm.chat_json([
-                    {"role": "system", "content": system_prompt(self._persona(), self.student)},
+                    {"role": "system", "content": system_prompt(self._persona(), self.student, self.reply_language())},
                     {"role": "user", "content": f"The child is stuck on: {q['question']}\nMisunderstanding: "
                      f"{ev.get('misconception') or 'unknown'}\nCurriculum:\n{ctx}\nExplain the idea again in a DIFFERENT way "
-                     f"(new everyday example, 2-3 sentences) WITHOUT giving the answer, then say you'll ask again. "
+                     f"(new everyday example, 2-3 sentences) using only the curriculum, WITHOUT giving the answer. "
+                     f"Write it in {_lang_name(self.reply_language())}. "
                      f'Return JSON {{"text": str}}'}])
                 self.say(data.get("text", ""), "speaking", f"llm:{llm.model_name()}", rag.cite(hits))
                 return
             except llm.LLMUnavailable:
                 pass
         examples = [e["text"] for e in (node.examples or [])]
+        plan = self.db.get(LessonPlan, self.state.get("plan_id")) if self.state.get("plan_id") else None
+        content = (plan.content or {}) if plan else {}
         if examples:
-            self.say(f"Let me explain another way: {random.choice(examples)} Now, try again!", "speaking")
-        else:
-            self.say("Try again — I'll wait!", "encouraging")
+            self.say(random.choice(examples), "speaking", support="example")
+        elif content.get("real_life_examples"):
+            self.say(str(content["real_life_examples"][0]), "speaking", support="example")
+        elif content.get("explanation"):
+            self.say(" ".join(lesson_board.sentences(str(content["explanation"]))[:2]), "speaking", support="explain")
 
-    # -- free conversation
+    # -- free conversation (curriculum mode: only the assigned curricula; curiosity mode only when a parent
+    #    or teacher switched it on, always announced, kept apart from the lesson context)
+    def _curiosity_on(self):
+        return bool(getattr(self.student, "curiosity_mode", False))
+
     def chat(self, text, language=None):
         node_id = self.state.get("node_id")
         hits = rag.search(self.db, self._curricula(), text, k=4, node_id=node_id)
+        reply = self.reply_language()
         if llm.available():
             ctx = "\n\n".join(f"[S{i + 1}] ({h['source']['filename']} p.{h['source']['page']}) {h['text']}" for i, h in enumerate(hits))
             lang_note = code_switching.describe(language) if language else ""
-            msgs = [{"role": "system", "content": system_prompt(self._persona(), self.student)}] + self._history() + [{
+            msgs = [{"role": "system", "content": system_prompt(self._persona(), self.student, reply)}] + self._history() + [{
                 "role": "user", "content": f"Curriculum excerpts:\n{ctx or '(none found)'}\n\nChild says ({lang_note}): {text}\n\n"
-                f"Reply as Mab Cat in 1-4 short sentences, using ONLY the excerpts. If they don't cover it, say kindly "
-                f"that it is not in their lessons yet and their teacher can help; do not answer it from general knowledge. "
+                f"Reply as Mab Cat in 1-4 short sentences, in {_lang_name(reply)}, using ONLY the excerpts. If they don't "
+                f"cover it, or say too little to answer it, say kindly that it is not in their lessons yet and their "
+                f"teacher can help; do not answer it from general knowledge and do not guess. "
                 f"End with a small question to keep them thinking. "
                 f'Return JSON {{"text": str, "emotion": "happy|excited|thinking|encouraging|empathetic", "used_sources": ["S1"], "in_curriculum": bool}}'}]
             try:
                 data = llm.chat_json(msgs)
                 used = [int(s[1:]) - 1 for s in data.get("used_sources", []) if re.fullmatch(r"S\d+", str(s))]
                 srcs = [hits[i]["source"] for i in used if 0 <= i < len(hits)]
+                inside = bool(data.get("in_curriculum", bool(srcs)))
+                if not inside and self._curiosity_on() and self._curious(text, reply):
+                    return
                 self.say(data.get("text", ""), data.get("emotion", "happy"), f"llm:{llm.model_name()}", srcs,
-                         in_curriculum=bool(data.get("in_curriculum", bool(srcs))))
+                         in_curriculum=inside, mode="curriculum")
                 return
             except llm.LLMUnavailable as exc:
                 log.warning("LLM chat failed: %s", exc)
@@ -453,16 +664,42 @@ class TeacherEngine:
                     score = len(_tokens(sent) & q) + (1.5 if re.search(r"\b(is|are|means)\b", sent) else 0) + h["score"]
                     cands.append((score, sent, h["source"]))
             cands.sort(key=lambda c: -c[0])
+            lead = self._p("lesson_says")
             if cands:
                 picked = cands[:2]
-                self.say("Here's what your lesson says: " + " ".join(c[1] for c in picked), "happy", "offline",
-                         list({json.dumps(c[2], sort_keys=True): c[2] for c in picked}.values()), in_curriculum=True)
+                self.say(f"{lead} " + " ".join(c[1] for c in picked), "happy", "offline",
+                         list({json.dumps(c[2], sort_keys=True): c[2] for c in picked}.values()), in_curriculum=True,
+                         mode="curriculum")
             else:
-                self.say(f"Here's what your lesson says: {hits[0]['text'][:300]}", "happy", "offline", [hits[0]["source"]],
-                         in_curriculum=True)
+                self.say(f"{lead} {hits[0]['text'][:300]}", "happy", "offline", [hits[0]["source"]],
+                         in_curriculum=True, mode="curriculum")
         else:
-            self.say("Hmm, I couldn't find that in your lessons yet. Let's ask your teacher, or pick a lesson to learn "
-                     "together!", "thinking", "offline", in_curriculum=False)
+            self.say(self._p("not_found"), "thinking", "offline", in_curriculum=False, mode="curriculum")
+
+    def _curious(self, text, reply):
+        """Curiosity mode: a short general answer, said to be outside the lessons, with no lesson context.
+        Only with a language model; False when it cannot answer."""
+        if not llm.available():
+            return False
+        try:
+            data = llm.chat_json([
+                {"role": "system", "content": system_prompt(self._persona(), self.student, reply, curiosity=True)},
+                {"role": "user", "content": f"Child asks: {text}\nGive a short, correct, age-appropriate answer "
+                 f"(1-3 sentences) in {_lang_name(reply)}. If it is not suitable for a child, gently say that a parent "
+                 f"or teacher can help instead. Return JSON {{\"text\": str}}"}])
+        except llm.LLMUnavailable:
+            return False
+        body = str(data.get("text") or "").strip()
+        if not body:
+            return False
+        msg = {"type": "teacher_response", "session_id": self.session.id, "text": f"{self._p('curiosity_lead')} {body}",
+               "emotion": "excited", "engine": f"llm:{llm.model_name()}", "sources": [], "in_curriculum": False,
+               "mode": "curiosity"}
+        self.out.append(expression("excited"))
+        self.out.append(msg)
+        self.db.add(Turn(session_id=self.session.id, role="teacher", text=msg["text"],
+                         meta={"kind": "curiosity", "engine": msg["engine"]}))
+        return True
 
     # -- entry point
     def student_message(self, text, language=None, meta=None):
@@ -480,7 +717,11 @@ class TeacherEngine:
                 self.teach(act)
             else:  # a question in the middle of the lesson: answer it from the lessons, then go on
                 self.chat(text, lang)
-                self.say(lesson_board.phrase(self.state.get("lang", "en"), "go_on"), "happy")
+                if self.conv.get("interrupted") or self.conv.get("paused"):
+                    self.conv["offer"] = {"kind": "continue", "at": time.time()}  # "Shall we continue?" - yes: the step again
+                    self.say(self._p("continue_q"), "happy", offer="continue")
+                else:
+                    self.say(lesson_board.phrase(self.state.get("lang", "en"), "go_on"), "happy")
         elif self.state.get("after") and lesson_board.intent(text) == "next" and self.state["after"].get("next"):
             self.teach("next")
         elif not lesson and lesson_board.wants_lesson(text) and self._lesson_named(text) != "":
@@ -490,7 +731,7 @@ class TeacherEngine:
         elif awaiting and (text.endswith("?") or QUESTION_START.match(text)) and not DONT_KNOW.search(text):
             self.chat(text, lang)  # a question instead of an answer: help, then repeat the pending question
             q = self.state["questions"][self.state["q_index"]]
-            self.say(f"Now, back to our question: {q['question']}", "encouraging", kind="teacher_response")
+            self.say(self._p("back_to_question", q=self._question_text(q)), "encouraging", kind="teacher_response")
             self.out.append(expression("listening"))
         elif awaiting:
             self.answer(text, lang)

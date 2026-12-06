@@ -30,6 +30,9 @@ from ..board import handwriting, math_practice
 from ..speech.language import code_switching
 from ..teaching import student_engine
 from ..teaching.teacher import TeacherEngine, expression
+from ..conversation import intents as conv_intents
+from ..conversation.language import LanguageManager, describe as describe_language
+from ..conversation.orchestrator import ConversationOrchestrator
 from . import protocol
 
 try:  # the Pipecat voice pipeline (MABCAT_VOICE_PIPELINE=pipecat, the default) when Pipecat is installed
@@ -40,6 +43,7 @@ except ImportError:  # pragma: no cover - Pipecat missing: the classic pipeline 
 log = logging.getLogger("mabcat.ws")
 router = APIRouter()
 AUTH_TIMEOUT = 10
+FALSE_INTERRUPT_S = float(__import__("os").environ.get("MABCAT_FALSE_INTERRUPT_S", "2.5"))
 
 
 def _status_event(device_id, online):
@@ -102,6 +106,8 @@ class Conn:
         self.board = None          # math_practice.MathPractice while the board is open
         self.features = set()      # what the client can show, e.g. {"board", "teach"}
         self.is_robot = False      # signed in with the device token (the robot itself, not a console)
+        self.langs = None          # conversation LanguageManager (the language Mab Cat listens and speaks in)
+        self.interrupt_info = None # what Mab Cat had not said yet when the child talked over her
         self.last_activity = time.time()
         self.closed = False
 
@@ -181,7 +187,10 @@ def _run_teacher(session_id, method, *args):
             return [{"type": "error", "code": "session_not_active", "message": "Start a session first"}]
         st = db.get(Student, s.student_id)
         engine = TeacherEngine(db, s, st)
-        out = getattr(engine, method)(*args)
+        if method.startswith("conv."):  # the conversation layer in front of the teacher
+            out = getattr(ConversationOrchestrator(engine), method[5:])(*args)
+        else:
+            out = getattr(engine, method)(*args)
         now = utcnow()
         last = s.state.get("_last") if isinstance(s.state, dict) else None
         s.active_seconds += 30 if not last else min(120, max(0, int(now.timestamp() - last)))
@@ -198,7 +207,9 @@ async def deliver(conn, messages, language="en"):
     """Send teacher messages, then stream TTS for the spoken ones (cancellable)."""
     spoken = []
     for m in messages:
-        if m.get("type") in SPOKEN and m.get("text"):
+        if str(m.get("type", "")).startswith("_"):
+            continue  # instructions for this module, not for the client
+        if m.get("type") in SPOKEN and m.get("text") and not m.get("silent"):
             m["audio_status"] = "generating" if conn.tts_enabled else "disabled"
             spoken.append(m)
         await conn.send(m)
@@ -234,6 +245,9 @@ async def _start_voice(conn):
             db.expunge(st)
     conn.voice = await pipecat_session.VoiceSession(conn, st, language=getattr(conn, "language", None),
                                                     on_final=_make_on_final(conn, True)).start()
+    conn.voice.choose_language = conn.langs.stt_language if conn.langs else None
+    conn.voice.on_interrupt = lambda reason, played_ms=None: _note_interrupt(conn, reason, played_ms)
+    conn.voice.on_no_speech = lambda: _on_no_speech(conn)
 
 
 async def _stop_voice(conn):
@@ -393,21 +407,23 @@ async def _teach_message(conn, msg):
         conn.session_id, conn.student_id = info["id"], msg.get("student_id") or conn.student_id
         conn.tts_enabled = msg.get("tts", True) is not False
         conn.tts_rate = int(msg.get("tts_sample_rate", 16000))
-        conn.language = msg.get("language") or info["language"]
+        asked = languages.base(msg.get("language")) if msg.get("language") not in (None, "", "auto") else None
+        conn.language = asked if asked in languages.LANGUAGES else (languages.base(info["language"]) or "en")
+        conn.langs = LanguageManager(conn.language)
         conn.features = {str(f) for f in (msg.get("features") or [])}
         conn.board = None
+        conn.interrupt_info = None
         await conn.send({"type": "session_started", "session_id": conn.session_id, "student": info["student"],
-                         "next_lesson": info["next"], "voice_pipeline": "pipecat" if use_pipecat() else "classic"})
+                         "next_lesson": info["next"], "voice_pipeline": "pipecat" if use_pipecat() else "classic",
+                         "language": conn.language, "language_switch": conn.langs.policy})
         if use_pipecat():
             await _start_voice(conn)
+        # greeting by name and time of day, with the lesson to continue or the next one
+        out = await asyncio.to_thread(_run_teacher, conn.session_id, "conv.start", conn.language, conn.langs.to_state(),
+                                      not msg.get("node_id"))
         if msg.get("node_id"):
-            await deliver(conn, await asyncio.to_thread(_run_teacher, conn.session_id, "start_lesson", msg["node_id"]),
-                          conn.language)
-        else:
-            await deliver(conn, [expression("happy"), {"type": "teacher_response", "session_id": conn.session_id,
-                                                       "text": f"Hi {info['student']}! I'm Mab Cat. What would you like to learn today?",
-                                                       "emotion": "happy", "engine": "system", "sources": []}],
-                          conn.language)
+            out = await asyncio.to_thread(_run_teacher, conn.session_id, "start_lesson", msg["node_id"])
+        await deliver(conn, out, conn.language)
         return
     if t in ("robot_expression", "ear_move"):
         cmd = protocol.robot_command(msg)
@@ -423,6 +439,13 @@ async def _teach_message(conn, msg):
     if t == "interrupt":
         await _stop_speaking(conn)
         await conn.send(expression("listening"))
+        await _note_interrupt(conn, str(msg.get("reason") or "touch")[:20], msg.get("played_ms"))
+        return
+    if t == "standby":  # the robot rests: only speech with the wake phrase ("Hey Mab Cat") is answered
+        on = bool(msg.get("on", True))
+        if conn.voice:
+            conn.voice.standby = on
+        await conn.send({"type": "standby", "on": on, "session_id": conn.session_id})
         return
     if not conn.session_id:
         await conn.error("no_session", "Send session_start first")
@@ -430,8 +453,10 @@ async def _teach_message(conn, msg):
     if t == "start_lesson":
         await _start_lesson(conn, msg.get("node_id"), bool(msg.get("course")))
     elif t in TEACH_ACTIONS:
-        await _stop_speaking(conn)
-        out = await asyncio.to_thread(_run_teacher, conn.session_id, "teach", TEACH_ACTIONS[t], msg.get("step"))
+        auto = bool(msg.get("auto"))  # the screen's step timer, not a tap: held while the lesson waits
+        if not auto:
+            await _stop_speaking(conn)
+        out = await asyncio.to_thread(_run_teacher, conn.session_id, "teach", TEACH_ACTIONS[t], msg.get("step"), auto)
         await deliver(conn, out, getattr(conn, "language", "en"))
     elif t in ("student_message", "student_answer"):
         text = msg.get("text") or ""
@@ -441,12 +466,15 @@ async def _teach_message(conn, msg):
             await conn.error("empty_message", "text is required")
             return
         await _stop_speaking(conn)  # the student spoke → stop talking
-        if await _board_text(conn, text, msg.get("input", "text"), msg.get("language")):
+        if t == "student_answer":  # an answer button / answer field: straight to the answer flow
+            if await _board_text(conn, text, msg.get("input", "text"), msg.get("language")):
+                return
+            out = await asyncio.to_thread(_run_teacher, conn.session_id, "student_message", text[:2000],
+                                          msg.get("language"), {"input": msg.get("input", "text")})
+            await _board_from_teacher(conn, out)
+            await deliver(conn, out, getattr(conn, "language", "en"))
             return
-        out = await asyncio.to_thread(_run_teacher, conn.session_id, "student_message", text[:2000], msg.get("language"),
-                                      {"input": msg.get("input", "text")})
-        await _board_from_teacher(conn, out)
-        await deliver(conn, out, msg.get("language") or getattr(conn, "language", "en"))
+        await _student_said(conn, text, msg.get("input", "text"), msg.get("language"))
     elif t == "tts_request":
         await deliver(conn, [{"type": "teacher_response", "session_id": conn.session_id, "text": str(msg.get("text", ""))[:1000],
                               "emotion": "speaking", "engine": "tts-test", "sources": []}], msg.get("language", "en"))
@@ -513,6 +541,88 @@ def _lesson_on_board(session_id):
         return state.get("mode") == "lesson" and state.get("phase") in ("teaching", "awaiting_answer")
 
 
+async def _student_said(conn, text, input_kind="text", language=None, meta=None, lid=(None, None)):
+    """Words from the child, typed or transcribed: the wake phrase, the conversation language, the math board,
+    then the conversation orchestrator (which hands lessons, answers and questions to the AI teacher)."""
+    meta = meta or {"input": input_kind}
+    woke, rest = conv_intents.strip_wake(text)
+    if woke:
+        if not rest.strip():
+            await deliver(conn, await asyncio.to_thread(_run_teacher, conn.session_id, "conv.wake"), conn.language)
+            return
+        text = rest
+    if conn.langs:
+        sw = conn.langs.observe(text, *(lid or (None, None)))
+        if sw:
+            await _switch_language(conn, sw)
+            if sw["explicit"] and len(text.split()) <= 8:
+                return  # "Can we speak in Malayalam?" is all they said
+    if conn.board or math_practice.parse_problem(text):
+        if await _board_text(conn, text, input_kind, language, allow_start=False):
+            return
+    out = await asyncio.to_thread(_run_teacher, conn.session_id, "conv.handle", text[:2000], language, meta,
+                                  {"board": conn.board is not None, "features": sorted(conn.features)})
+    actions = [m for m in out if m.get("type") == "_do"]
+    await _board_from_teacher(conn, out)
+    await deliver(conn, out, conn.language)
+    for a in actions:
+        if a["action"] == "math_practice":
+            await _board_start(conn, language=conn.language)
+        elif a["action"] == "end_session":
+            spoken = " ".join(m.get("text", "") for m in out if m.get("type") == "teacher_response")
+            conn.end_task = asyncio.create_task(_end_session_later(conn, spoken))
+
+
+async def _end_session_later(conn, spoken):
+    """After "bye": let her finish saying goodbye, then end the session."""
+    if conn.tts_enabled:
+        await asyncio.sleep(min(8.0, 1.0 + len(spoken) / 14))
+    if conn.session_id and not conn.closed:
+        await _end_session(conn)
+
+
+async def _switch_language(conn, sw):
+    """Speech-to-text routing, the teacher's reply language, the voice and the lesson's explanation language
+    change together; the lesson and its step stay."""
+    lang = sw["language"]
+    await _stop_speaking(conn)
+    if not sw.get("same"):
+        conn.language = lang
+        if conn.voice:
+            conn.voice.set_language(lang)
+        if conn.board:
+            conn.board.language = lang
+        await conn.send({"type": "language_changed", "session_id": conn.session_id, **describe_language(lang),
+                         "reason": sw["reason"], "explicit": bool(sw["explicit"])})
+    out = await asyncio.to_thread(_run_teacher, conn.session_id, "set_language", lang, conn.langs.to_state(),
+                                  bool(sw.get("same")))
+    await deliver(conn, out, lang)
+
+
+async def _note_interrupt(conn, reason, played_ms=None):
+    """The child talked over Mab Cat (voice) or tapped her (touch): remember what was left unsaid and which
+    lesson step was interrupted. The lesson then waits for "continue" (its step timer is held)."""
+    remaining = conn.voice.remaining(played_ms) if conn.voice else []
+    conn.interrupt_info = {"at": time.time(), "reason": reason, "remaining": remaining}
+    if conn.session_id:
+        await asyncio.to_thread(_run_teacher, conn.session_id, "conv.interrupted",
+                                {"reason": reason, "unsaid": " ".join(remaining)[:600]})
+    await conn.send({"type": "interrupt_ack", "session_id": conn.session_id, "reason": reason,
+                     "unsaid_sentences": len(remaining)})
+
+
+async def _on_no_speech(conn):
+    """Nothing was said after an interruption (a cough, a door, her own echo): she goes on where she stopped."""
+    info, conn.interrupt_info = conn.interrupt_info, None
+    if not info or not info["remaining"] or time.time() - info["at"] > FALSE_INTERRUPT_S or not conn.session_id:
+        return
+    await asyncio.to_thread(_run_teacher, conn.session_id, "conv.clear_interrupt")
+    await conn.send({"type": "speech_resumed", "session_id": conn.session_id, "reason": "false_interruption",
+                     "sentences": len(info["remaining"])})
+    if conn.voice:
+        await conn.voice.speak(" ".join(info["remaining"]), conn.language)
+
+
 async def _end_session(conn):
     with session_scope() as db:
         s = db.get(TeachingSession, conn.session_id)
@@ -536,15 +646,13 @@ def _make_on_final(conn, forward):
             await conn.send({"type": "processing_status", "status": "no_teaching_session",
                              "message": "Transcript not sent to the AI teacher: no active teaching session"})
             return
+        target.interrupt_info = None  # real words: not a false interruption
         await target.send({"type": "student_transcript", "session_id": target.session_id, "text": ev["text"],
                            "language": ev["language"], "provider": ev["provider"]})
-        if await _board_text(target, ev["text"], "voice", ev.get("language")):
-            return
-        out = await asyncio.to_thread(_run_teacher, target.session_id, "student_message", ev["text"], ev["language"],
-                                      {"input": "voice", "stt_provider": ev["provider"], "stt_model": ev.get("model"),
-                                       "utterance_id": ev["utterance_id"]})
-        await _board_from_teacher(target, out)
-        await deliver(target, out, (ev["language"] or "en").split("-")[0])
+        lid = ev.get("lid") or {}
+        await _student_said(target, ev["text"], "voice", ev.get("language"),
+                            {"input": "voice", "stt_provider": ev["provider"], "stt_model": ev.get("model"),
+                             "utterance_id": ev["utterance_id"]}, (lid.get("language"), lid.get("probability")))
     return on_final
 
 
@@ -727,7 +835,7 @@ async def _board_close(conn, reason):
     await deliver(conn, _board_say(conn, b.say("stop"), "happy"), b.language)
 
 
-async def _board_text(conn, text, input_kind="text", language=None):
+async def _board_text(conn, text, input_kind="text", language=None, allow_start=True):
     """Typed or spoken words for the board. Returns True when the board handled them:
     - a problem is open: an answer ("7", "4 plus 3 is 7"), yes/no for "Did you write 7?", "stop";
       reading the problem aloud ("4 plus 3...") is thinking, not an answer: Mab Cat waits;
@@ -759,7 +867,7 @@ async def _board_text(conn, text, input_kind="text", language=None):
     if asked and (not b or (b.single and b.problem and b.problem.solved)):
         await _board_problem(conn, *asked, language=_reply_language(conn, text, language))
         return True
-    if not b and math_practice.wants_math(text):
+    if allow_start and not b and math_practice.wants_math(text):
         await _board_start(conn, language=_reply_language(conn, text, language))
         return True
     return False
@@ -796,11 +904,14 @@ async def _start_audio(conn, msg, forward):
         db.expunge(st)
 
     on_final = _make_on_final(conn, forward)
+    target = conn if conn.kind == "teach" else hub.teaching_session(conn.device_id)
 
     conn.audio = AudioSession(conn.send, conn.device_id, st, sample_rate=msg.get("sample_rate", 16000),
                               channels=msg.get("channels", 1), audio_format=msg.get("audio_format", "pcm_s16le"),
                               language=msg.get("language", "auto"), provider=msg.get("provider"), on_final=on_final,
                               session_id=msg.get("session_id"))
+    if target and target.langs:
+        conn.audio.choose = target.langs.stt_language  # transcribe in the conversation language
     await conn.send({"type": "session_ready" if conn.kind == "audio" else "audio_ready", "session_id": conn.audio.id,
                      "stream_id": int(msg.get("stream_id", 0)), "sample_rate_in": conn.audio.sr,
                      "internal_format": "pcm_s16le 16 kHz mono", "vad": conn.audio.vad.name,

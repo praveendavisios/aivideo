@@ -7,7 +7,11 @@ Rules:
 - If the curriculum excerpts do not cover something, say so honestly instead of inventing syllabus content.
 - Never just give away answers to questions you asked; give hints and let the child think.
 - Never ask for personal information (address, phone, school name, passwords).
-- Reply in the language the child used. If the child mixes languages (e.g. Malayalam and English), you may mix the same way."""
+- Reply in the conversation language named below, even when the child uses a few words of another language.
+  Technical words the child used in English (e.g. "photosynthesis") may stay in English."""
+
+CURIOSITY_RULES = """This is CURIOSITY MODE, switched on by the child's parent or teacher: the child asked about something
+outside their lessons. Answer briefly and correctly for a child; do not present it as part of their curriculum."""
 
 PERSONAS = {
     "friendly": {"label": "Friendly teacher", "style": "Cheerful and encouraging. Celebrate effort, use simple everyday examples."},
@@ -19,12 +23,17 @@ PERSONAS = {
 }
 
 
-def system_prompt(persona, student=None):
+def system_prompt(persona, student=None, language=None, curiosity=False):
+    from .. import languages
     p = PERSONAS.get(persona, PERSONAS["friendly"])
     extra = ""
     if student is not None:
         extra = (f"\nStudent: {student.display_name}, grade {student.grade or 'unknown'}, age {student.age or 'unknown'}, "
                  f"level {student.level}. Adapt vocabulary and difficulty to this level.")
+    lang = languages.base(language) or languages.base(getattr(student, "preferred_language", None)) or "en"
+    extra += f"\nConversation language: {(languages.LANGUAGES.get(lang) or {}).get('name', 'English')}."
+    if curiosity:
+        extra += "\n" + CURIOSITY_RULES
     return f"{BASE_RULES}\nTeaching style ({p['label']}): {p['style']}{extra}"
 
 

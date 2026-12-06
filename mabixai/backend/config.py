@@ -86,6 +86,9 @@ class Settings:
     #   pipecat  Pipecat pipeline: Silero VAD -> STT router -> AI teacher -> TTS, with interruptions
     #   classic  the original hand-written pipeline (speech/session_manager.py)
     VOICE_PIPELINE = (os.environ.get("MABCAT_VOICE_PIPELINE") or "pipecat").lower()
+    # faster-whisper language ID on each utterance, so a request in another language is understood
+    # ("Can we speak in Malayalam?" while English is on). Needs faster-whisper loaded; 0 turns it off.
+    VOICE_LID = (os.environ.get("MABCAT_VOICE_LID") or "1") not in ("0", "false", "off")
     VAD_STOP_SECS = float(os.environ.get("MABCAT_VAD_STOP_SECS", "0.8"))  # silence that ends the child's turn
 
     # Conversation & data retention

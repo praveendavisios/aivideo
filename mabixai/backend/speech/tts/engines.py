@@ -49,6 +49,24 @@ def sentences(text, max_len=220):
     return out
 
 
+FIRST_CLAUSE_MIN = int(os.environ.get("MABCAT_TTS_FIRST_CLAUSE", "70"))  # 0: off
+CLAUSE_RE = re.compile(r"[,;:]\s+|\s+[-–]\s+|،\s*")
+
+
+def first_clause(parts, min_len=None):
+    """Split a long FIRST sentence at its first clause break (comma, semicolon, dash) so its audio is ready
+    sooner; later sentences are synthesised while the first one plays. "Last time we learned addition, and
+    today we will learn subtraction." -> ["Last time we learned addition,", "and today we will ..."]."""
+    min_len = FIRST_CLAUSE_MIN if min_len is None else min_len
+    if not parts or not min_len or len(parts[0]) < min_len:
+        return list(parts)
+    first = parts[0]
+    for m in CLAUSE_RE.finditer(first):
+        if 18 <= m.start() <= len(first) - 18:
+            return [first[:m.end()].strip(), first[m.end():].strip()] + list(parts[1:])
+    return list(parts)
+
+
 class TTSUnavailable(RuntimeError):
     pass
 
@@ -266,5 +284,5 @@ def synth(sentence, lang, prefer=None, out_rate=16000):
 
 def synthesize_stream(text, lang="en", prefer=None, out_rate=16000):
     """Yield dicts {pcm: bytes (s16le @ out_rate), sample_rate, engine, voice, text, language} per sentence."""
-    for s in sentences(text):
+    for s in first_clause(sentences(text)):
         yield synth(s, sentence_language(s, lang), prefer, out_rate)

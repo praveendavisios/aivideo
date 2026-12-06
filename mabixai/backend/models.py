@@ -69,6 +69,9 @@ class Student(TimestampMixin, Base):
     daily_limit_minutes: Mapped[int] = mapped_column(Integer, default=60)
     level: Mapped[str] = mapped_column(String(20), default="beginner")
     center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    # Curiosity mode: questions outside the assigned curricula get a short general answer, announced as
+    # such. Off unless a parent or teacher switches it on (PUT /students/{id}/curiosity, audited).
+    curiosity_mode: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
 
 
 class ClassGroup(TimestampMixin, Base):

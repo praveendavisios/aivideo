@@ -39,12 +39,15 @@ from pipecat.workers.runner import WorkerRunner
 
 from ..api import protocol
 from ..config import settings
+from ..conversation.intents import strip_wake
 from ..speech.audio import preprocessing as pp
 from ..speech.session_manager import transcribe_utterance
 from ..speech.tts import engines
 
 log = logging.getLogger("mabcat.voice")
 TTS_FRAME_BYTES = 4096  # 128 ms at 16 kHz, as before
+PREBUFFER_MS = 300      # the robot buffers this much before it starts playing
+NOISE_WORDS = {"", "uh", "um", "hmm", "hm", "mm", "mmm", "ah", "oh", "huh", "ha", "eh", "uhh", "umm"}
 
 
 @dataclass
@@ -78,12 +81,27 @@ class MabCatSTT(SegmentedSTTService):
         v.utt_n += 1
         uid = f"{v.id}-u{v.utt_n}"
         samples = pp.pcm_to_float(audio, "pcm_s16le", 1)
-        event = await transcribe_utterance(samples, session_id=v.id, uid=uid, language=v.stt_language,
-                                           student=v.student, provider=v.provider, emit=v.emit)
-        if event is None:
-            return
+        if v.standby:  # resting: only the wake phrase counts; nothing is stored, shown or taught from
+            event = await transcribe_utterance(samples, session_id=v.id, uid=uid, language=v.stt_language,
+                                               student=v.student, provider=v.provider, emit=None,
+                                               choose=v.choose_language, store=False)
+            woke = bool(event and strip_wake(event["text"])[0])
+            if not woke:
+                await v.emit({"type": "standby_ignored", "session_id": v.id, "utterance_id": uid})
+                return
+            v.standby = False
+            await v.emit({"type": "wake", "session_id": v.id, "utterance_id": uid})
+        else:
+            event = await transcribe_utterance(samples, session_id=v.id, uid=uid, language=v.stt_language,
+                                               student=v.student, provider=v.provider, emit=v.emit,
+                                               choose=v.choose_language)
+        if event is None or event["text"].strip().lower().strip(".,!?") in NOISE_WORDS:
+            if v.on_no_speech:
+                v.spawn(v.on_no_speech())  # nothing was said: maybe a false interruption
+            if event is None:
+                return
         await v.emit(event)
-        if event["text"]:
+        if event["text"] and event["text"].strip().lower().strip(".,!?") not in NOISE_WORDS:
             yield TranscriptionFrame(text=event["text"], user_id=v.student_id or "", timestamp=str(time.time()),
                                      result=event)
 
@@ -99,13 +117,18 @@ class TeacherBridge(FrameProcessor):
         await super().process_frame(frame, direction)
         v = self.voice
         if isinstance(frame, VADUserStartedSpeakingFrame):
-            await v.emit({"type": "speech_detected", "session_id": v.id, "utterance_id": f"{v.id}-u{v.utt_n + 1}"})
+            if not v.standby:
+                await v.emit({"type": "speech_detected", "session_id": v.id, "utterance_id": f"{v.id}-u{v.utt_n + 1}"})
             if v.robot_speaking:  # the child talks over Mab Cat: stop talking and listen
                 v.robot_speaking = False
                 await v.emit({"type": "stop_speaking", "session_id": v.id, "reason": "student_interrupted"})
                 await self.broadcast_interruption()
+                if v.on_interrupt:
+                    v.spawn(v.on_interrupt("voice"))
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
-            await v.emit({"type": "processing_status", "session_id": v.id, "status": "transcribing"})
+            v.speech_end_t = time.perf_counter()
+            if not v.standby:
+                await v.emit({"type": "processing_status", "session_id": v.id, "status": "transcribing"})
         elif isinstance(frame, TranscriptionFrame):
             if v.on_final and frame.result:
                 v.spawn(v.on_final(frame.result))  # the teacher runs beside the pipeline; its reply comes back via speak()
@@ -125,13 +148,19 @@ class MabCatTTS(TTSService):
         return False
 
     async def run_tts(self, text, context_id):
-        for sentence in engines.sentences(text):
-            lang = engines.sentence_language(sentence, self.voice.language)
+        v = self.voice
+        parts = engines.first_clause(engines.sentences(text))  # a short first piece: she starts talking sooner
+        v.current = {"sentences": parts, "ms": [], "text_t": time.perf_counter(), "first_ms": None}
+        for sentence in parts:
+            lang = engines.sentence_language(sentence, v.language)
             try:
                 part = await asyncio.to_thread(engines.synth, sentence, lang, None, None)
             except engines.TTSUnavailable as exc:
                 yield ErrorFrame(error=str(exc))
                 return
+            v.current["ms"].append(len(part["pcm"]) / 2 / part["sample_rate"] * 1000)
+            if v.current["first_ms"] is None:
+                v.current["first_ms"] = round((time.perf_counter() - v.current["text_t"]) * 1000)
             yield SentenceFrame(text=sentence, language=part["language"], engine=part["engine"],
                                 voice=part["voice"], approximate=part["approximate"])
             yield TTSAudioRawFrame(audio=part["pcm"], sample_rate=part["sample_rate"], num_channels=1,
@@ -147,11 +176,14 @@ class ClientAudioOut(FrameProcessor):
         self.stream = None
         self.seq = 0
         self.pending = b""
+        self.first = False
 
     async def _start(self):
         v = self.voice
         v.conn.tts_stream += 1
         self.stream, self.seq, self.pending = v.conn.tts_stream, 0, b""
+        self.first = True
+        v.stream_t0 = time.time()
         await v.conn.send({"type": "tts_audio_start", "stream_id": self.stream, "format": "pcm_s16le",
                            "sample_rate": v.out_rate, "channels": 1, "engine": "pipecat",
                            "session_id": v.conn.session_id})
@@ -185,9 +217,20 @@ class ClientAudioOut(FrameProcessor):
         elif isinstance(frame, SentenceFrame):
             if self.stream is None:
                 await self._start()
-            await v.conn.send({"type": "tts_sentence", "stream_id": self.stream, "text": frame.text,
-                               "language": frame.language, "engine": frame.engine, "voice": frame.voice,
-                               "approximate": frame.approximate})
+            msg = {"type": "tts_sentence", "stream_id": self.stream, "text": frame.text, "language": frame.language,
+                   "engine": frame.engine, "voice": frame.voice, "approximate": frame.approximate}
+            if self.first:  # the first sound of this reply: how long it took
+                self.first = False
+                latency = {}
+                if v.current and v.current.get("first_ms") is not None:
+                    latency["first_audio_ms"] = v.current["first_ms"]  # teacher text -> first audio synthesised
+                if v.speech_end_t:  # child stopped talking -> first audio (end of turn + STT + teacher + TTS)
+                    latency["since_speech_end_ms"] = round((time.perf_counter() - v.speech_end_t) * 1000)
+                    v.speech_end_t = None
+                if latency:
+                    msg["latency"] = latency
+                    v.latencies.append(latency)
+            await v.conn.send(msg)
         elif isinstance(frame, TTSAudioRawFrame):
             if self.stream is None:
                 await self._start()
@@ -222,6 +265,14 @@ class VoiceSession:
         self.emit = emit or conn.send
         self.out_rate = conn.tts_rate
         self.robot_speaking = False
+        self.standby = False        # resting: only the wake phrase is listened for
+        self.choose_language = None # LanguageManager.stt_language: which language to transcribe in
+        self.on_interrupt = None    # async (reason, played_ms=None): the child talked over Mab Cat
+        self.on_no_speech = None    # async (): an utterance with no words (cough, noise)
+        self.current = None         # what is being said: sentences and their lengths (ms)
+        self.stream_t0 = None       # when the current speech stream started (wall clock)
+        self.speech_end_t = None    # when the child last stopped talking (for latency)
+        self.latencies = []         # first-audio latencies of this session (reported in stats)
         self.utt_n = 0
         self.last_seq = -1
         self.dropped = 0
@@ -321,9 +372,27 @@ class VoiceSession:
         if self.worker:
             await self.worker.queue_frame(InterruptionFrame())
 
+    def remaining(self, played_ms=None):
+        """The sentences not yet heard when she was interrupted: from the one being played. played_ms is what
+        the robot reports; without it, the time since the stream started minus the robot's pre-buffer."""
+        cur = self.current
+        if not cur or not cur.get("sentences"):
+            return []
+        if played_ms is None:
+            if not self.stream_t0:
+                return list(cur["sentences"])
+            played_ms = (time.time() - self.stream_t0) * 1000 - PREBUFFER_MS
+        end = 0.0
+        for i, ms in enumerate(cur["ms"]):
+            end += ms
+            if end > float(played_ms):
+                return list(cur["sentences"][i:])
+        return list(cur["sentences"][len(cur["ms"]):])  # not synthesised yet
+
     def stats(self):
         return {"session_id": self.id, "seconds": round(time.time() - self.started, 1), "bytes": self.bytes_in,
-                "utterances": self.utt_n, "dropped_chunks": self.dropped, "vad": "silero (pipecat)"}
+                "utterances": self.utt_n, "dropped_chunks": self.dropped, "vad": "silero (pipecat)",
+                "latency": self.latencies[-20:]}
 
 
 def available():

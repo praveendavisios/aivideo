@@ -3,8 +3,10 @@
    writes the words on the whiteboard one after another, marks the key words with a highlighter and says
    them. When she has finished speaking the board asks for the next step by itself (Auto), or the child
    taps Next. The lesson's questions come on the board too, then a done screen with stars.
-   In: teach_show / teach_close / quiz_question / answer_evaluation. Out: teach_next / teach_back /
-   teach_repeat / teach_close, each with the step on screen (docs/mabcat/WEBSOCKET_PROTOCOL.md). */
+   In: teach_show / teach_close / quiz_question / answer_evaluation / teach_held. Out: teach_next / teach_back /
+   teach_repeat / teach_close, each with the step on screen; the Auto timer's teach_next carries auto: true,
+   so the server can hold the lesson while the child said "wait" or interrupted Mab Cat
+   (docs/mabcat/WEBSOCKET_PROTOCOL.md). */
 const Lesson = (() => {
   const KIND = {
     title: ['📖', 'Today'], explain: ['🧑‍🏫', "Let's learn"], words: ['🔤', 'New words'], example: ['💡', 'Example'],
@@ -163,10 +165,16 @@ const Lesson = (() => {
 
   /* ---------- moving on ---------- */
   function act(type) { if (cur && cur.kind !== 'done') { clearInterval(timer); send({ type, step: cur.step }); } }
-  function next() {
+  function next(byTimer) {
     if (!cur) return;
     clearInterval(timer);
-    send({ type: 'teach_next', step: cur.step });
+    send(byTimer === true ? { type: 'teach_next', step: cur.step, auto: true } : { type: 'teach_next', step: cur.step });
+  }
+  /** The server held the lesson (paused, or interrupted): wait for "continue" or a tap on Next. */
+  function held(m) {
+    clearInterval(timer);
+    if (root) $l('#lHint').textContent = m && m.reason === 'paused' ? '⏸ Waiting — say "continue" or tap Next'
+      : '✋ Waiting — say "continue" or tap Next';
   }
   /** Mab Cat's voice for this step: start / end (tts_audio_start / tts_audio_end). */
   function speech(state) { if (state === 'start') { spoke = true; quietSince = 0; } }
@@ -186,7 +194,7 @@ const Lesson = (() => {
       if (spoke) ready = now - quietSince > (cur.kind === 'done' ? DONE_MS : QUIET_MS);
       else if (ttsOn()) ready = waited > Math.max(readMs, 20000);  // no voice came: don't wait for ever
       else ready = waited > readMs;
-      if (ready && waited > writeMs) next();
+      if (ready && waited > writeMs) next(true);
     }, 250);
   }
 
@@ -196,6 +204,6 @@ const Lesson = (() => {
     $l('#lMic').classList.toggle('off', rms == null);
     $l('#lLevel').style.width = rms == null ? '0' : Math.min(100, rms * 400) + '%';
   }
-  return { mount, show, ask, evaluated, close, speech, setExpression, setLevel,
+  return { mount, show, ask, evaluated, close, speech, setExpression, setLevel, held,
     get active() { return !!cur; }, get quizOn() { return !!quiz; } };
 })();

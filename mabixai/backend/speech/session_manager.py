@@ -21,6 +21,7 @@ import numpy as np
 from ..config import settings
 from .audio import noise_reduction, preprocessing as pp, recorder, segmentation, vad as vadmod
 from .providers.base import ProviderUnavailable
+from .language.detection import audio_lid
 from .router import get_router, normalise_text, route_language
 
 log = logging.getLogger("mabcat.stt.session")
@@ -135,7 +136,8 @@ class AudioSession:
             return
         self.final_ids.add(uid)
         event = await transcribe_utterance(audio, session_id=self.id, uid=uid, language=self.language,
-                                           student=self.student, provider=self.provider, emit=self.emit)
+                                           student=self.student, provider=self.provider, emit=self.emit,
+                                           choose=getattr(self, "choose", None))
         if not event:
             return
         await self.emit(event)
@@ -162,14 +164,25 @@ def route(language, student, audio):
     return lang, mixed, source
 
 
-async def transcribe_utterance(audio, *, session_id, uid, language, student, provider=None, emit=None):
+async def transcribe_utterance(audio, *, session_id, uid, language, student, provider=None, emit=None,
+                               choose=None, store=True):
     """One finished utterance (float32, 16 kHz) -> the final_transcript event. Shared by AudioSession and
-    the Pipecat pipeline (mabixai/backend/voice). On failure it emits transcription_error and returns None."""
+    the Pipecat pipeline (mabixai/backend/voice). On failure it emits transcription_error and returns None.
+
+    choose(lid, probability) -> language: the conversation's language manager decides which language to
+    transcribe in (the conversation language, unless the audio is clearly another launch language).
+    store=False: never recorded (standby audio checked only for the wake phrase)."""
     async def say(ev):
         if emit:
             await emit(ev)
     audio = noise_reduction.clean(audio, 16000, settings.NOISE_REDUCTION)
-    lang, mixed, source = route(language, student, audio)
+    lid = None
+    if choose is not None:
+        code, prob = (await asyncio.to_thread(audio_lid, audio)) if settings.VOICE_LID else (None, None)
+        lid = {"language": code, "probability": round(float(prob), 3) if prob is not None else None}
+        lang, mixed, source = choose(code, prob), None, "conversation"
+    else:
+        lang, mixed, source = route(language, student, audio)
     if lang != "auto":
         await say({"type": "language_detected", "session_id": session_id, "utterance_id": uid,
                    "language": lang, "source": source})
@@ -186,7 +199,8 @@ async def transcribe_utterance(audio, *, session_id, uid, language, student, pro
                    "code": "no_provider", "message": str(exc)})
         return None
     consent = bool(getattr(student, "consent_audio", False))
-    recorder.save(audio, session_id, uid, consent)
+    if store:
+        recorder.save(audio, session_id, uid, consent)
     text = normalise_text(t.text)
     event = {"type": "final_transcript", "session_id": session_id, "utterance_id": uid, "text": text,
              "language": t.details.get("transcript_language") or t.language, "provider_language": t.language,
@@ -195,6 +209,8 @@ async def transcribe_utterance(audio, *, session_id, uid, language, student, pro
              "rtf": t.rtf, "routing": {"reason": t.details.get("routing_reason"), "language_source": source,
                                        "fallback_from": t.details.get("fallback_from")},
              "code_switching": t.details.get("code_switching")}
+    if lid:
+        event["lid"] = lid
     if t.words:
         event["words"] = t.words
     return event

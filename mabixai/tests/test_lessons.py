@@ -71,6 +71,26 @@ def send(ws, **msg):
     ws.send_text(json.dumps(msg))
 
 
+def until(ws, pred, limit=400):
+    got = []
+    for _ in range(limit):
+        got += recv_until(ws, {"teacher_response", "quiz_question", "lesson_update", "teach_show"})[0]
+        if pred(got[-1]):
+            return got
+    raise AssertionError("never came")
+
+
+def solve_together(ws):
+    """After a hint: "I don't know" -> explained another way and asked again; again -> solved together;
+    the child says it back. The answer is never given before the third step."""
+    send(ws, type="student_answer", text="I don't know")
+    got = until(ws, lambda m: m.get("support") in ("again", "easier"))
+    assert not any(m.get("support") == "together" for m in got)
+    send(ws, type="student_answer", text="I don't know")
+    until(ws, lambda m: m.get("support") == "together")
+    send(ws, type="student_answer", text="okay")  # says it back
+
+
 def shown(ws):
     """The next step on the board, read through to what Mab Cat says with it."""
     got, _ = recv_until(ws, {"teacher_response"})
@@ -248,7 +268,8 @@ def test_lesson_taught_step_by_step_on_the_board(client, home):
             send(ws, type="student_answer", text="Sunlight, water and carbon dioxide")
             got, _ = recv_until(ws, {"answer_evaluation"})
             if not got[-1]["correct"]:
-                send(ws, type="student_answer", text="I don't know")  # second try: Mab Cat shows the answer
+                assert got[-1]["support"] == "hint"
+                solve_together(ws)
             got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
             if got[-1]["type"] == "lesson_update":
                 break
@@ -303,7 +324,7 @@ def test_course_mode_goes_on_to_the_next_lesson(client, home):
         for _ in range(20):
             send(ws, type="student_answer", text="I don't know")  # a hint first
             recv_until(ws, {"teacher_response"})
-            send(ws, type="student_answer", text="I don't know")  # then Mab Cat tells the answer
+            solve_together(ws)
             got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
             if got[-1]["type"] == "lesson_update":
                 break

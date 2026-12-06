@@ -1,0 +1,493 @@
+"""ConversationOrchestrator: what Mab Cat does with each thing the child says, before the AI teacher.
+
+It runs in the same worker thread and database transaction as TeacherEngine (websocket.py `_run_teacher`
+with a "conv." method) and keeps its own small state under the session's "conv" key:
+
+    language        the conversation language (LanguageManager; websocket.py switches it)
+    offer           what Mab Cat just offered and is waiting for a yes or no to:
+                      {"kind": "lesson", "node_id", "title"}   "Shall we learn subtraction?"
+                      {"kind": "resume", "session_id", ...}     "Shall we continue where we stopped?"
+                      {"kind": "continue"}                      "Shall we continue with our lesson?"
+                      {"kind": "math"}                          "Shall we practise sums?"
+    paused          the child said "wait": the lesson waits (the robot's step timer is ignored)
+    interrupted     the step that was being spoken when the child talked over Mab Cat
+    memory          which phrase variants were used last (so she does not repeat herself)
+
+Decisions are rules (intents.py). The lesson itself - which lesson, which step, which question, scores -
+only ever changes through TeacherEngine methods; no language model output changes it.
+
+Messages whose type starts with "_" are instructions for websocket.py (not sent to the client):
+    {"type": "_do", "action": "math_practice" | "end_session"}
+"""
+import datetime as dt
+import logging
+import os
+import re
+import time
+
+from sqlalchemy import select
+
+from ..db import utcnow
+from ..models import Curriculum, CurriculumNode, Progress, TeachingSession, Turn
+from ..curriculum import service
+from ..teaching import lesson_board, student_engine
+from ..teaching.teacher import expression
+from . import intents, phrases
+
+log = logging.getLogger("mabcat.conversation")
+
+RESUME_HOURS = float(os.environ.get("MABCAT_RESUME_HOURS", "12"))
+OFFER_TTL = float(os.environ.get("MABCAT_OFFER_TTL_S", "180"))
+LESSON_KEYS = ("mode", "phase", "node_id", "plan_id", "persona", "q_index", "attempts", "questions", "correct",
+               "difficulty", "course", "steps", "step", "lang", "steps_by", "image", "hints", "say_back", "greeted_step")
+SUBJECT_WORDS = {
+    "math": ("math", "maths", "mathematics", "arithmetic", "numeracy", "ഗണിത", "गणित", "கணித", "ಗಣಿತ", "గణిత"),
+    "science": ("science", "evs", "environment", "biology", "physics", "chemistry", "ശാസ്ത്ര", "विज्ञान", "அறிவியல்",
+                "ವಿಜ್ಞಾನ", "విజ్ఞాన"),
+    "english": ("english",), "malayalam": ("malayalam", "മലയാള"), "hindi": ("hindi", "हिंदी", "हिन्दी"),
+    "tamil": ("tamil", "தமிழ்"), "kannada": ("kannada", "ಕನ್ನಡ"), "telugu": ("telugu", "తెలుగు"),
+    "social": ("social", "history", "geography", "civics"), "computer": ("computer", "coding", "ict"),
+}
+SUBJECT_NAMES = {"math": "maths", "science": "science", "english": "English", "malayalam": "Malayalam", "hindi": "Hindi",
+                 "tamil": "Tamil", "kannada": "Kannada", "telugu": "Telugu", "social": "social studies",
+                 "computer": "computer"}
+
+
+def _tz():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(os.environ.get("MABCAT_TIMEZONE", "Asia/Kolkata"))
+    except Exception:  # pragma: no cover - no time zone data: UTC
+        return dt.timezone.utc
+
+
+def time_of_day(now=None):
+    h = (now or dt.datetime.now(_tz())).hour
+    return "good_morning" if 4 <= h < 12 else "good_afternoon" if 12 <= h < 17 else "good_evening"
+
+
+def _aware(t):
+    return t.replace(tzinfo=dt.timezone.utc) if t is not None and t.tzinfo is None else t
+
+
+class ConversationOrchestrator:
+    def __init__(self, engine):
+        self.e = engine
+        self.db, self.session, self.student = engine.db, engine.session, engine.student
+
+    # ---------------------------------------------------------------- state helpers
+    @property
+    def st(self):
+        return self.e.state
+
+    @property
+    def conv(self):
+        return self.e.state.setdefault("conv", {})
+
+    @property
+    def lang(self):
+        return self.conv.get("language") or self.student.preferred_language or "en"
+
+    def _p(self, key, **kw):
+        return phrases.pick(self.lang, key, self.conv.setdefault("memory", {}), name=self.student.display_name, **kw)
+
+    def say(self, text, emotion="happy", **extra):
+        return self.e.say(text, emotion, "conversation", **extra)
+
+    def _log_student(self, text, language, meta, intent):
+        self.db.add(Turn(session_id=self.session.id, role="student", text=text, language=language,
+                         meta={**(meta or {}), "intent": intent}))
+
+    def _done(self):
+        self.e._save()
+        return self.e.out
+
+    def _offer(self, offer):
+        self.conv["offer"] = {**offer, "at": time.time()}
+
+    def _live_offer(self):
+        """The pending offer; one not answered within OFFER_TTL seconds lapses ("continue" offers wait)."""
+        offer = self.conv.get("offer")
+        if offer and offer.get("kind") != "continue" and time.time() - float(offer.get("at") or 0) > OFFER_TTL:
+            self.conv.pop("offer", None)
+            return None
+        return offer
+
+    def _do(self, action, **kw):
+        self.e.out.append({"type": "_do", "action": action, **kw})
+
+    def _in_lesson(self):
+        return self.st.get("mode") == "lesson" and self.st.get("phase") in ("teaching", "awaiting_answer")
+
+    # ---------------------------------------------------------------- memory
+    def last_learned(self, subject=None):
+        """The lesson the child worked on most recently (title), optionally in one subject."""
+        rows = self.db.execute(select(Progress, CurriculumNode).join(CurriculumNode, CurriculumNode.id == Progress.node_id)
+                               .where(Progress.student_id == self.student.id)
+                               .order_by(Progress.updated_at.desc()).limit(20)).all()
+        allowed = set(self.e._curricula())
+        for p, n in rows:
+            if n.curriculum_id in allowed and (not subject or n.curriculum_id in self._subject_curricula(subject)):
+                return n.title
+        return None
+
+    def resumable(self):
+        """An unfinished lesson from an earlier session of this child (the connection dropped, or the robot was
+        switched off) in the last MABCAT_RESUME_HOURS hours, else None."""
+        since = utcnow() - dt.timedelta(hours=RESUME_HOURS)
+        rows = self.db.scalars(select(TeachingSession).where(TeachingSession.student_id == self.student.id,
+                                                             TeachingSession.id != self.session.id,
+                                                             TeachingSession.status == "active",  # not ended by "bye"
+                                                             TeachingSession.updated_at >= since)
+                               .order_by(TeachingSession.updated_at.desc()).limit(5)).all()
+        for s in rows:
+            state = s.state if isinstance(s.state, dict) else {}
+            if state.get("mode") == "lesson" and state.get("phase") in ("teaching", "awaiting_answer") \
+                    and not state.get("resumed_by") and state.get("node_id"):
+                node = self.db.get(CurriculumNode, state["node_id"])
+                if node and node.curriculum_id in self.e._curricula():
+                    return s, node
+        return None
+
+    # ---------------------------------------------------------------- session start / wake
+    def start(self, language, manager=None, greet=True):
+        """session_start: the conversation language (not "chosen" yet: lessons keep their curriculum's
+        language until the child asks for another), then the greeting."""
+        self.conv["language"] = language
+        if manager:
+            self.conv["lm"] = manager
+        return self.greet() if greet else self._done()
+
+    def wake(self):
+        """Only the wake phrase ("Hey Mab Cat"): she answers and listens."""
+        self.say(self._p("wake"), "happy")
+        return self._done()
+
+    def clear_interrupt(self):
+        """The interruption was a cough or a noise: carry on as if nothing happened."""
+        self.conv.pop("interrupted", None)
+        return self._done()
+
+    # ---------------------------------------------------------------- greeting
+    def greet(self):
+        """The first words of a session: the child's name, the time of day, and what to do now
+        (continue an unfinished lesson, or the next lesson after the last one)."""
+        hello = f"{self._p('hello')} {phrases.text(self.lang, time_of_day())}"
+        res = self.resumable()
+        if res:
+            s, node = res
+            self._offer({"kind": "resume", "session_id": s.id, "node_id": node.id, "title": node.title})
+            self.say(f"{hello} {self._p('resume_offer', title=node.title)}", "happy")
+            return self._done()
+        nxt = student_engine.next_node(self.db, self.student)
+        if not nxt:
+            self.say(f"{hello} {self._p('ready')}", "happy")
+            return self._done()
+        last = self.last_learned()
+        self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
+        line = self._p("last_next", last=last, next=nxt["title"]) if last and last != nxt["title"] else \
+            self._p("next_only", next=nxt["title"])
+        self.say(f"{hello} {line}", "happy", offer="lesson")
+        return self._done()
+
+    # ---------------------------------------------------------------- the entry point
+    def handle(self, text, language=None, meta=None, ctx=None):
+        """What the child said (typed or transcribed, wake phrase already removed)."""
+        text = (text or "").strip()
+        if not text:
+            return self.e.out
+        ctx = ctx or {}
+        offer = self._live_offer()
+        it = intents.classify(text, in_lesson=self._in_lesson(), phase=self.st.get("phase"), offer=bool(offer),
+                              paused=bool(self.conv.get("paused")))
+        name = it["intent"]
+        if self.st.get("say_back") and name in ("statement", "yes", "no"):
+            return self._pass(text, language, meta)  # the child repeats the answer we worked out together
+        if name in ("yes", "no"):
+            self.conv.pop("offer", None)
+            self._log_student(text, language, meta, name)
+            self.e.out.append(expression("thinking"))
+            return self._offer_answer(offer, name == "yes")
+        if offer and not (offer.get("kind") == "continue" and name in ("ask_question", "statement")):
+            self.conv.pop("offer", None)  # the conversation moved on
+        handler = getattr(self, "_i_" + name, None)
+        if handler is None:
+            return self._pass(text, language, meta)
+        return handler(text, language, meta, it, ctx)
+
+    def _pass(self, text, language, meta):
+        """To the AI teacher as before: answers, questions, chat, lesson commands."""
+        return self.e.student_message(text, language, meta)
+
+    # ---------------------------------------------------------------- offers
+    def _offer_answer(self, offer, yes):
+        kind = (offer or {}).get("kind")
+        if not yes:
+            if kind == "continue":
+                self.conv["paused"] = True
+                self.say(self._p("pause"), "happy")
+                self.e.out.append({"type": "lesson_paused", "session_id": self.session.id})
+            else:
+                if kind == "resume":
+                    self._close_old(offer.get("session_id"))
+                self.say(self._p("declined"), "happy")
+            return self._done()
+        if kind == "lesson":
+            self.st.pop("after", None)
+            return self.e.start_lesson(offer["node_id"], bool(offer.get("course")))
+        if kind == "resume":
+            return self.resume_from(offer["session_id"])
+        if kind == "continue":
+            return self.continue_lesson()
+        if kind == "math":
+            self._do("math_practice")
+            return self._done()
+        self.say(self._p("declined"), "happy")
+        return self._done()
+
+    # ---------------------------------------------------------------- intents
+    def _i_greeting(self, text, language, meta, it, ctx):
+        self._log_student(text, language, meta, "greeting")
+        if self._in_lesson():
+            self._offer({"kind": "continue"})
+            self.say(f"{self._p('hello')} {self._p('continue_q')}", "happy")
+            return self._done()
+        return self.greet()
+
+    def _i_start_learning(self, text, language, meta, it, ctx):
+        if self._in_lesson():
+            self._log_student(text, language, meta, "start_learning")
+            self.say(self._p("continue_lesson"), "happy")
+            return self.continue_lesson(lead=False)
+        after = self.st.get("after")
+        if after and after.get("next") and re.search(r"\bnext\b", text, re.I):
+            return self.e.student_message(text, language, meta)  # "next lesson" after the stars
+        named = self.e._lesson_named(text)
+        if named:
+            return self.e.student_message(text, language, meta)  # "teach me about leaves": that one now
+        self._log_student(text, language, meta, "start_learning")
+        nxt = student_engine.next_node(self.db, self.student)
+        if named == "":  # they named something that is not in their lessons
+            if nxt:
+                self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
+                self.say(self._p("topic_not_assigned", next=nxt["title"]), "thinking", in_curriculum=False)
+            else:
+                self.say(self._p("nothing_assigned"), "thinking", in_curriculum=False)
+            return self._done()
+        res = self.resumable()
+        if res:
+            s, node = res
+            self._offer({"kind": "resume", "session_id": s.id, "node_id": node.id, "title": node.title})
+            self.say(self._p("resume_offer", title=node.title), "happy")
+            return self._done()
+        if not nxt:
+            self.say(self._p("nothing_assigned"), "thinking")
+            return self._done()
+        self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
+        last = self.last_learned()
+        self.say(self._p("subject_offer", last=last, next=nxt["title"]) if last and last != nxt["title"] else
+                 self._p("subject_first", next=nxt["title"]), "happy", offer="lesson")
+        return self._done()
+
+    def _subject_curricula(self, subject):
+        words = SUBJECT_WORDS.get(subject, (subject,))
+        out = []
+        for cid in self.e._curricula():
+            c = self.db.get(Curriculum, cid)
+            blob = f"{c.subject or ''} {c.title or ''}".lower() if c else ""
+            if c and any(w in blob for w in words):
+                out.append(cid)
+        return out
+
+    def _next_in(self, cids):
+        done = {p.node_id: p for p in self.db.scalars(select(Progress).where(Progress.student_id == self.student.id))}
+        first = None
+        for cid in cids:
+            for n in service.leaf_nodes_in_order(self.db, cid):
+                first = first or n
+                p = done.get(n.id)
+                if not p or not p.completed:
+                    return n, False
+        return first, True
+
+    def _i_select_subject(self, text, language, meta, it, ctx):
+        subject = it.get("subject")
+        cids = self._subject_curricula(subject)
+        if not cids:
+            if self._in_lesson():
+                return self._pass(text, language, meta)  # the lesson goes on; no board over it
+            if subject == "math":
+                return self._pass_math(text, language, meta)
+            self._log_student(text, language, meta, "select_subject")
+            titles = [self.db.get(Curriculum, c).title for c in self.e._curricula()][:4]
+            if titles:
+                self.say(self._p("subject_none", subject=SUBJECT_NAMES.get(subject, subject), list=", ".join(titles)),
+                         "thinking", in_curriculum=False)
+            else:
+                self.say(self._p("nothing_assigned"), "thinking", in_curriculum=False)
+            return self._done()
+        self._log_student(text, language, meta, "select_subject")
+        node, all_done = self._next_in(cids)
+        if not node:
+            self.say(self._p("nothing_assigned"), "thinking")
+            return self._done()
+        self._offer({"kind": "lesson", "node_id": node.id, "title": node.title})
+        if all_done:
+            self.say(self._p("subject_done", subject=SUBJECT_NAMES.get(subject, subject), next=node.title), "happy")
+            return self._done()
+        last = self.last_learned(subject)
+        self.say(self._p("subject_offer", last=last, next=node.title) if last and last != node.title else
+                 self._p("subject_first", next=node.title), "happy", offer="lesson")
+        return self._done()
+
+    def _pass_math(self, text, language, meta):
+        """No maths curriculum assigned: the practice board ("let's do maths"), as before."""
+        self._log_student(text, language, meta, "select_subject")
+        self._do("math_practice")
+        return self._done()
+
+    def _i_pause_learning(self, text, language, meta, it, ctx):
+        self._log_student(text, language, meta, "pause_learning")
+        self.conv["paused"] = True
+        self.e.out.append({"type": "lesson_paused", "session_id": self.session.id})
+        self.say(self._p("pause"), "happy")
+        return self._done()
+
+    def _i_resume_learning(self, text, language, meta, it, ctx):
+        self._log_student(text, language, meta, "resume_learning")
+        if self._in_lesson():
+            return self.continue_lesson()
+        res = self.resumable()
+        if res:
+            return self.resume_from(res[0].id)
+        nxt = student_engine.next_node(self.db, self.student)
+        if nxt:
+            self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
+        self.say(self._p("nothing_to_resume"), "thinking")
+        return self._done()
+
+    def _i_request_hint(self, text, language, meta, it, ctx):
+        if self._in_lesson() and self.st.get("phase") == "awaiting_answer":
+            self._log_student(text, language, meta, "request_hint")
+            self.e.give_hint()
+            return self._done()
+        if self._in_lesson():
+            self._log_student(text, language, meta, "request_hint")
+            self.e.explain_step_again()
+            return self._done()
+        return self._pass(text, language, meta)
+
+    def _i_request_explanation(self, text, language, meta, it, ctx):
+        if self._in_lesson():
+            self._log_student(text, language, meta, "request_explanation")
+            if self.st.get("phase") == "awaiting_answer":
+                self.e.explain_question_again()
+            else:
+                self.e.explain_step_again()
+            return self._done()
+        return self._pass(text, language, meta)
+
+    def _lesson_cmd(self, text, language, meta, it, ctx):
+        if self._in_lesson() and self.st.get("phase") == "awaiting_answer":
+            if it["intent"] == "stop_learning":
+                self._log_student(text, language, meta, "stop_learning")
+                return self.e._close_lesson()
+            if it["intent"] in ("repeat_explanation", "previous_step"):
+                self._log_student(text, language, meta, it["intent"])
+                self.e.repeat_question()
+                return self._done()
+        self.conv.pop("paused", None)
+        self.conv.pop("interrupted", None)
+        return self.e.student_message(text, language, meta)
+
+    _i_repeat_explanation = _i_next_step = _i_previous_step = _i_stop_learning = _lesson_cmd
+
+    def _i_end_session(self, text, language, meta, it, ctx):
+        self._log_student(text, language, meta, "end_session")
+        self.say(self._p("bye"), "happy")
+        self._do("end_session")
+        return self._done()
+
+    def _i_ask_question(self, text, language, meta, it, ctx):
+        return self._pass(text, language, meta)
+
+    def _i_statement(self, text, language, meta, it, ctx):
+        if not self._in_lesson() and not self.st.get("after") and lesson_board.wants_lesson(text) is False \
+                and self._wants_math(text):
+            return self._pass_math(text, language, meta)
+        return self._pass(text, language, meta)
+
+    @staticmethod
+    def _wants_math(text):
+        from ..board import math_practice
+        return math_practice.wants_math(text)
+
+    # ---------------------------------------------------------------- continuing
+    def continue_lesson(self, lead=True):
+        """Back to the lesson after a pause, a question or an interruption: the step that was being taught
+        (said again from its start), or the question that is waiting for an answer."""
+        self.conv.pop("paused", None)
+        self.conv.pop("offer", None)
+        self.conv.pop("interrupted", None)
+        self.e.out.append({"type": "lesson_resumed", "session_id": self.session.id})
+        if not self._in_lesson():
+            self.say(self._p("nothing_to_resume"), "thinking")
+            return self._done()
+        if lead:
+            self.say(self._p("resume"), "happy")
+        if self.st.get("phase") == "teaching":
+            self.e._show_step()
+        else:
+            self.e.repeat_question()
+        return self._done()
+
+    def resume_from(self, session_id):
+        """Carry an unfinished lesson over from an earlier session (same student; still assigned)."""
+        old = self.db.get(TeachingSession, session_id)
+        state = old.state if old and old.student_id == self.student.id and isinstance(old.state, dict) else {}
+        node = self.db.get(CurriculumNode, state.get("node_id")) if state.get("node_id") else None
+        if not node or node.curriculum_id not in self.e._curricula():
+            self.say(self._p("nothing_to_resume"), "thinking")
+            return self._done()
+        board = bool(state.get("steps"))
+        if board and not self.st.get("teach"):  # the lesson was on a board this client cannot show
+            self._close_old(session_id)
+            return self.e.start_lesson(node.id, bool(state.get("course")))
+        keep = {k: self.st[k] for k in ("teach", "conv") if k in self.st}
+        self.e.state = {**{k: state[k] for k in LESSON_KEYS if k in state}, **keep}
+        self.conv.pop("offer", None)
+        self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
+        self._close_old(session_id)
+        self.say(self._p("continue_lesson"), "happy")
+        st = self.e.state
+        msg = {"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
+               "plan_id": st.get("plan_id"), "questions": len(st.get("questions") or []), "step": "resumed",
+               "resumed_from": session_id}
+        if board:
+            msg.update(board_steps=len(st["steps"]), steps_by=st.get("steps_by"), course=bool(st.get("course")))
+        self.e.out.append(msg)
+        if st.get("phase") == "teaching" and board:
+            self.e._show_step()
+        else:
+            self.e.repeat_question()
+        return self._done()
+
+    def _close_old(self, session_id):
+        old = self.db.get(TeachingSession, session_id) if session_id else None
+        if old and old.student_id == self.student.id:
+            old.state = {**(old.state or {}), "resumed_by": self.session.id}
+            if old.status == "active":
+                old.status, old.ended_at = "ended", utcnow()
+
+    # ---------------------------------------------------------------- interruptions
+    def interrupted(self, info):
+        """The child talked over Mab Cat (or tapped her). Remember what she was saying."""
+        if self._in_lesson():
+            self.conv["interrupted"] = {"phase": self.st.get("phase"), "step": self.st.get("step"),
+                                        "q_index": self.st.get("q_index"), **(info or {})}
+        return self._done()
+
+    def held(self):
+        """True while the lesson must not move on by itself (paused, or waiting after an interruption)."""
+        return bool(self.conv.get("paused") or self.conv.get("interrupted") or
+                    (self.conv.get("offer") or {}).get("kind") == "continue")

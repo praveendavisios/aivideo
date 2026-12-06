@@ -293,13 +293,25 @@ def test_ws_consent_required_then_full_lesson_loop(client, world):
         assert ev["correct"] is True and ev["evaluator"] == "keyword-overlap"
         assert next(g for g in got if g["type"] == "quiz_question")["question_index"] == 2
 
-        # "I don't know" twice → hint, then a gentle reveal and the next question
+        # "I don't know" → a hint; again → explained another way and asked again (no answer yet);
+        # a third time → solved together, the child says it back, then the next question
         ws.send_text(json.dumps({"type": "student_answer", "text": "I don't know"}))
         got, _ = recv_spoken(ws)
-        assert "fine not to know" in " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        assert ("not to know" in said or "think about it together" in said) and "green pigment" not in said
         ws.send_text(json.dumps({"type": "student_answer", "text": "i dont know"}))
         got, _ = recv_spoken(ws)
-        assert any("green pigment" in g.get("text", "") for g in got)
+        said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        assert "another way" in said and "green pigment" not in said and "question" in said
+        assert not any(g["type"] == "quiz_question" and not g.get("repeat") for g in got)
+        ws.send_text(json.dumps({"type": "student_answer", "text": "I don't know"}))
+        got, _ = recv_spoken(ws)
+        said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        assert "together" in said and "green pigment" in said and "say it with me" in said
+        ws.send_text(json.dumps({"type": "student_answer", "text": "chlorophyll is the green pigment"}))
+        got, _ = recv_spoken(ws)
+        assert "know it" in " ".join(g["text"] for g in got if g["type"] == "teacher_response") or \
+            "got it" in " ".join(g["text"] for g in got if g["type"] == "teacher_response")
         assert next(g for g in got if g["type"] == "quiz_question")["text"] == "What is stomata?"
 
         # answer while Mab Cat is still speaking (barge-in) → old stream interrupted
