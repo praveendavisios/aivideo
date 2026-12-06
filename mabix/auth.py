@@ -102,6 +102,30 @@ def _mabcat_session_user(identifier, password):
                 "mc_token": issue_token(db, u), "mc_user_id": u.id}
 
 
+def fresh_mc_token():
+    """The RoboCat token of this studio session for the consoles in the menu (they sign in with it), issued
+    again when it has expired or was revoked. "" when RoboCat is off or there is no RoboCat account."""
+    token, uid = session.get("mc_token") or "", session.get("mc_user_id")
+    if not session.get("user") or not mabcat_enabled():
+        return token
+    try:
+        from mabixai.backend.db import session_scope
+        from mabixai.backend.models import User
+        from mabixai.backend.security import issue_token, user_from_token
+        with session_scope() as db:
+            if token and user_from_token(db, token):
+                return token
+            u = db.get(User, uid) if uid else None
+            if u is None and session.get("role") == "admin":  # the studio admin: the RoboCat admin account
+                u = db.query(User).filter(User.role == "admin", User.active.is_(True)).order_by(User.created_at).first()
+            if u is None or not u.active:
+                return ""
+            session["mc_token"], session["mc_user_id"] = issue_token(db, u), u.id
+            return session["mc_token"]
+    except Exception:  # RoboCat's database is not reachable: the console asks to sign in
+        return token
+
+
 def is_logged_in():
     return bool(session.get("user"))
 

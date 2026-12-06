@@ -1,0 +1,342 @@
+"""Lessons on Mab Cat's whiteboard: the lesson library, step-by-step teaching from the assigned curriculum
+only, pictures, voice commands, the quiz and stars, the next lesson, and lessons started on the robot."""
+import json
+import os
+import re
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mabixai.backend.teaching import lesson_board, pictures
+from mabixai.tests import fixtures
+from mabixai.tests.test_mabcat import login, recv_until, ws_auth
+
+
+@pytest.fixture(scope="module")
+def app(tmp_path_factory):
+    d = tmp_path_factory.mktemp("lessons")
+    from mabixai.backend.main import create_app
+    return create_app(mount_studio=False, database_url=f"sqlite:///{d}/lessons.db")
+
+
+@pytest.fixture(scope="module")
+def client(app):
+    return TestClient(app)
+
+
+def upload(client, headers, title, path):
+    cur = client.post("/api/v1/curricula", headers=headers, data={"title": title, "language": "en"},
+                      files=[("files", (os.path.basename(path), open(path, "rb")))]).json()
+    for _ in range(150):
+        detail = client.get(f"/api/v1/curricula/{cur['id']}", headers=headers).json()
+        if detail["status"] != "processing":
+            return detail
+        time.sleep(0.2)
+    raise AssertionError("curriculum never finished processing")
+
+
+@pytest.fixture(scope="module")
+def home(client, tmp_path_factory):
+    d = tmp_path_factory.mktemp("lesson-docs")
+    admin = login(client, "admin@mabix.local", "admin")
+    client.post("/api/v1/users", headers=admin, json={"email": "p@lessons.test", "role": "parent", "password": "secret-pass"})
+    parent = login(client, "p@lessons.test", "secret-pass")
+    st = client.post("/api/v1/students", headers=parent, json={"display_name": "Asha", "grade": "5", "age": 10,
+                                                                "preferred_language": "en"}).json()
+    client.put(f"/api/v1/students/{st['id']}/consent", headers=parent, json={"learning": True, "audio": True})
+    dev = client.post("/api/v1/devices", headers=parent, json={"device_id": "mabcat-lessons", "student_id": st["id"]}).json()
+    science = upload(client, admin, "Plants", fixtures.make_docx(str(d / "plants.docx")))
+    other = upload(client, admin, "Magnets", fixtures.make_pptx(str(d / "magnets.pptx")))
+    r = client.post("/api/v1/assignments", headers=admin, params={"student_id": st["id"], "curriculum_id": science["id"]})
+    assert r.status_code == 200, r.text
+    return {"admin": admin, "parent": parent, "student": st, "token": dev["device_token"], "science": science,
+            "other": other}
+
+
+def lesson_ids(lib, title):
+    c = next(c for c in lib if c["title"] == title)
+    return {ls["title"]: ls["node_id"] for ch in c["chapters"] for ls in ch["lessons"]}
+
+
+def open_session(ws, home, features=("board", "teach")):
+    assert ws_auth(ws, home["token"])["type"] == "connected"
+    ws.send_text(json.dumps({"type": "session_start", "student_id": home["student"]["id"], "tts": False,
+                             "features": list(features)}))
+    recv_until(ws, {"session_started"})
+    recv_until(ws, {"teacher_response"})  # greeting
+
+
+def send(ws, **msg):
+    ws.send_text(json.dumps(msg))
+
+
+def shown(ws):
+    """The next step on the board, read through to what Mab Cat says with it."""
+    got, _ = recv_until(ws, {"teacher_response"})
+    shows = [g for g in got if g["type"] == "teach_show"]
+    assert shows, [(g["type"], g.get("text", "")[:80]) for g in got]
+    return shows[-1]
+
+
+# ---------------------------------------------------------------- pictures and steps
+def test_pictures_are_valid_shapes():
+    kinds = {"circle", "ellipse", "rect", "poly", "line", "arc"}
+    for name in pictures.names():
+        pic = pictures.get(name)
+        assert pic["emoji"] and pic["shapes"], name
+        for s in pic["shapes"]:
+            assert s["t"] in kinds, (name, s)
+            nums = s.get("pts", []) + [s.get(k, 0) for k in ("x", "y")]
+            assert all(-12 <= v <= 112 for v in nums), (name, s)
+            if s["t"] in ("line", "arc"):
+                assert s.get("line") and s.get("lw"), (name, s)
+            if s["t"] in ("poly", "line"):
+                assert len(s["pts"]) % 2 == 0 and len(s["pts"]) >= 4, (name, s)
+            for key in ("fill", "line"):
+                assert key not in s or re.fullmatch(r"#[0-9a-f]{6}|bg", s[key]), (name, s)
+    assert len(json.dumps(pictures.get("tree"))) < 3000  # small enough for the robot's messages
+
+
+def test_pictures_fit_the_words():
+    assert pictures.pick("Photosynthesis is how green plants make food using sunlight") == "plant"
+    assert pictures.pick("Stomata are tiny openings on a leaf") == "leaf"
+    assert pictures.pick("What is 7 plus 5? Let's count") == "abacus"
+    assert pictures.pick("ഇലകൾ സൂര്യപ്രകാശം ഉപയോഗിക്കുന്നു") in ("leaf", "sun")
+    assert pictures.pick("पानी बहुत ज़रूरी है") == "water"
+    assert pictures.pick("nothing in particular", "book") == "book"
+
+
+def test_offline_steps_from_a_plan():
+    class Node:
+        id, title = "n1", "Photosynthesis"
+    plan = {"introduction": "Let's find out how plants eat!",
+            "explanation": "Photosynthesis is the way green plants make their own food [S1]. They use sunlight, water "
+                           "and carbon dioxide. Chlorophyll is the green pigment in leaves [S2]. It traps energy from "
+                           "sunlight.",
+            "key_terms": [{"term": "Chlorophyll", "meaning": "A green pigment that traps sunlight."}],
+            "real_life_examples": ["A mango tree uses sunlight on its leaves to make sugar."],
+            "activities": ["Cover one leaf with black paper for three days."],
+            "learning_objectives": ["Explain what photosynthesis is."]}
+    steps = lesson_board.offline_steps(Node, plan)
+    kinds = [s["kind"] for s in steps]
+    assert kinds == ["title", "explain", "explain", "words", "example", "activity", "recap"], kinds
+    assert steps[0]["title"] == "Photosynthesis" and steps[0]["lines"] == ["Explain what photosynthesis is."]
+    assert steps[1]["title"] == "What is Photosynthesis?"
+    assert all("[S" not in line for s in steps for line in s["lines"] + [s["say"]])
+    assert "Chlorophyll" in steps[2]["highlight"]
+    assert steps[3]["lines"] == ["Chlorophyll means A green pigment that traps sunlight."]
+    assert all(s["picture"] in pictures.PICTURES and s["say"] for s in steps)
+    assert steps[0]["picture"] == "plant"  # the lesson's picture; the next step draws another one that fits
+    assert steps[1]["picture"] in ("sun", "leaf", "water") and steps[4]["picture"] in ("tree", "sun", "leaf")
+    # an empty plan still gives a lesson that says what is missing
+    empty = lesson_board.offline_steps(Node, {})
+    assert [s["kind"] for s in empty] == ["title", "explain"] and "ask your teacher" in empty[1]["say"]
+    # Malayalam lesson: the board's own words are Malayalam
+    ml = lesson_board.offline_steps(Node, plan, lang="ml")
+    assert ml[3]["title"] == "പ്രധാന വാക്കുകൾ" and "എന്നാൽ" in ml[3]["lines"][0]
+
+
+def test_lesson_commands_in_every_language():
+    for text in ("okay", "next", "yes please", "ठीक है", "അടുത്തത്", "சரி", "ಮುಂದೆ", "సరే"):
+        assert lesson_board.intent(text) == "next", text
+    for text in ("say it again", "again", "फिर से", "വീണ്ടും", "మళ్ళీ"):
+        assert lesson_board.intent(text) == "repeat", text
+    assert lesson_board.intent("go back") == "back"
+    assert lesson_board.intent("stop the lesson") == "close"
+    assert lesson_board.intent("why do plants need water?") is None
+    assert lesson_board.intent("okay so what happens to the leaf when it is covered with paper") is None
+
+
+# ---------------------------------------------------------------- library
+def test_library_shows_only_assigned_curricula_with_all_lessons(client, home):
+    sid = home["student"]["id"]  # the fixture assigned "Plants" only
+    for who in ("admin", "parent"):
+        lib = client.get(f"/api/v1/students/{sid}/library", headers=home[who]).json()
+        assert [c["title"] for c in lib] == ["Plants"], who  # Magnets is uploaded but not assigned
+    plants = lib[0]
+    assert plants["status"] == "ready" and plants["assigned"] is True and plants["lessons"] >= 2
+    titles = [ls["title"] for ch in plants["chapters"] for ls in ch["lessons"]]
+    assert titles.index("Photosynthesis") < titles.index("Parts of a Leaf")
+    assert plants["chapters"][0]["title"].startswith("Chapter 3") and plants["next"]["title"] == "Photosynthesis"
+    # a stranger cannot read the child's library
+    client.post("/api/v1/users", headers=home["admin"], json={"email": "s@lessons.test", "role": "parent", "password": "secret-pass"})
+    stranger = login(client, "s@lessons.test", "secret-pass")
+    assert client.get(f"/api/v1/students/{sid}/library", headers=stranger).status_code == 404
+    # revoking (and assigning again) keeps the child's progress
+    r = client.delete("/api/v1/assignments", headers=home["admin"],
+                      params={"student_id": sid, "curriculum_id": home["other"]["id"]})
+    assert r.status_code == 404  # never assigned
+    client.post("/api/v1/assignments", headers=home["admin"], params={"student_id": sid, "curriculum_id": home["other"]["id"]})
+    assert len(client.get(f"/api/v1/students/{sid}/library", headers=home["parent"]).json()) == 2
+    r = client.delete("/api/v1/assignments", headers=home["admin"], params={"student_id": sid, "curriculum_id": home["other"]["id"]})
+    assert r.status_code == 200
+    assert [c["title"] for c in client.get(f"/api/v1/students/{sid}/library", headers=home["parent"]).json()] == ["Plants"]
+
+
+def lesson_ids_admin(client, home):
+    return lesson_ids(client.get(f"/api/v1/students/{home['student']['id']}/library", headers=home["admin"]).json(), "Plants")
+
+
+def magnet_lessons(client, home):
+    c = client.get(f"/api/v1/curricula/{home['other']['id']}", headers=home["admin"]).json()
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            out.append(n["id"])
+            walk(n["children"])
+    walk(c["tree"])
+    return out
+
+
+# ---------------------------------------------------------------- teaching on the board
+def test_lesson_taught_step_by_step_on_the_board(client, home):
+    ids = lesson_ids_admin(client, home)
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=ids["Photosynthesis"])
+        got, _ = recv_until(ws, {"teacher_response"})
+        upd = next(g for g in got if g["type"] == "lesson_update")
+        show = next(g for g in got if g["type"] == "teach_show")
+        assert upd["board_steps"] == show["total"] >= 3 and upd["steps_by"] == "offline"
+        assert show["step"] == 1 and show["kind"] == "title" and show["title"] == "Photosynthesis"
+        assert show["picture"]["shapes"] and show["auto_next"] is True
+        assert got[-1]["text"].startswith("Hi Asha!") and got[-1]["teach_step"] == 1
+        assert not any(g["type"] == "quiz_question" for g in got)  # the quiz comes after the steps
+
+        send(ws, type="teach_next", step=1)
+        got, _ = recv_until(ws, {"teacher_response"})
+        two = next(g for g in got if g["type"] == "teach_show")
+        assert two["step"] == 2 and two["kind"] == "explain" and two["lines"]
+        assert "sunlight" in " ".join(two["lines"]).lower() and got[-1]["text"]
+
+        send(ws, type="teach_next", step=1)  # late tap for a step already left: ignored
+        send(ws, type="teach_repeat", step=2)
+        assert shown(ws)["step"] == 2
+        send(ws, type="student_message", text="say it again")  # by voice
+        assert shown(ws)["step"] == 2
+        send(ws, type="teach_back", step=2)
+        assert shown(ws)["step"] == 1
+
+        # a question in the middle: answered from the lesson, then the lesson goes on
+        send(ws, type="student_message", text="What is chlorophyll?")
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert "pigment" in got[-1]["text"].lower(), [(g["type"], g.get("text")) for g in got]
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert "go on with our lesson" in got[-1]["text"]
+
+        # the math board stays out of the lesson
+        send(ws, type="student_message", text="what is 3 + 4?")
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert not any(g["type"] == "board_show" for g in got)
+        recv_until(ws, {"teacher_response"})
+
+        # through the steps to the quiz
+        step, total = 1, show["total"]
+        while step <= total:
+            send(ws, type="teach_next", step=step)
+            got, _ = recv_until(ws, {"teach_show", "quiz_question"})
+            if got[-1]["type"] == "quiz_question":
+                break
+            step = got[-1]["step"]
+        assert got[-1]["type"] == "quiz_question" and step == total
+        assert any("Quiz time" in g.get("text", "") for g in got)
+
+        # answer every question; the end shows stars and the next lesson
+        for _ in range(12):
+            send(ws, type="student_answer", text="Sunlight, water and carbon dioxide")
+            got, _ = recv_until(ws, {"answer_evaluation"})
+            if not got[-1]["correct"]:
+                send(ws, type="student_answer", text="I don't know")  # second try: Mab Cat shows the answer
+            got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
+            if got[-1]["type"] == "lesson_update":
+                break
+        done = next(g for g in got if g["type"] == "teach_show")
+        assert done["kind"] == "done" and done["picture"]["name"] == "star" and done["stars"] >= 1
+        assert done["next_lesson"]["title"] == "Parts of a Leaf" and done["auto_next"] is False
+        assert got[-1]["step"] == "completed"
+
+        send(ws, type="student_message", text="okay")  # "Say next when you're ready!"
+        nxt = shown(ws)
+        assert nxt["lesson_title"] == "Parts of a Leaf" and nxt["step"] == 1
+
+        send(ws, type="teach_close")
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert any(g["type"] == "teach_close" for g in got) and "stop here" in got[-1]["text"]
+
+
+def test_lessons_by_voice_and_only_from_assigned_curricula(client, home):
+    magnets = magnet_lessons(client, home)
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home)
+        send(ws, type="student_message", text="Teach me about leaves")
+        assert shown(ws)["lesson_title"] == "Parts of a Leaf"
+        send(ws, type="teach_close")
+        recv_until(ws, {"teacher_response"})
+
+        send(ws, type="student_message", text="Teach me about volcanoes")  # not in the lessons
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert not any(g["type"] == "teach_show" for g in got) and got[-1]["in_curriculum"] is False
+
+        send(ws, type="start_lesson", node_id=magnets[-1])  # not assigned to Asha
+        got, _ = recv_until(ws, {"error"})
+        assert got[-1]["code"] == "node_not_found"
+
+        send(ws, type="start_lesson")  # no lesson named: the next one she has not finished
+        got, _ = recv_until(ws, {"teach_show"})
+        assert got[-1]["lesson_title"] in ("Photosynthesis", "Parts of a Leaf")
+
+
+def test_course_mode_goes_on_to_the_next_lesson(client, home):
+    ids = lesson_ids_admin(client, home)
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=ids["Photosynthesis"], course=True)
+        got, _ = recv_until(ws, {"teach_show"})
+        assert next(g for g in got if g["type"] == "lesson_update")["course"] is True
+        total = got[-1]["total"]
+        send(ws, type="teach_next", step=total)  # not there yet: ignored
+        for step in range(1, total + 1):
+            send(ws, type="teach_next", step=step)
+        recv_until(ws, {"quiz_question"})
+        for _ in range(20):
+            send(ws, type="student_answer", text="I don't know")  # a hint first
+            recv_until(ws, {"teacher_response"})
+            send(ws, type="student_answer", text="I don't know")  # then Mab Cat tells the answer
+            got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
+            if got[-1]["type"] == "lesson_update":
+                break
+        done = next(g for g in got if g["type"] == "teach_show" and g["kind"] == "done")
+        assert done["auto_next"] is True and done["stars"] == 0
+        send(ws, type="teach_next", step=done["step"])  # the screen moves on by itself after the stars
+        got, _ = recv_until(ws, {"teach_show"})
+        assert got[-1]["lesson_title"] == "Parts of a Leaf"
+
+
+def test_old_clients_keep_the_spoken_lesson(client, home):
+    ids = lesson_ids_admin(client, home)
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home, features=("board",))
+        send(ws, type="start_lesson", node_id=ids["Photosynthesis"])
+        got, _ = recv_until(ws, {"quiz_question"})
+        assert not any(g["type"] == "teach_show" for g in got)
+
+
+def test_teach_on_the_robot_from_the_dashboard(app, home):
+    with TestClient(app) as c:  # one event loop for the robot's socket and the dashboard's request
+        ids = lesson_ids_admin(c, home)
+        r = c.post("/api/v1/devices/mabcat-lessons/teach", headers=home["parent"], json={"node_id": ids["Photosynthesis"]})
+        assert r.status_code == 409  # the robot is not connected
+        with c.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+            open_session(ws, home)
+            r = c.post("/api/v1/devices/mabcat-lessons/teach", headers=home["parent"],
+                       json={"node_id": ids["Parts of a Leaf"]})
+            assert r.status_code == 200, r.text
+            assert r.json()["board"] is True and r.json()["title"] == "Parts of a Leaf"
+            got, _ = recv_until(ws, {"teach_show"})
+            assert got[-1]["lesson_title"] == "Parts of a Leaf"
+        other = login(c, "admin@mabix.local", "admin")
+        c.post("/api/v1/users", headers=other, json={"email": "x@lessons.test", "role": "parent", "password": "secret-pass"})
+        stranger = login(c, "x@lessons.test", "secret-pass")
+        assert c.post("/api/v1/devices/mabcat-lessons/teach", headers=stranger, json={}).status_code == 404

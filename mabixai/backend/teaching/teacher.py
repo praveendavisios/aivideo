@@ -18,10 +18,10 @@ import re
 
 from sqlalchemy import select
 
-from ..curriculum import lesson_planner, rag
-from ..models import CurriculumNode, Curriculum, LessonPlan, Progress, Turn
+from ..curriculum import lesson_planner, rag, service
+from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress, Turn
 from ..speech.language import code_switching
-from . import llm, student_engine
+from . import lesson_board, llm, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -44,6 +44,21 @@ def expression(emotion):
 
 def _tokens(text):
     return {t for t in rag.tokenize(text) if len(t) > 2 or not t.isascii()}
+
+
+def _title_words(text):
+    """Whole words, lightly stemmed, for matching a lesson's title (the search tokenizer cuts "leaves" to "leav")."""
+    return {_stem(w) for w in re.findall(r"\w+", (text or "").lower()) if len(w) > 2 or not w.isascii()}
+
+
+def _stem(w):
+    """leaves -> leaf, plants -> plant, stories -> story (enough to match a lesson's title)."""
+    if not w.isascii() or len(w) < 4:
+        return w
+    for end, put in (("ves", "f"), ("ies", "y"), ("ches", "ch"), ("shes", "sh"), ("sses", "ss"), ("s", "")):
+        if w.endswith(end) and not w.endswith("ss"):
+            return w[: -len(end)] + put
+    return w
 
 
 # ----------------------------------------------------------- evaluation
@@ -131,7 +146,27 @@ class TeacherEngine:
         return plan
 
     # -- lesson flow
-    def start_lesson(self, node_id):
+    KEEP = ("teach",)  # session settings that survive a new lesson (the client can show the lesson board)
+
+    def _lang(self, node):
+        cur = self.db.get(Curriculum, node.curriculum_id)
+        return (cur.language if cur and cur.language else None) or self.student.preferred_language or "en"
+
+    def _illustration(self, node):
+        m = self.db.scalar(select(Material).where(Material.node_id == node.id, Material.kind == "illustration",
+                                                  Material.status == "ready").order_by(Material.updated_at.desc()))
+        return f"/api/v1/materials/{m.id}/file" if m and m.path else None
+
+    def start_lesson(self, node_id=None, course=False):
+        """Teach a lesson from an assigned curriculum. No node_id: the next lesson the student has not finished.
+        course: then go on through the curriculum's lessons one after another."""
+        if not node_id:
+            nxt = student_engine.next_node(self.db, self.student)
+            if not nxt:
+                self.say("Your teacher hasn't given me a lesson for you yet. Ask me anything meanwhile!", "thinking")
+                self._save()
+                return self.out
+            node_id = nxt["node_id"]
         node = self.db.get(CurriculumNode, node_id)
         if not node or node.curriculum_id not in self._curricula():
             self.out.append({"type": "error", "code": "node_not_found", "message": "That lesson is not assigned to this student."})
@@ -144,9 +179,14 @@ class TeacherEngine:
         qs = list(c.get("questions") or [])
         if diff == 1:
             qs = qs[:4]
+        keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         self.state = {"mode": "lesson", "phase": "awaiting_answer" if qs else "done", "node_id": node.id,
                       "plan_id": plan.id, "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs,
-                      "correct": 0, "difficulty": diff}
+                      "correct": 0, "difficulty": diff, **keep}
+        if course:
+            self.state["course"] = node.curriculum_id
+        if self.state.get("teach"):
+            return self._start_board_lesson(node, plan, qs)
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs),
                          "objectives": c.get("learning_objectives", []), "step": "introduction"})
@@ -169,6 +209,95 @@ class TeacherEngine:
         self._save()
         return self.out
 
+    # -- the lesson on the whiteboard, step by step (clients that sent features: ["teach"])
+    def _start_board_lesson(self, node, plan, qs):
+        cur = self.db.get(Curriculum, node.curriculum_id)
+        lang = self._lang(node)
+        steps, gen, cache = lesson_board.steps_for(plan, node, self._persona(), lang, cur.grade if cur else "")
+        if cache is not None:
+            plan.content = cache  # the model's board steps, kept until the plan changes
+        self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
+                          image=self._illustration(node))
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
+                         "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs),
+                         "objectives": plan.content.get("learning_objectives", []), "step": "introduction",
+                         "board_steps": len(steps), "steps_by": gen, "course": bool(self.state.get("course"))})
+        self._show_step()
+        self._save()
+        return self.out
+
+    def _show_step(self):
+        i, steps = self.state["step"], self.state["steps"]
+        node = self.db.get(CurriculumNode, self.state["node_id"])
+        lang = self.state.get("lang", "en")
+        self.out.append(lesson_board.show_message(self.session.id, node, steps, i, lang, self.state.get("image")))
+        st = steps[i]
+        say = st["say"]
+        if i == 0:
+            say = lesson_board.phrase(lang, "hello", name=self.student.display_name) + " " + say
+        self.say(say, lesson_board.EMOTION.get(st["kind"], "speaking"), self.state.get("steps_by", "offline"),
+                 teach_step=i + 1)
+
+    def _following_lesson(self, node):
+        """The lesson after this one in its curriculum (None at the end)."""
+        order = service.leaf_nodes_in_order(self.db, node.curriculum_id)
+        ids = [n.id for n in order]
+        if node.id in ids and ids.index(node.id) + 1 < len(ids):
+            n = order[ids.index(node.id) + 1]
+            return {"node_id": n.id, "title": n.title, "curriculum_id": n.curriculum_id}
+        return None
+
+    def teach(self, action, step=None):
+        """teach_next / teach_back / teach_repeat / teach_close from the board (or the child's words).
+        `step` is the step the screen shows: a late "next" for a step already left is ignored."""
+        st = self.state
+        after = st.get("after")
+        if st.get("mode") != "lesson":
+            if after and action == "next" and after.get("next"):
+                return self.start_lesson(after["next"]["node_id"], bool(after.get("course")))
+            if action == "close" and after:
+                self.state.pop("after", None)
+                self.out.append({"type": "teach_close", "session_id": self.session.id, "reason": "closed"})
+                self._save()
+            return self.out
+        if action == "close":
+            return self._close_lesson()
+        if st.get("phase") != "teaching":
+            return self.out  # quiz time: answers move the lesson on
+        if step is not None and str(step).isdigit() and int(step) != st["step"] + 1:
+            return self.out
+        if action == "next":
+            st["step"] += 1
+            if st["step"] >= len(st["steps"]):
+                st["step"] = len(st["steps"]) - 1
+                self._begin_quiz()
+            else:
+                self._show_step()
+        elif action == "back":
+            st["step"] = max(0, st["step"] - 1)
+            self._show_step()
+        elif action == "repeat":
+            self._show_step()
+        self._save()
+        return self.out
+
+    def _begin_quiz(self):
+        lang = self.state.get("lang", "en")
+        if self.state.get("questions"):
+            self.state["phase"] = "awaiting_answer"
+            self.say(lesson_board.phrase(lang, "quiz_say"), "excited")
+            self._ask()
+        else:
+            self.state["phase"] = "done"
+            self._finish_lesson()
+
+    def _close_lesson(self):
+        self.out.append({"type": "teach_close", "session_id": self.session.id, "reason": "stopped"})
+        self.say(lesson_board.phrase(self.state.get("lang", "en"), "stopped"), "happy")
+        self.state = {"mode": "chat", **{k: self.state[k] for k in self.KEEP if k in self.state}}
+        self._save()
+        return self.out
+
     def _ask(self):
         q = self.state["questions"][self.state["q_index"]]
         n, total = self.state["q_index"] + 1, len(self.state["questions"])
@@ -186,16 +315,30 @@ class TeacherEngine:
             self._ask()
             return
         self.state["phase"] = "done"
+        self._finish_lesson()
+
+    def _finish_lesson(self):
         self.state["mode"] = "chat"
         total, right = len(self.state["questions"]), self.state["correct"]
         node = self.db.get(CurriculumNode, self.state["node_id"])
+        lang = self.state.get("lang", "en")
         cheer = "You're a superstar!" if right == total else "You worked really hard today!" if right else \
             "Learning takes practice — we'll try again soon!"
-        self.say(f"We finished {node.title}! You got {right} out of {total}. {cheer}", "excited",
-                 kind="teacher_response", lesson_complete=True)
+        board = self.state.get("teach") and "steps" in self.state
+        following = self._following_lesson(node) if board else None
+        text = f"We finished {node.title}! " + (f"You got {right} out of {total}. {cheer}" if total else "")
+        if board and following:
+            text += " " + lesson_board.phrase(lang, "next_say", x=following["title"])
+        if board:
+            course = bool(self.state.get("course"))
+            self.out.append(lesson_board.done_message(self.session.id, node, len(self.state["steps"]), right, total, lang,
+                                                      following, auto=course))
+            self.state = {"mode": "chat", "after": {"next": following, "course": course},
+                          **{k: self.state[k] for k in self.KEEP if k in self.state}}
+        self.say(text.strip(), "excited", kind="teacher_response", lesson_complete=True)
         nxt = student_engine.next_node(self.db, self.student)
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "step": "completed",
-                         "score": f"{right}/{total}", "next": nxt,
+                         "score": f"{right}/{total}", "next": following or nxt,
                          "revision": student_engine.revision_list(self.db, self.student)})
 
     def _hint(self, q, evaluation):
@@ -211,7 +354,9 @@ class TeacherEngine:
         q = self.state["questions"][self.state["q_index"]]
         if DONT_KNOW.search(text):
             self.state["attempts"] += 1
-            if self.state["attempts"] >= 2:
+            if self.state["attempts"] >= 2:  # counts as a try (score 0): the lesson shows as started, not mastered
+                student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
+                                              text, q.get("expected_answer", ""), 0.0, False, "dont_know")
                 return self._reveal(q, "That's okay! Let's learn it together.")
             self.say(f"That's okay, it's fine not to know yet! {self._hint(q, {})}", "encouraging")
             self.out.append(expression("listening"))
@@ -283,8 +428,9 @@ class TeacherEngine:
             lang_note = code_switching.describe(language) if language else ""
             msgs = [{"role": "system", "content": system_prompt(self._persona(), self.student)}] + self._history() + [{
                 "role": "user", "content": f"Curriculum excerpts:\n{ctx or '(none found)'}\n\nChild says ({lang_note}): {text}\n\n"
-                f"Reply as Mab Cat in 1-4 short sentences. If the excerpts don't cover it, say it is not in their lessons "
-                f"and give only a very simple, safe general answer. End with a small question to keep them thinking. "
+                f"Reply as Mab Cat in 1-4 short sentences, using ONLY the excerpts. If they don't cover it, say kindly "
+                f"that it is not in their lessons yet and their teacher can help; do not answer it from general knowledge. "
+                f"End with a small question to keep them thinking. "
                 f'Return JSON {{"text": str, "emotion": "happy|excited|thinking|encouraging|empathetic", "used_sources": ["S1"], "in_curriculum": bool}}'}]
             try:
                 data = llm.chat_json(msgs)
@@ -326,8 +472,22 @@ class TeacherEngine:
         lang = language or code_switching.label(text)  # e.g. "ml-en" keeps the mix
         self.db.add(Turn(session_id=self.session.id, role="student", text=text, language=lang, meta=meta or {}))
         self.out.append(expression("thinking"))
-        awaiting = self.state.get("mode") == "lesson" and self.state.get("phase") == "awaiting_answer"
-        if awaiting and (text.endswith("?") or QUESTION_START.match(text)) and not DONT_KNOW.search(text):
+        lesson = self.state.get("mode") == "lesson"
+        awaiting = lesson and self.state.get("phase") == "awaiting_answer"
+        if lesson and self.state.get("phase") == "teaching":
+            act = lesson_board.intent(text)
+            if act:  # "okay", "say it again", "go back", "stop the lesson"
+                self.teach(act)
+            else:  # a question in the middle of the lesson: answer it from the lessons, then go on
+                self.chat(text, lang)
+                self.say(lesson_board.phrase(self.state.get("lang", "en"), "go_on"), "happy")
+        elif self.state.get("after") and lesson_board.intent(text) == "next" and self.state["after"].get("next"):
+            self.teach("next")
+        elif not lesson and lesson_board.wants_lesson(text) and self._lesson_named(text) != "":
+            self.state.pop("after", None)  # "teach me about leaves", "next lesson"
+            self.start_lesson(self._lesson_named(text))
+            return self.out
+        elif awaiting and (text.endswith("?") or QUESTION_START.match(text)) and not DONT_KNOW.search(text):
             self.chat(text, lang)  # a question instead of an answer: help, then repeat the pending question
             q = self.state["questions"][self.state["q_index"]]
             self.say(f"Now, back to our question: {q['question']}", "encouraging", kind="teacher_response")
@@ -335,6 +495,23 @@ class TeacherEngine:
         elif awaiting:
             self.answer(text, lang)
         else:
+            self.state.pop("after", None)
             self.chat(text, lang)
         self._save()
         return self.out
+
+    def _lesson_named(self, text):
+        """The assigned lesson the child named ("teach me about leaves"): its id; None when they named none
+        ("start the lesson": the next one); "" when they named something that is not in their lessons."""
+        stop = {"teach", "lesson", "lessons", "learn", "about", "start", "class", "please", "next", "want", "study", "can",
+                "you", "me", "let", "lets", "let's", "our", "the", "today", "now", "new", "some", "something"}
+        words = _title_words(text) - {_stem(w) for w in stop}
+        if not words:
+            return None
+        best, score = None, 0
+        for cid in self._curricula():
+            for n in service.leaf_nodes_in_order(self.db, cid):
+                got = len(words & _title_words(n.title))
+                if got > score:
+                    best, score = n.id, got
+        return best or ""

@@ -1,0 +1,41 @@
+/* Mab Cat's whiteboard pictures as SVG (the same shape lists the robot draws with LVGL).
+   Shapes are in a 100 x 100 box: circle, ellipse, rect, poly, line, arc (see backend/teaching/pictures.py).
+   Pictures.svg(pic, {animate, paper}) returns an <svg> string; with animate every outline is drawn
+   like a pen stroke and the fill fades in after it, one shape after another. */
+const Pictures = (() => {
+  const num = (v) => Math.round(v * 10) / 10;
+  const attr = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}="${v}"`).join(' ');
+  function arcPath(s) {
+    let a0 = s.a0, a1 = s.a1; if (a1 <= a0) a1 += 360;
+    const p = (a) => [num(s.x + s.r * Math.cos(a * Math.PI / 180)), num(s.y + s.r * Math.sin(a * Math.PI / 180))];
+    const [x0, y0] = p(a0), [x1, y1] = p(a1);
+    if (a1 - a0 >= 359.9) return `M${x0} ${y0} A${s.r} ${s.r} 0 1 1 ${num(2 * s.x - x0)} ${num(2 * s.y - y0)} A${s.r} ${s.r} 0 1 1 ${x0} ${y0}`;
+    return `M${x0} ${y0} A${s.r} ${s.r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1}`;
+  }
+  const pts = (a) => { const o = []; for (let i = 0; i + 1 < a.length; i += 2) o.push(`${a[i]},${a[i + 1]}`); return o.join(' '); };
+  function one(s, i, opts) {
+    const fill = s.fill === 'bg' ? opts.paper : (s.fill || 'none');
+    const stroke = s.line && s.lw ? s.line : undefined;
+    const base = { fill, stroke, 'stroke-width': stroke ? s.lw : undefined, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+    if (opts.animate) {
+      base.class = 'pic-s'; base.pathLength = '1';
+      base.style = `--d:${(i * opts.step).toFixed(2)}s${stroke ? '' : ';--o:1'}`;
+      if (!stroke && fill !== 'none') base.class += ' pic-fill';
+    }
+    switch (s.t) {
+      case 'circle': return `<circle ${attr({ ...base, cx: s.x, cy: s.y, r: s.r })}/>`;
+      case 'ellipse': return `<ellipse ${attr({ ...base, cx: s.x, cy: s.y, rx: s.rx, ry: s.ry })}/>`;
+      case 'rect': return `<rect ${attr({ ...base, x: s.x, y: s.y, width: s.w, height: s.h, rx: s.r || undefined })}/>`;
+      case 'poly': return `<polygon ${attr({ ...base, points: pts(s.pts) })}/>`;
+      case 'line': return `<polyline ${attr({ ...base, fill: 'none', points: pts(s.pts) })}/>`;
+      case 'arc': return `<path ${attr({ ...base, fill: 'none', d: arcPath(s) })}/>`;
+      default: return '';
+    }
+  }
+  function svg(pic, opts = {}) {
+    if (!pic || !pic.shapes) return '';
+    const o = { animate: true, paper: '#fbfaf5', step: Math.min(0.18, 2.6 / Math.max(1, pic.shapes.length)), ...opts };
+    return `<svg class="pic" viewBox="-4 -4 108 108" role="img" aria-label="${pic.name}">${pic.shapes.map((s, i) => one(s, i, o)).join('')}</svg>`;
+  }
+  return { svg };
+})();

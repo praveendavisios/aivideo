@@ -23,6 +23,7 @@ SAFE_IMG = ("children's educational illustration, friendly, colourful, simple sh
             "safe for kids, no text errors")
 NEG_IMG = "scary, violent, gore, weapon, adult, nsfw, blurry, distorted, watermark"
 notify = None  # set by main: callable(device_id|None, message) for media_ready events
+notify_student = None  # set by main: callable(student_id, message) to every screen teaching that student
 
 
 def _plan(db, node):

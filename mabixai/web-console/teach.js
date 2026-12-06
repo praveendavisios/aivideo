@@ -3,11 +3,19 @@
   let ws = null, sessionId = null, player = new MC.Player(), mic = null, micSeq = 0, logLines = [], bins = 0;
   let currentQuiz = null, lastTeacher = null, langInfo = {};
   Robot.mount($('#robotBox'));
-  Board.mount($('#robotBox'), {
-    send: (m) => send(m), isSpeaking: () => player.playing,
-    onToggle: (on) => { $('#robot').style.display = on ? 'none' : ''; },
-  });
+  /* the math board and the lesson board take the robot's screen; its face comes back when both are closed */
+  const screens = { board: false, lesson: false };
+  const onScreen = (k) => (on) => {
+    screens[k] = on; $('#robot').style.display = screens.board || screens.lesson ? 'none' : '';
+    document.querySelector('main .g3').classList.toggle('lesson-on', screens.lesson);  // a wider board for the lesson
+  };
+  Board.mount($('#robotBox'), { send: (m) => send(m), isSpeaking: () => player.playing, onToggle: onScreen('board') });
   Board.setLevel(null);
+  Lesson.mount($('#robotBox'), {
+    send: (m) => send(m), isSpeaking: () => player.playing, onToggle: onScreen('lesson'),
+    ttsOn: () => $('#tts').checked, answer: (text, i) => answer(text, i),
+    loadImage: async (url) => URL.createObjectURL(await api(url)),  // illustrations need the bearer token
+  });
   /* the Hands-free and Barge-in switches are remembered on this computer */
   ['handsFree', 'bargeIn'].forEach((id) => {
     try { const v = localStorage.getItem('mabcat-' + id); if (v != null) $('#' + id).checked = v === '1'; } catch (e) { /* private mode */ }
@@ -100,20 +108,89 @@
   $('#loginBtn').onclick = async () => { try { await MC.login($('#email').value, $('#pw').value); afterLogin(); } catch (e) { MC.toast(e.message); } };
   $('#pw').onkeydown = (e) => { if (e.key === 'Enter') $('#loginBtn').click(); };
   $('#logoutBtn').onclick = () => { MC.logout(); location.reload(); };
-  if (MC.token()) afterLogin().catch(() => { MC.logout(); });
+  if (document.documentElement.classList.contains('embedded')) {  // inside the Mabix app: signed in with the app's login
+    $('#loginCard h2').textContent = 'Your sign-in for Mab Cat has expired — reload this page (or sign in below)';
+  }
+  if (MC.token()) afterLogin().catch(() => { MC.store.set('mabcat-token', null); $('#loginCard').classList.remove('hidden'); $('#setupCard').classList.add('hidden'); });
 
-  let assignments = [];
+  /* ---------- lesson library: the curricula assigned to this student, every lesson in order ----------
+     Mab Cat teaches only these (the server checks again when a lesson starts). Teach one lesson, or
+     "Teach all" from the next unfinished one: she goes on to the following lesson by herself. */
+  let library = [];
+  const canAssign = () => ['admin', 'teacher', 'parent'].includes((MC.user() || {}).role);
   async function loadLessons() {
     const sid = $('#student').value; if (!sid) return;
-    try { assignments = await api(`/api/v1/students/${sid}/assignments`); } catch (e) { assignments = []; }
-    $('#curriculum').innerHTML = assignments.map((a, i) => `<option value="${i}">${esc(a.title)}</option>`).join('') || '<option>(nothing assigned — assign under Classes)</option>';
-    fillLessons();
+    try { library = await api(`/api/v1/students/${encodeURIComponent(sid)}/library`); } catch (e) { library = []; MC.toast(e.message); }
+    renderLibrary();
+    $('#assignBtn').classList.toggle('hidden', !canAssign());
   }
-  function fillLessons() {
-    const a = assignments[+$('#curriculum').value];
-    $('#lesson').innerHTML = a ? a.lessons.map((l) => `<option value="${esc(l.node_id)}">${esc(l.title)}</option>`).join('') : '';
+  const STATUS = (l) => (l.done ? ['✅', 'finished'] : l.started ? ['🟡', 'started'] : ['⚪', 'not started']);
+  function renderLibrary() {
+    if (!library.length) {
+      $('#library').innerHTML = `<div class="lib-empty">No curriculum is assigned to this student yet.${canAssign() ? '<br>Use <b>＋ Assign</b> to give one.' : ' Ask a teacher to assign one.'}</div>`;
+      return;
+    }
+    $('#library').innerHTML = library.map((c, ci) => {
+      const pct = c.lessons ? Math.round(100 * c.done / c.lessons) : 0;
+      const ready = c.status === 'ready';
+      const chapters = (c.chapters || []).map((ch) => `<details ${ch.lessons.some((l) => c.next && l.node_id === c.next.node_id) || c.chapters.length === 1 ? 'open' : ''}>
+        <summary>${esc(ch.title)} · ${ch.lessons.filter((l) => l.done).length}/${ch.lessons.length}</summary>
+        ${ch.lessons.map((l) => {
+          const [icon, tip] = STATUS(l);
+          return `<div class="lib-lesson${c.next && l.node_id === c.next.node_id ? ' next' : ''}"><span class="st" title="${tip}">${icon}</span>
+            <span class="t" title="${esc(l.title)}">${esc(l.title)}</span>${l.mastery != null ? `<span class="faint">${Math.round(l.mastery * 100)}%</span>` : ''}
+            <button class="sm" data-teach="${esc(l.node_id)}">▶ Teach</button></div>`;
+        }).join('')}</details>`).join('');
+      return `<div class="lib-cur"><div class="lib-head"><b>${esc(c.title)}</b>
+          ${canAssign() ? `<button class="sm" data-revoke="${ci}" title="Take this curriculum away from the student (progress is kept)">✕</button>` : ''}</div>
+        <div class="row" style="margin-top:4px"><span class="pill">${esc(c.subject || 'lesson')}${c.grade ? ' · grade ' + esc(c.grade) : ''}</span>
+          ${c.language ? `<span class="pill info">${esc(c.language)}</span>` : ''}${ready ? '' : `<span class="pill warn">${esc(c.status)}</span>`}</div>
+        <div class="lib-bar"><i style="width:${pct}%"></i></div>
+        <div class="row"><span class="faint">${c.done} of ${c.lessons} lessons finished</span><span class="spacer"></span>
+          ${c.next ? `<button class="sm primary" data-course="${esc(c.next.node_id)}" title="Teach every lesson in order, starting with ${esc(c.next.title)}">▶ Teach all</button>` : (c.lessons ? '<span class="pill good">all done 🎉</span>' : '')}</div>
+        ${chapters}</div>`;
+    }).join('');
+    $('#library').querySelectorAll('[data-teach]').forEach((b) => { b.onclick = () => teachLesson(b.dataset.teach, false); });
+    $('#library').querySelectorAll('[data-course]').forEach((b) => { b.onclick = () => teachLesson(b.dataset.course, true); });
+    $('#library').querySelectorAll('[data-revoke]').forEach((b) => { b.onclick = () => revoke(library[+b.dataset.revoke]); });
+    const n = library.find((c) => c.next);
+    $('#nextLesson').textContent = n ? `Recommended next: ${n.next.title}` : '';
   }
-  $('#student').onchange = loadLessons; $('#curriculum').onchange = fillLessons;
+  async function teachLesson(nodeId, course) {
+    if ($('#teachOn').value === 'robot') {
+      const dev = $('#device').value; if (!dev) return MC.toast('Pick the robot device first');
+      try {
+        const r = await api(`/api/v1/devices/${encodeURIComponent(dev)}/teach`, { body: { node_id: nodeId, course } });
+        bubble('system', `🤖 The robot is teaching “${esc(r.title || 'the lesson')}”${r.board ? '' : ' — its firmware has no lesson board yet, so the lesson is spoken'}`);
+      } catch (e) { MC.toast(e.message); }
+      return;
+    }
+    if (!sessionId) return MC.toast('Press “Connect & start session” first');
+    send({ type: 'start_lesson', node_id: nodeId, course: !!course });
+  }
+  async function revoke(c) {
+    if (!c || !confirm(`Take “${c.title}” away from this student? Their progress is kept.`)) return;
+    try { await api(`/api/v1/assignments?student_id=${encodeURIComponent($('#student').value)}&curriculum_id=${encodeURIComponent(c.curriculum_id)}`, { method: 'DELETE' }); }
+    catch (e) { MC.toast(e.message); }
+    loadLessons();
+  }
+  $('#assignBtn').onclick = async () => {
+    const box = $('#assignBox');
+    if (!box.classList.contains('hidden')) return box.classList.add('hidden');
+    let all = []; try { all = await api('/api/v1/curricula'); } catch (e) { return MC.toast(e.message); }
+    const have = new Set(library.map((c) => c.curriculum_id));
+    const ready = all.filter((c) => c.status === 'ready' && !have.has(c.id));
+    $('#assignPick').innerHTML = ready.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${c.grade ? ' · grade ' + esc(c.grade) : ''}</option>`).join('')
+      || '<option value="">(no other ready curriculum — upload one in the portal)</option>';
+    box.classList.remove('hidden');
+  };
+  $('#assignGo').onclick = async () => {
+    const cid = $('#assignPick').value; if (!cid) return;
+    try { await api(`/api/v1/assignments?student_id=${encodeURIComponent($('#student').value)}&curriculum_id=${encodeURIComponent(cid)}`, { method: 'POST' }); }
+    catch (e) { return MC.toast(e.message); }
+    $('#assignBox').classList.add('hidden'); loadLessons();
+  };
+  $('#student').onchange = loadLessons;
 
   /* ---------- WebSocket ---------- */
   $('#connectBtn').onclick = () => {
@@ -126,7 +203,7 @@
     ws.onmessage = (e) => (typeof e.data === 'string' ? onJson(JSON.parse(e.data)) : onBinary(e.data));
   };
   let hb;
-  function setEnabled(on) { ['#text', '#sendBtn', '#micBtn', '#lessonBtn', '#endBtn', '#voiceBtn', '#boardBtn'].forEach((s) => { $(s).disabled = !on; }); }
+  function setEnabled(on) { ['#text', '#sendBtn', '#micBtn', '#endBtn', '#voiceBtn', '#boardBtn'].forEach((s) => { $(s).disabled = !on; }); }
 
   function onBinary(buf) {
     const f = MC.unpackFrame(buf); if (!f) return log('!', 'bad binary frame');
@@ -143,29 +220,33 @@
       case 'connected':
         $('#conn').textContent = 'connected'; $('#conn').className = 'pill good';
         send({ type: 'session_start', student_id: $('#student').value, language: $('#lang').value === 'auto' ? undefined : $('#lang').value.split('-')[0],
-          tts: $('#tts').checked, tts_sample_rate: +$('#ttsRate').value, features: ['board'] });
+          tts: $('#tts').checked, tts_sample_rate: +$('#ttsRate').value, features: ['board', 'teach'] });
         hb = setInterval(() => send({ type: 'heartbeat' }), 25000); break;
       case 'session_started':
         sessionId = m.session_id; setEnabled(true); loadLanguages(); loadLessons();  // curricula assigned since the page opened
         if ($('#handsFree').checked && !mic) startMic();  // hands-free: listen without a tap
         bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}${m.voice_pipeline ? ` · voice: ${esc(m.voice_pipeline)}` : ''}`);
-        if (m.next_lesson) $('#nextLesson').textContent = `Recommended next: ${m.next_lesson.title}`; break;
+        break;
       case 'teacher_response': {
         const meta = `<span>${esc(m.engine)}</span>${m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${srcChips(m.sources)}`;
         bubble('teacher', esc(m.text), meta); break; }
       case 'quiz_question': showQuiz(m); break;
-      case 'answer_evaluation': bubble('system', `${m.correct ? '✅ correct' : '❌ not yet'} · score ${m.score} · ${esc(m.evaluator)} · attempt ${m.attempt}`); break;
+      case 'answer_evaluation': Lesson.evaluated(m); bubble('system', `${m.correct ? '✅ correct' : '❌ not yet'} · score ${m.score} · ${esc(m.evaluator)} · attempt ${m.attempt}`); break;
       case 'lesson_update':
         $('#lessonPill').textContent = m.step === 'completed' ? `completed ${m.score}` : `lesson: ${m.title || ''}`;
         $('#lessonPill').className = 'pill ' + (m.step === 'completed' ? 'good' : 'brand');
-        if (m.step === 'completed') { $('#quizBox').classList.add('hidden'); currentQuiz = null; if (m.next) $('#nextLesson').textContent = `Next: ${m.next.title}`; }
+        if (m.step === 'completed') { $('#quizBox').classList.add('hidden'); currentQuiz = null; loadLessons(); }
         if (m.plan_generator) bubble('system', `Lesson plan: ${esc(m.plan_generator)} · ${m.questions} questions`); break;
+      case 'teach_show': Lesson.show(m); break;
+      case 'teach_close': Lesson.close(); $('#quizBox').classList.add('hidden'); currentQuiz = null;
+        $('#lessonPill').textContent = 'free chat'; $('#lessonPill').className = 'pill'; break;
+      case 'curriculum_changed': loadLessons(); bubble('system', `📚 Lessons ${m.action === 'revoked' ? 'removed' : 'added'} — the library is up to date`); break;
       case 'board_show': Board.open(m); break;
       case 'board_result': Board.result(m); if (m.read != null && m.status !== 'unavailable') bubble('student', `✍️ ${esc(m.read)}`, `<span>handwriting ${Math.round((m.confidence || 0) * 100)}%</span>`); break;
       case 'board_hint': Board.hint(m); break;
       case 'board_close': Board.close(m); break;
-      case 'robot_expression': Board.setExpression(m.expression); Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
-      case 'tts_audio_start': dropStream = null; player.start(m.sample_rate); break;
+      case 'robot_expression': Board.setExpression(m.expression); Lesson.setExpression(m.expression); Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
+      case 'tts_audio_start': dropStream = null; player.start(m.sample_rate); Lesson.speech('start'); break;
       case 'tts_audio_end': if (m.interrupted) player.stop(); break;
       case 'tts_sentence': voiceChip(m); break;
       case 'tts_error': bubble('system', `⚠ voice: ${esc(m.message || m.code || 'speech failed')}`); break;
@@ -176,7 +257,7 @@
       case 'speech_detected': Robot.set('listening', 25, 25); break;
       case 'media_ready': $('#images').insertAdjacentHTML('afterbegin', `<p><img src="${esc(m.url)}?t=${Date.now()}" alt="Generated illustration"></p>`); authImgs(); break;
       case 'usage_limit_reached': bubble('system', '⏰ Daily learning time reached'); break;
-      case 'session_ended': bubble('system', `Session ended · ${m.summary.correct}/${m.summary.answers} correct · ${m.summary.learning_minutes} min`); sessionId = null; stopMic(); setEnabled(false); Board.close(); break;
+      case 'session_ended': bubble('system', `Session ended · ${m.summary.correct}/${m.summary.answers} correct · ${m.summary.learning_minutes} min`); sessionId = null; stopMic(); setEnabled(false); Board.close(); Lesson.close(); break;
       case 'error': case 'transcription_error': bubble('system', `⚠ ${esc(m.code)}: ${esc(m.message)}`); break;
       default: break;
     }
@@ -192,6 +273,7 @@
     currentQuiz = q;
     bubble('teacher quiz', `<b>Question ${q.question_index}/${q.total}</b><br>${esc(q.text)}`);
     const box = $('#quizBox'); box.classList.remove('hidden');
+    if (Lesson.ask(q)) { box.innerHTML = '<span class="faint">The question is on Mab Cat\'s board — tap an answer there, say it, or type it.</span>'; return; }
     box.innerHTML = q.options ? `<div class="row">${q.options.map((o, i) => `<button class="sm" data-opt="${i}">${esc(o)}</button>`).join('')}</div>`
       : '<span class="faint">Answer by typing or with 🎤 — answers are evaluated, not just accepted.</span>';
     box.querySelectorAll('[data-opt]').forEach((b) => { b.onclick = () => answer(q.options[+b.dataset.opt], +b.dataset.opt); });
@@ -209,7 +291,6 @@
     if (currentQuiz) answer(t); else { bubble('student', esc(t)); send({ type: 'student_message', text: t, session_id: sessionId, language: baseLang() || undefined }); }
   };
   $('#text').onkeydown = (e) => { if (e.key === 'Enter') $('#sendBtn').click(); };
-  $('#lessonBtn').onclick = () => { if ($('#lesson').value) send({ type: 'start_lesson', node_id: $('#lesson').value }); };
   $('#endBtn').onclick = () => send({ type: 'session_end' });
   $('#boardBtn').onclick = () => send({ type: 'board_start', activity: 'math' });
 
@@ -250,7 +331,7 @@
     micStarting = true;
     try {
       mic = await MC.startMic(micChunk, (rms) => {
-        micRms = rms; $('#level').style.width = Math.min(100, rms * 400) + '%'; Board.setLevel(rms);
+        micRms = rms; $('#level').style.width = Math.min(100, rms * 400) + '%'; Board.setLevel(rms); Lesson.setLevel(rms);
       });
     } catch (e) {
       micStarting = false;
@@ -268,7 +349,7 @@
     if (!mic) return; mic.stop(); mic = null;
     if (ws && ws.readyState === 1) send({ type: 'audio_stop' });
     $('#micBtn').textContent = '🎤 Talk'; $('#micBtn').classList.remove('rec'); $('#micState').textContent = 'mic off'; $('#level').style.width = '0';
-    Board.setLevel(null); held = []; loud = 0;
+    Board.setLevel(null); Lesson.setLevel(null); held = []; loud = 0;
   }
   $('#micBtn').onclick = () => (mic ? stopMic() : startMic());
 

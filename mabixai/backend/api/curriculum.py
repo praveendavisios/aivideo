@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..curriculum import extraction, lesson_planner, materials, rag, service
 from ..db import get_db
-from ..models import Assignment, Curriculum, CurriculumNode, Document, LessonPlan, Material, Student
+from ..models import Assignment, Curriculum, CurriculumNode, Document, LessonPlan, Material, Progress, Student
 from ..security import audit, current_user, get_student_for, require, visible_student_ids
 
 router = APIRouter(prefix="/api/v1")
@@ -255,16 +255,44 @@ def material_file(material_id: str, db: Session = Depends(get_db), user=Depends(
 
 
 # ------------------------------------------------------------ assignments
+def _changed(student_id, curriculum_id, action):
+    """Tell the screens teaching this student (robot, consoles) to fetch their lesson library again."""
+    if materials.notify_student:
+        materials.notify_student(student_id, {"type": "curriculum_changed", "student_id": student_id,
+                                               "curriculum_id": curriculum_id, "action": action})
+
+
 @router.post("/assignments", tags=["assignments"])
 def assign(student_id: str, curriculum_id: str, node_id: str | None = None, db: Session = Depends(get_db),
            user=Depends(require("teacher", "parent"))):
-    get_curriculum(db, user, curriculum_id)
+    c = get_curriculum(db, user, curriculum_id)
+    if c.status != "ready":
+        raise HTTPException(409, f"{c.title!r} is {c.status}: it can be assigned once its files have been read")
     st = get_student_for(db, user, student_id)
     if not db.scalar(select(Assignment).where(Assignment.student_id == st.id, Assignment.curriculum_id == curriculum_id,
                                               Assignment.node_id == node_id)):
         db.add(Assignment(student_id=st.id, curriculum_id=curriculum_id, node_id=node_id, assigned_by=user.id))
     audit(db, user.id, "assignment.create", st.id, curriculum=curriculum_id, node=node_id)
     db.commit()
+    _changed(st.id, curriculum_id, "assigned")
+    return {"ok": True}
+
+
+@router.delete("/assignments", tags=["assignments"])
+def revoke(student_id: str, curriculum_id: str, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+    """Take a curriculum away from a student. Their progress is kept (it comes back if it is assigned again)."""
+    st = get_student_for(db, user, student_id)
+    rows = db.scalars(select(Assignment).where(Assignment.student_id == st.id,
+                                               Assignment.curriculum_id == curriculum_id)).all()
+    if not rows:
+        raise HTTPException(404, "Not assigned")
+    if user.role != "admin" and not any(a.assigned_by == user.id for a in rows) and st.parent_id != user.id:
+        get_curriculum(db, user, curriculum_id, write=True)  # only the owner / who assigned it / the parent
+    for a in rows:
+        db.delete(a)
+    audit(db, user.id, "assignment.revoke", st.id, curriculum=curriculum_id)
+    db.commit()
+    _changed(st.id, curriculum_id, "revoked")
     return {"ok": True}
 
 
@@ -277,4 +305,43 @@ def assignments(student_id: str, db: Session = Depends(get_db), user=Depends(cur
         out.append({"curriculum_id": a.curriculum_id, "title": c.title if c else "?", "node_id": a.node_id,
                     "lessons": [{"node_id": n.id, "title": n.title, "level": n.level}
                                 for n in service.leaf_nodes_in_order(db, a.curriculum_id)]})
+    return out
+
+
+@router.get("/students/{student_id}/library", tags=["assignments"])
+def library(student_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """The curricula assigned to this student, each with its chapters and every lesson in order, what the
+    student has finished or started, and the recommended next lesson. Only assigned curricula: this is what
+    Mab Cat may teach (the server checks it again when a lesson starts)."""
+    st = get_student_for(db, user, student_id)
+    assigned = list(dict.fromkeys(db.scalars(select(Assignment.curriculum_id).where(Assignment.student_id == st.id)
+                                             .order_by(Assignment.id))))
+    done = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
+    out = []
+    for c in (db.get(Curriculum, cid) for cid in assigned):
+        if not c:
+            continue
+        nodes = {n.id: n for n in db.scalars(select(CurriculumNode).where(CurriculumNode.curriculum_id == c.id))}
+        chapters, index = [], {}
+        for n in service.leaf_nodes_in_order(db, c.id) if c.status == "ready" else []:
+            ch = n if n.level == "chapter" else None
+            p = nodes.get(n.parent_id)
+            while p is not None and ch is None:
+                ch = p if p.level == "chapter" else None
+                p = nodes.get(p.parent_id)
+            key = ch.id if ch else ""
+            if key not in index:
+                index[key] = len(chapters)
+                chapters.append({"id": key or None, "title": ch.title if ch else c.title, "lessons": []})
+            pr = done.get(n.id)
+            chapters[index[key]]["lessons"].append({
+                "node_id": n.id, "title": n.title, "level": n.level, "done": bool(pr and pr.completed),
+                "started": bool(pr and pr.attempts), "mastery": round(pr.mastery, 2) if pr else None,
+                "questions": len(n.questions or [])})
+        lessons = [ls for ch in chapters for ls in ch["lessons"]]
+        nxt = next((ls for ls in lessons if not ls["done"]), None)
+        out.append({"curriculum_id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade,
+                    "language": c.language, "status": c.status, "error": c.error, "assigned": True,
+                    "lessons": len(lessons), "done": sum(ls["done"] for ls in lessons),
+                    "next": {"node_id": nxt["node_id"], "title": nxt["title"]} if nxt else None, "chapters": chapters})
     return out

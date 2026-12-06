@@ -91,3 +91,91 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
 .board-ask{position:absolute;left:3%;bottom:3%;display:flex;gap:8px;align-items:center;background:#fff;border-radius:10px;padding:6px 10px;box-shadow:0 2px 10px rgba(0,0,0,.15);font-weight:700}
 .board-ask.hidden,.board-note.hidden{display:none}
 .board-note{position:absolute;left:3%;top:68%;font-weight:700;color:#1d2b53;font-size:18px}
+
+/* ---------- Mab Cat's lesson board (lesson.js) and pictures (pictures.js) ---------- */
+.lesson{display:flex;flex-direction:column;gap:8px;background:#1c1d72;border-radius:18px;padding:10px;container-type:inline-size}
+.lesson.hidden{display:none}
+.lesson.big{position:fixed;inset:3vh 3vw;z-index:40;box-shadow:0 30px 80px rgba(5,10,50,.55);padding:14px}
+.lesson-top{display:flex;align-items:center;gap:8px;color:#e8f6ff;min-height:44px}
+.lesson-name{font-weight:800;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lesson-top button{background:#2a3fc4;color:#fff;border-color:transparent;box-shadow:none}
+.lesson-dots{display:flex;gap:4px;align-items:center}
+.lesson-dots i{width:9px;height:9px;border-radius:50%;background:#3a4bb0;transition:background .3s,transform .3s}
+.lesson-dots i.past{background:#5ee08a}.lesson-dots i.now{background:#ffd34d;transform:scale(1.35)}
+.lesson-dots i.quiz{width:auto;height:15px;padding:0 5px;border-radius:8px;font-style:normal;font-size:11px;font-weight:800;color:#1c1d72;line-height:15px}
+.lesson-paper{position:relative;display:grid;grid-template-columns:minmax(110px,38%) 1fr;gap:14px;align-items:center;min-height:250px;
+  padding:16px 18px;border-radius:12px;overflow:hidden;color:#1d2b53;
+  background:repeating-linear-gradient(#fbfaf5 0 31px,#e9eef8 31px 32px);border:6px solid #d9dee9;box-shadow:inset 0 0 0 2px #fff}
+.lesson.big .lesson-paper{flex:1;grid-template-columns:minmax(200px,36%) 1fr;padding:30px 36px}
+.lesson-paper.in{animation:lpIn .45s ease}
+@keyframes lpIn{from{opacity:.2;transform:translateX(14px)}}
+.lesson-pic{display:flex;flex-direction:column;gap:8px;align-items:center}
+.lesson-card{position:relative;width:100%;max-width:230px;aspect-ratio:1;background:#fff;border-radius:22px;padding:8px;
+  box-shadow:0 6px 18px rgba(29,43,83,.12);animation:lpPop .6s cubic-bezier(.3,1.6,.5,1)}
+.lesson.big .lesson-card{max-width:380px}
+.lesson-card svg{width:100%;height:100%;display:block}
+.lesson-badge{position:absolute;right:-8px;top:-10px;font-size:30px;filter:drop-shadow(0 3px 4px rgba(0,0,0,.2));animation:lpBob 2.4s ease-in-out infinite .8s}
+.lesson-big-emoji{display:flex;align-items:center;justify-content:center;height:100%;font-size:90px}
+.lesson-big-emoji.wobble{animation:lpWobble 1.6s ease-in-out infinite}
+.lesson-img{width:100%;max-width:230px;border-radius:14px;border:3px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,.15);animation:lpPop .6s ease}
+.lesson-text{min-width:0}
+.lesson-kind{display:inline-block;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px;background:#e9edff;color:#3355e0;margin-bottom:6px}
+.lesson-kind.k-words{background:#fff1d6;color:#9a5b00}.lesson-kind.k-example{background:#e6f8ee;color:#0f7a50}
+.lesson-kind.k-activity{background:#fde9f3;color:#b0236b}.lesson-kind.k-recap{background:#fff6cc;color:#8a6a00}
+.lesson-kind.k-quiz{background:#efe6ff;color:#6d2fd6}.lesson-kind.k-done{background:#e2f6ed;color:#0f8a5c}
+.lesson-title{margin:0 0 8px;font-size:24px;line-height:1.25;font-family:"Comic Neue","Comic Sans MS","Chalkboard SE","Segoe Print",var(--font);color:#2c3e9e}
+.lesson-lines{font-family:"Comic Neue","Comic Sans MS","Chalkboard SE","Segoe Print",var(--font);font-size:19px;line-height:32px}
+.lesson.big .lesson-title{font-size:38px}.lesson.big .lesson-lines{font-size:28px;line-height:44px}
+.lesson-line{margin-bottom:4px}.faint-line{color:#8189a8;font-size:15px}
+.hw{display:inline-block;opacity:0;transform:translateY(5px) rotate(-2deg);animation:hwIn .28s ease forwards var(--d)}
+.hw.hl{background:linear-gradient(transparent 55%,#ffe066 55%) no-repeat;background-size:0 100%;
+  animation:hwIn .28s ease forwards var(--d),hwMark .5s ease forwards calc(var(--d) + .35s);font-weight:700;color:#b03a00}
+@keyframes hwIn{to{opacity:1;transform:none}}@keyframes hwMark{to{background-size:100% 100%}}
+.lesson-opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.lesson-opt{font-size:17px;padding:9px 16px;border:2px solid #c7d0f0;background:#fff;opacity:0;animation:hwIn .3s ease forwards var(--d)}
+.lesson-opt.picked{border-color:#3355e0}.lesson-opt.right{background:#e2f6ed;border-color:#0f8a5c}.lesson-opt.wrong{background:#fde8ea;border-color:#c53039}
+.lesson-stamp{position:absolute;right:18px;top:10px;font-size:84px;font-weight:900;opacity:0;pointer-events:none}
+.lesson-stamp.on{animation:lpStamp .5s cubic-bezier(.3,1.6,.5,1) forwards}.lesson-stamp.good{color:#16a34a}.lesson-stamp.bad{color:#dc2626}
+@keyframes lpStamp{from{opacity:0;transform:scale(2.4) rotate(-20deg)}to{opacity:.9;transform:scale(1) rotate(-8deg)}}
+.lesson-stars{display:flex;gap:4px;font-size:40px;margin-bottom:6px}
+.lesson-stars .star{color:#d9dee9;opacity:0;animation:lpPop .5s cubic-bezier(.3,1.6,.5,1) forwards var(--d)}
+.lesson-stars .star.on{color:#fbbf24;text-shadow:0 2px 6px rgba(245,158,11,.45)}
+.lesson-confetti{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.lesson-confetti i{position:absolute;top:-12px;width:9px;height:14px;border-radius:2px;animation:lpFall 2.6s ease-in forwards var(--d)}
+@keyframes lpFall{to{transform:translate(var(--x),330px) rotate(var(--r));opacity:.2}}
+.lesson-ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lesson-ctrl button{font-size:14px}
+.lesson-auto{display:flex;align-items:center;gap:5px;color:#e8f6ff;font-weight:700;font-size:13px}.lesson-auto input{width:auto}
+.lesson-hint{color:#c6cdf5}
+@keyframes lpPop{0%{opacity:0;transform:scale(.6)}100%{opacity:1;transform:none}}
+@keyframes lpBob{50%{transform:translateY(-6px) rotate(6deg)}}
+@keyframes lpWobble{25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
+.pic .pic-s{stroke-dasharray:1;stroke-dashoffset:1;fill-opacity:0;animation:picDraw .6s ease forwards var(--d),picFill .35s ease forwards calc(var(--d) + .45s)}
+.pic .pic-s.pic-fill{stroke-dashoffset:0;animation:picFill .45s ease forwards var(--d)}
+@keyframes picDraw{to{stroke-dashoffset:0}}@keyframes picFill{to{fill-opacity:1}}
+@media (prefers-reduced-motion:reduce){.hw,.hw.hl,.lesson-opt,.lesson-stars .star,.pic .pic-s,.lesson-card,.lesson-paper.in,.lesson-badge,.lesson-big-emoji.wobble{animation:none;opacity:1;transform:none;stroke-dashoffset:0;fill-opacity:1;background-size:100% 100%}}
+@media(max-width:560px){.lesson-paper{grid-template-columns:1fr}.lesson-card{max-width:160px}}
+
+/* ---------- lesson library ---------- */
+.lib{display:flex;flex-direction:column;gap:10px;max-height:520px;overflow:auto}
+.lib-cur{border:1px solid var(--line);border-radius:16px;padding:10px 12px;background:var(--panel)}
+.lib-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lib-head b{font-size:15px}
+.lib-bar{height:7px;border-radius:99px;background:var(--panel2);overflow:hidden;margin:7px 0}
+.lib-bar i{display:block;height:100%;background:linear-gradient(90deg,#22c55e,#3355e0)}
+.lib details{margin-top:4px}.lib summary{font-size:13px;color:var(--muted);padding:3px 0}
+.lib-lesson{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:10px}
+.lib-lesson:hover{background:var(--panel2)}.lib-lesson .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lib-lesson.next{background:var(--brandsoft)}
+.lib-lesson .st{width:20px;text-align:center}
+.lib-empty{padding:14px;text-align:center;color:var(--muted);border:2px dashed var(--line);border-radius:14px}
+
+/* while a lesson is on the board its column gets wider; a narrow board puts the picture above the words */
+.g3.lesson-on{grid-template-columns:minmax(0,1.75fr) minmax(0,1fr) minmax(0,.85fr)}
+@media(max-width:1100px){.g3.lesson-on{grid-template-columns:1fr}}
+@container (max-width:520px){
+  .lesson-paper{grid-template-columns:1fr;gap:8px;padding:12px}
+  .lesson-card{max-width:150px;margin:0 auto}.lesson-img{max-width:150px}
+  .lesson-title{font-size:20px}.lesson-lines{font-size:17px;line-height:29px}
+  .lesson-top .board-mic{display:none}}
+.lib-head b{flex:1;min-width:0}

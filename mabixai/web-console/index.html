@@ -70,10 +70,12 @@
     </section>
 
     <div class="stack col3">
-      <section class="card"><h2>Lessons</h2><div class="body stack">
-        <label class="f">Assigned curriculum<select id="curriculum"></select></label>
-        <label class="f">Lesson<select id="lesson"></select></label>
-        <button class="primary" id="lessonBtn" disabled>Start lesson</button>
+      <section class="card"><h2>Lesson library<span class="spacer"></span>
+        <button class="sm hidden" id="assignBtn" title="Give this student another curriculum">＋ Assign</button></h2><div class="body stack">
+        <div class="row hidden" id="assignBox"><select id="assignPick" style="flex:1"></select><button class="sm primary" id="assignGo">Assign</button></div>
+        <label class="f">Teach on<select id="teachOn"><option value="here">This console (board in the simulator)</option>
+          <option value="robot">The robot's own screen</option></select></label>
+        <div class="lib" id="library"><div class="lib-empty">Sign in to see the lessons.</div></div>
         <span class="faint" id="nextLesson"></span>
       </div></section>
       <section class="card"><h2>Protocol log <span class="spacer"></span><label class="row faint"><input type="checkbox" id="showBin" style="width:auto"> audio frames</label><button class="sm" id="dlLog">Download</button><button class="sm" id="clrLog">Clear</button></h2>
@@ -84,6 +86,8 @@
 <script src="common.js"></script>
 <script src="robot.js"></script>
 <script src="board.js"></script>
+<script src="pictures.js"></script>
+<script src="lesson.js"></script>
 <script src="teach.js"></script>
 </body>
 </html>

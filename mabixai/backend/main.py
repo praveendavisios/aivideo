@@ -63,10 +63,25 @@ def create_app(mount_studio=True, database_url=None):
         loop = asyncio.get_running_loop()
 
         def notify(device_id, msg):
+            if loop.is_closed() or not loop.is_running():  # this app has stopped (tests start several)
+                return
             coro = websocket.hub.broadcast(device_id, msg, kind="teach") if device_id else \
                 asyncio.gather(*[websocket.hub.broadcast(d, msg, kind="teach") for d in list(websocket.hub.conns)])
             asyncio.run_coroutine_threadsafe(coro, loop)
         materials.notify = notify
+
+        def notify_student(student_id, msg):
+            """Tell every teaching screen open for this student (curriculum_changed: reload the lesson library)."""
+            if loop.is_closed() or not loop.is_running():
+                return
+
+            async def go():
+                for conns in list(websocket.hub.conns.values()):
+                    for c in list(conns):
+                        if c.kind == "teach" and c.student_id == student_id:
+                            await c.send(msg)
+            asyncio.run_coroutine_threadsafe(go(), loop)
+        materials.notify_student = notify_student
 
         async def housekeeping():
             while True:

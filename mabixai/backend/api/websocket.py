@@ -16,12 +16,12 @@ import threading
 import time
 import uuid
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
 from ..config import settings
 from ..db import session_scope, utcnow
 from ..models import Device, Student, TeachingSession, Turn, User
-from ..security import audit, authenticate_device, user_from_token, visible_student_ids
+from ..security import audit, authenticate_device, current_user, user_from_token, visible_student_ids
 from ..speech.audio.preprocessing import FORMATS as AUDIO_FORMATS, AudioError
 from ..speech.session_manager import AudioSession
 from ..speech.tts import engines as tts
@@ -100,7 +100,8 @@ class Conn:
         self.voice = None          # Pipecat VoiceSession (speech in and out for this connection)
         self.voice_audio = None    # microphone format while the Pipecat pipeline is listening
         self.board = None          # math_practice.MathPractice while the board is open
-        self.features = set()      # what the client can show, e.g. {"board"}
+        self.features = set()      # what the client can show, e.g. {"board", "teach"}
+        self.is_robot = False      # signed in with the device token (the robot itself, not a console)
         self.last_activity = time.time()
         self.closed = False
 
@@ -303,6 +304,7 @@ async def teaching_ws(ws: WebSocket, device_id: str):
         return
     conn = Conn(ws, device_id, "teach")
     conn.student_id = ident["student_id"]
+    conn.is_robot = ident.get("actor") == device_id
     hub.add(device_id, conn)
     await conn.send({"type": "connected", "device_id": device_id, "protocol": protocol.PROTOCOL_VERSION,
                      "heartbeat_s": settings.HEARTBEAT_S, "student_id": conn.student_id,
@@ -368,7 +370,8 @@ async def _start_session(conn, msg):
             return None, err
         s = TeachingSession(id=msg.get("session_id") or f"ses_{uuid.uuid4().hex[:10]}", student_id=st.id,
                             device_id=conn.device_id, curriculum_id=msg.get("curriculum_id"),
-                            state={"mode": "chat", "persona": msg.get("persona")} if msg.get("persona") else {"mode": "chat"})
+                            state={"mode": "chat", **({"persona": msg["persona"]} if msg.get("persona") else {}),
+                                   **({"teach": True} if "teach" in (msg.get("features") or []) else {})})
         db.add(s)
         audit(db, conn.device_id, "session.start", s.id, student=st.id)
         return {"id": s.id, "student": st.display_name, "language": st.preferred_language,
@@ -425,7 +428,10 @@ async def _teach_message(conn, msg):
         await conn.error("no_session", "Send session_start first")
         return
     if t == "start_lesson":
-        out = await asyncio.to_thread(_run_teacher, conn.session_id, "start_lesson", msg.get("node_id"))
+        await _start_lesson(conn, msg.get("node_id"), bool(msg.get("course")))
+    elif t in TEACH_ACTIONS:
+        await _stop_speaking(conn)
+        out = await asyncio.to_thread(_run_teacher, conn.session_id, "teach", TEACH_ACTIONS[t], msg.get("step"))
         await deliver(conn, out, getattr(conn, "language", "en"))
     elif t in ("student_message", "student_answer"):
         text = msg.get("text") or ""
@@ -484,6 +490,29 @@ async def _teach_message(conn, msg):
         await conn.error("unknown_type", f"Unknown message type {t!r}")
 
 
+TEACH_ACTIONS = {"teach_next": "next", "teach_back": "back", "teach_repeat": "repeat", "teach_close": "close"}
+
+
+async def _start_lesson(conn, node_id=None, course=False):
+    """A lesson from the student's assigned curricula (no node_id: the next one), on the lesson board when
+    the client shows it. The math board closes first: one board at a time."""
+    if conn.board:
+        conn.board = None
+        await conn.send({"type": "board_close", "reason": "lesson"})
+    await _stop_speaking(conn)
+    out = await asyncio.to_thread(_run_teacher, conn.session_id, "start_lesson", node_id, course)
+    await deliver(conn, out, getattr(conn, "language", "en"))
+    return out
+
+
+def _lesson_on_board(session_id):
+    """A lesson is being taught or quizzed (its own flow: no math board popping up over it)."""
+    with session_scope() as db:
+        s = db.get(TeachingSession, session_id)
+        state = s.state if s and isinstance(s.state, dict) else {}
+        return state.get("mode") == "lesson" and state.get("phase") in ("teaching", "awaiting_answer")
+
+
 async def _end_session(conn):
     with session_scope() as db:
         s = db.get(TeachingSession, conn.session_id)
@@ -534,13 +563,6 @@ def _board_turns(session_id, turns):
         for role, text in turns:
             if text:
                 db.add(Turn(session_id=session_id, role=role, text=str(text)[:2000], meta={"kind": "board"}))
-
-
-def _awaiting_lesson_answer(session_id):
-    with session_scope() as db:
-        s = db.get(TeachingSession, session_id)
-        state = s.state if s and isinstance(s.state, dict) else {}
-        return state.get("mode") == "lesson" and state.get("phase") == "awaiting_answer"
 
 
 def _reply_language(conn, text, given=None):
@@ -608,11 +630,11 @@ async def _board_problem(conn, op, a, b, speak=True, language=None):
 async def _board_from_teacher(conn, out):
     """The AI teacher asked a sum while chatting ("Great! Now, what is 5 + 2?"): open the board with it,
     so the child writes the answer. Lesson quiz questions keep their own answer flow."""
-    if conn.board or "board" not in conn.features or any(m.get("type") == "quiz_question" for m in out):
+    if conn.board or "board" not in conn.features or any(m.get("type") in ("quiz_question", "teach_show") for m in out):
         return
     said = [m for m in out if m.get("type") == "teacher_response" and m.get("text")]
     prob = math_practice.asked_problem(said[-1]["text"]) if said else None
-    if not prob or await asyncio.to_thread(_awaiting_lesson_answer, conn.session_id):
+    if not prob or await asyncio.to_thread(_lesson_on_board, conn.session_id):
         return
     await _board_problem(conn, *prob, speak=False, language=_reply_language(conn, said[-1]["text"]))
     said[-1]["text"] += " " + conn.board.say("your_turn")
@@ -712,6 +734,8 @@ async def _board_text(conn, text, input_kind="text", language=None):
     - a problem ("what is 7 + 5?", "3 x 4") opens the board with it;
     - "let's do maths" starts a practice round."""
     b = conn.board
+    if not b and "teach" in conn.features and await asyncio.to_thread(_lesson_on_board, conn.session_id):
+        return False  # in a lesson the child's words go to the lesson
     asked = math_practice.parse_problem(text)
     if b and b.problem and not b.problem.solved:
         yes = math_practice.yes_no(text) if b.problem.pending_confirm is not None else None
@@ -850,3 +874,27 @@ async def audio_ws(ws: WebSocket, device_id: str):
         hub.remove(device_id, conn)
         if conn.audio:
             await conn.audio.stop()
+
+
+# ------------------------------------------------------------ lessons on the robot, started from the dashboard
+@router.post("/api/v1/devices/{device_id}/teach", tags=["devices"])
+async def teach_on_robot(device_id: str, body: dict, user=Depends(current_user)):
+    """Start a lesson on the robot itself (its own connection and screen), e.g. from the console's lesson
+    library: {"node_id": "...", "course": false}. The robot must be online with a teaching session; the
+    lesson must be in a curriculum assigned to the student it teaches."""
+    with session_scope() as db:
+        d = db.get(Device, device_id)
+        if not d or not d.enabled or not (d.owner_id == user.id or user.role == "admin"):
+            raise HTTPException(404, "Robot not found")
+        audit(db, user.id, "robot.teach", device_id, node=str(body.get("node_id") or ""))
+    robot = next((c for c in hub.peers(device_id, "teach") if c.is_robot and c.session_id and not c.closed), None)
+    if not robot:
+        raise HTTPException(409, "The robot is not connected (switch it on and wait for its face), or it has no "
+                                 "teaching session yet")
+    out = await _start_lesson(robot, body.get("node_id"), bool(body.get("course")))
+    err = next((m for m in out if m.get("type") == "error"), None)
+    if err:
+        raise HTTPException(400, err.get("message") or err.get("code"))
+    return {"ok": True, "device_id": device_id, "session_id": robot.session_id,
+            "board": "teach" in robot.features,
+            "title": next((m.get("title") for m in out if m.get("type") == "lesson_update"), None)}
