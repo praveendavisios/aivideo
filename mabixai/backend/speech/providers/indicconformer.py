@@ -2,7 +2,10 @@
 
 Model: ai4bharat/indic-conformer-600m-multilingual (MABCAT_INDIC_MODEL), loaded with
 trust_remote_code=True. Decoders: "ctc" (faster) or "rnnt" (usually more accurate),
-MABCAT_INDIC_DECODER. Device: MABCAT_INDIC_DEVICE (auto | cuda | cpu). If it fails on the GPU
+MABCAT_INDIC_DECODER. Device: MABCAT_INDIC_DEVICE (auto | cuda | cpu). Its encoder and decoders are ONNX
+models run by onnxruntime, which uses the GPU only when onnxruntime-gpu is installed; so auto puts it on
+the GPU only then, and only when MABCAT_INDIC_GPU_MB are free. Otherwise the GPU copy would only take
+memory from the other models (running the GPU out of memory can crash the NVIDIA driver). If it fails on the GPU
 (out of memory, or a CUDA build that does not support the card), it moves to the CPU and the
 same audio is transcribed again there, so one GPU problem does not lose the child's words.
 
@@ -20,6 +23,7 @@ import logging
 import threading
 
 from ...config import settings
+from .. import gpu
 from .base import ProviderUnavailable, STTProvider, Transcript
 
 log = logging.getLogger("mabcat.stt.indic")
@@ -44,7 +48,7 @@ def _get():
                 _model = AutoModel.from_pretrained(settings.INDIC_MODEL, trust_remote_code=True)
             except Exception as exc:
                 raise ProviderUnavailable(f"IndicConformer model could not be loaded ({settings.INDIC_MODEL}): {exc}") from exc
-            if settings.INDIC_DEVICE != "cpu" and not _gpu_failed and torch.cuda.is_available():
+            if not _gpu_failed and _use_gpu(torch):
                 try:
                     _model = _model.to("cuda")
                     _device = "cuda"
@@ -52,6 +56,27 @@ def _get():
                     log.warning("IndicConformer stays on CPU: %s", exc)
             log.info("IndicConformer loaded on %s", _device)
     return _model
+
+
+def _onnx_has_cuda():
+    try:
+        import onnxruntime
+        return "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+    except Exception:
+        return False
+
+
+def _use_gpu(torch):
+    """cuda: when asked. auto: when onnxruntime can use the GPU and there is room. cpu: never."""
+    if settings.INDIC_DEVICE == "cpu" or not torch.cuda.is_available():
+        return False
+    if settings.INDIC_DEVICE == "cuda":
+        return True
+    if not _onnx_has_cuda():
+        log.info("IndicConformer stays on the CPU: onnxruntime has no CUDA provider (pip install onnxruntime-gpu "
+                 "and set MABCAT_INDIC_DEVICE=cuda to run it on the GPU)")
+        return False
+    return gpu.room_for("IndicConformer", settings.INDIC_GPU_MB)
 
 
 def _move_to_cpu(reason):

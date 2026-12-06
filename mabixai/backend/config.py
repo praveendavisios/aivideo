@@ -53,9 +53,11 @@ class Settings:
     WHISPER_MODEL = (os.environ.get("MABCAT_WHISPER_MODEL") or "large-v3")
     WHISPER_DEVICE = (os.environ.get("MABCAT_WHISPER_DEVICE") or "auto")      # auto | cuda | cpu
     WHISPER_COMPUTE = (os.environ.get("MABCAT_WHISPER_COMPUTE") or "auto")    # float16 | int8_float16 | int8
+    WHISPER_GPU_MB = _int("MABCAT_WHISPER_GPU_MB", 0)    # GPU memory it needs to load there; 0: by model size
     INDIC_MODEL = os.environ.get("MABCAT_INDIC_MODEL", "ai4bharat/indic-conformer-600m-multilingual")
     INDIC_DECODER = (os.environ.get("MABCAT_INDIC_DECODER") or "rnnt")         # ctc | rnnt
     INDIC_DEVICE = (os.environ.get("MABCAT_INDIC_DEVICE") or "auto")         # auto | cuda | cpu
+    INDIC_GPU_MB = _int("MABCAT_INDIC_GPU_MB", 3000)     # GPU memory it needs to load there
     OPENAI_STT_MODEL = (os.environ.get("MABCAT_OPENAI_STT_MODEL") or "gpt-4o-mini-transcribe")
     OPENAI_STT_USD_PER_MIN = float(os.environ.get("MABCAT_OPENAI_STT_USD_PER_MIN", "0.003"))
     STT_PARTIAL_INTERVAL_MS = _int("MABCAT_STT_PARTIAL_INTERVAL_MS", 900)

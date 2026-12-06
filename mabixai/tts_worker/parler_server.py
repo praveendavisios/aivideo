@@ -15,6 +15,8 @@ HTTP (MABCAT_PARLER_URL, default http://127.0.0.1:8010). It imports nothing from
 
 Model: ai4bharat/indic-parler-tts (Apache-2.0), ~0.9 B parameters, about 2 GB of GPU memory in bfloat16.
 Keep it on 127.0.0.1; if it must listen on the network set PARLER_TOKEN and MABCAT_PARLER_TOKEN.
+It loads onto the GPU only when PARLER_GPU_MB (default 3500) are free: running the GPU out of memory
+can crash the NVIDIA driver. Start it before the main server, which then fits its models around it.
 """
 import io
 import logging
@@ -47,11 +49,26 @@ SPEAKERS = {
 STYLE = os.environ.get("PARLER_STYLE", (
     "{speaker} speaks in a warm, friendly and expressive voice at a moderate pace, like a kind teacher "
     "talking to a young child. The recording is very clear and close up, with no background noise."))
+GPU_MB = int(os.environ.get("PARLER_GPU_MB", "3500"))   # free GPU memory needed to load and speak
 CACHE_SIZE = int(os.environ.get("PARLER_CACHE", "256"))  # repeated phrases ("Correct!") are served from memory
 
 state = {"model": None, "error": None, "device": None}
 gpu_lock = threading.Lock()
 cache = OrderedDict()
+
+
+def gpu_free_mb():
+    """Free memory of GPU 0 from nvidia-smi (opens no CUDA context), or None."""
+    import shutil
+    import subprocess
+    if not shutil.which("nvidia-smi"):
+        return None
+    try:
+        out = subprocess.run(["nvidia-smi", "--id=0", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5).stdout
+        return int(float(out.split()[0]))
+    except Exception:
+        return None
 
 
 def load():
@@ -60,6 +77,10 @@ def load():
         from parler_tts import ParlerTTSForConditionalGeneration
         from transformers import AutoTokenizer
         device = os.environ.get("PARLER_DEVICE") or ("cuda:0" if torch.cuda.is_available() else "cpu")
+        free = gpu_free_mb() if device.startswith("cuda") and not os.environ.get("PARLER_DEVICE") else None
+        if free is not None and free < GPU_MB:
+            raise RuntimeError(f"only {free} MB of GPU memory free, the voice needs about {GPU_MB} MB: stop other "
+                               "GPU programs (or start this service first) and restart it")
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         t0 = time.time()
         model = ParlerTTSForConditionalGeneration.from_pretrained(MODEL_ID).to(device, dtype=dtype)

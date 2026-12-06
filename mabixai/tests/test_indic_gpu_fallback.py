@@ -92,3 +92,64 @@ def test_cpu_errors_are_not_retried(monkeypatch, fake_torch):
     monkeypatch.setattr(ic, "_device", "cpu")
     with pytest.raises(RuntimeError, match="bad audio"):
         ic.IndicConformerProvider().transcribe(np.zeros(16000, dtype=np.float32), language="ml")
+
+
+# ---------------------------------------------------------------- loading only when the GPU has room
+# Running the GPU out of memory crashed the NVIDIA driver on the RTX 5080 PC ("uvm encountered global
+# fatal error"), so models check free memory first and load on the CPU when there is not enough.
+
+from mabixai.backend.config import settings  # noqa: E402
+from mabixai.backend.speech import gpu  # noqa: E402
+from mabixai.backend.speech.providers import faster_whisper as fw  # noqa: E402
+
+
+def test_room_for(monkeypatch):
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 2000)
+    assert gpu.room_for("x", 1500) and not gpu.room_for("x", 4500)
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: None)  # no nvidia-smi: do not block the GPU
+    assert gpu.room_for("x", 4500)
+
+
+def test_whisper_needs_by_model(monkeypatch):
+    monkeypatch.setattr(settings, "WHISPER_GPU_MB", 0)
+    assert fw.gpu_mb_needed("large-v3") == 4500
+    assert fw.gpu_mb_needed("large-v3-turbo") == 3000
+    assert fw.gpu_mb_needed("small") == 1500
+    monkeypatch.setattr(settings, "WHISPER_GPU_MB", 6000)
+    assert fw.gpu_mb_needed("small") == 6000
+
+
+def test_whisper_goes_to_cpu_when_the_gpu_is_full(monkeypatch):
+    ct2 = types.ModuleType("ctranslate2")
+    ct2.get_cuda_device_count = lambda: 1
+    monkeypatch.setitem(sys.modules, "ctranslate2", ct2)
+    monkeypatch.setattr(settings, "WHISPER_DEVICE", "auto")
+    monkeypatch.setattr(settings, "WHISPER_COMPUTE", "auto")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "large-v3")
+    monkeypatch.setattr(settings, "WHISPER_GPU_MB", 0)
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 1200)
+    assert fw._device() == ("cpu", "int8")
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 9000)
+    assert fw._device() == ("cuda", "float16")
+    monkeypatch.setattr(settings, "WHISPER_DEVICE", "cuda")  # asked for explicitly: no check
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 100)
+    assert fw._device()[0] == "cuda"
+
+
+def test_indic_auto_uses_gpu_only_when_onnxruntime_can(monkeypatch, fake_torch):
+    monkeypatch.setattr(settings, "INDIC_DEVICE", "auto")
+    monkeypatch.setattr(settings, "INDIC_GPU_MB", 3000)
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 9000)
+    ort = types.ModuleType("onnxruntime")
+    ort.get_available_providers = lambda: ["AzureExecutionProvider", "CPUExecutionProvider"]  # as on the PC
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    assert not ic._use_gpu(fake_torch)
+    ort.get_available_providers = lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert ic._use_gpu(fake_torch)
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 1000)  # onnxruntime-gpu, but no room
+    assert not ic._use_gpu(fake_torch)
+    monkeypatch.setattr(settings, "INDIC_DEVICE", "cpu")
+    monkeypatch.setattr(gpu, "free_mb", lambda index=0: 9000)
+    assert not ic._use_gpu(fake_torch)
+    monkeypatch.setattr(settings, "INDIC_DEVICE", "cuda")
+    assert ic._use_gpu(fake_torch)

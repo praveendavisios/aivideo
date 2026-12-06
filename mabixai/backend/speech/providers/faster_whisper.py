@@ -2,6 +2,8 @@
 
 Configuration: MABCAT_WHISPER_MODEL (tiny…large-v3, large-v3-turbo, or a local path),
 MABCAT_WHISPER_DEVICE (auto|cuda|cpu), MABCAT_WHISPER_COMPUTE (auto|float16|int8_float16|int8).
+With auto it goes on the GPU only when enough memory is free (MABCAT_WHISPER_GPU_MB, by default from the
+model size): running the GPU out of memory can crash the NVIDIA driver (see speech/gpu.py).
 Confidence: Whisper's avg_logprob is not a calibrated probability, so
 `confidence` is reported as None; raw values are in `details`.
 """
@@ -10,6 +12,7 @@ import logging
 import threading
 
 from ...config import settings
+from .. import gpu
 from .base import ProviderUnavailable, STTProvider, Transcript
 
 log = logging.getLogger("mabcat.stt.whisper")
@@ -22,6 +25,20 @@ def is_loaded():
     return _model is not None
 
 
+# GPU memory to load each model in float16 and transcribe, with some room (MB)
+GPU_MB = {"tiny": 1000, "base": 1000, "small": 1500, "medium": 3000, "large": 4500, "turbo": 3000}
+
+
+def gpu_mb_needed(model=None):
+    if settings.WHISPER_GPU_MB > 0:
+        return settings.WHISPER_GPU_MB
+    name = (model or settings.WHISPER_MODEL).lower()
+    for key in ("turbo", "large", "medium", "small", "base", "tiny"):  # "large-v3-turbo" is a turbo
+        if key in name:
+            return GPU_MB[key]
+    return GPU_MB["large"]
+
+
 def _device():
     dev, compute = settings.WHISPER_DEVICE, settings.WHISPER_COMPUTE
     if dev == "auto":
@@ -29,6 +46,8 @@ def _device():
             import ctranslate2
             dev = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
         except Exception:
+            dev = "cpu"
+        if dev == "cuda" and not gpu.room_for(f"Whisper {settings.WHISPER_MODEL}", gpu_mb_needed()):
             dev = "cpu"
     if compute == "auto":
         compute = "float16" if dev == "cuda" else "int8"
