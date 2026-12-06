@@ -84,6 +84,13 @@ MABCAT_WHISPER_DEVICE=cpu MABCAT_WHISPER_COMPUTE=int8 MABCAT_WHISPER_MODEL=small
 ```
 No CUDA on macOS: use a smaller Whisper model, or point `OLLAMA_HOST` / STT at the GPU PC.
 
+**Indian-language speech on the GPU.** Malayalam, Hindi, Tamil, Kannada and Telugu speech goes to
+IndicConformer, which loads onto the GPU the first time a child speaks one of them (Whisper, Kokoro and
+the Parler voice service are already there). If it fails on the GPU (out of memory, or a CUDA build that
+does not support the card) it moves to the CPU, transcribes the same audio again there and stays on the
+CPU until the server restarts; the server log says `IndicConformer failed on the GPU (...)`. To keep it on
+the CPU from the start, run the server with `MABCAT_INDIC_DEVICE=cpu` (slower than the GPU).
+
 ## C. Docker (GPU)
 
 Requires the NVIDIA Container Toolkit. `docker compose up -d --build` starts the app (port 8000) and

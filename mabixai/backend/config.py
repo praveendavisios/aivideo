@@ -55,6 +55,7 @@ class Settings:
     WHISPER_COMPUTE = (os.environ.get("MABCAT_WHISPER_COMPUTE") or "auto")    # float16 | int8_float16 | int8
     INDIC_MODEL = os.environ.get("MABCAT_INDIC_MODEL", "ai4bharat/indic-conformer-600m-multilingual")
     INDIC_DECODER = (os.environ.get("MABCAT_INDIC_DECODER") or "rnnt")         # ctc | rnnt
+    INDIC_DEVICE = (os.environ.get("MABCAT_INDIC_DEVICE") or "auto")         # auto | cuda | cpu
     OPENAI_STT_MODEL = (os.environ.get("MABCAT_OPENAI_STT_MODEL") or "gpt-4o-mini-transcribe")
     OPENAI_STT_USD_PER_MIN = float(os.environ.get("MABCAT_OPENAI_STT_USD_PER_MIN", "0.003"))
     STT_PARTIAL_INTERVAL_MS = _int("MABCAT_STT_PARTIAL_INTERVAL_MS", 900)
