@@ -31,6 +31,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 log = logging.getLogger("mabcat.parler")
+if not logging.getLogger().handlers:  # uvicorn only sets up its own loggers: show "ready" and errors
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 MODEL_ID = os.environ.get("PARLER_MODEL", "ai4bharat/indic-parler-tts")
 TOKEN = os.environ.get("PARLER_TOKEN", "")
 # Named speakers from the model card (recorded voices). The first one is the default.
