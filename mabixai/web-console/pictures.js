@@ -32,10 +32,31 @@ const Pictures = (() => {
       default: return '';
     }
   }
+  const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  /** Shapes with the same "g" are one part of a scene (pic.parts[g]): one <g> that moves (bob / sway /
+      pulse) once the drawing is finished, and that a tap can poke. faint: the picture to copy in a
+      "draw it" step, pale and without motion. */
   function svg(pic, opts = {}) {
     if (!pic || !pic.shapes) return '';
     const o = { animate: true, paper: '#fbfaf5', step: Math.min(0.18, 2.6 / Math.max(1, pic.shapes.length)), ...opts };
-    return `<svg class="pic" viewBox="-4 -4 108 108" role="img" aria-label="${pic.name}">${pic.shapes.map((s, i) => one(s, i, o)).join('')}</svg>`;
+    if (o.faint) o.animate = false;
+    const drawn = o.animate ? (pic.shapes.length * o.step + 0.7).toFixed(2) : 0;
+    let out = '', open = null;
+    pic.shapes.forEach((s, i) => {
+      const g = s.g ?? null;
+      if (g !== open) {
+        if (open !== null) out += '</g>';
+        if (g !== null && !o.faint) {
+          const p = (pic.parts || [])[g] || {};
+          out += `<g class="pic-part${p.anim ? ' a-' + esc(p.anim) : ''}" data-g="${g}" style="--m:${drawn}s;--k:${(g * 0.37).toFixed(2)}s">`;
+        }
+        open = o.faint ? null : g;
+      }
+      out += one(s, i, o);
+    });
+    if (open !== null) out += '</g>';
+    if (o.faint) out = `<g opacity=".22">${out}</g>`;
+    return `<svg class="pic" viewBox="-4 -4 108 108" role="img" aria-label="${esc(pic.name)}">${out}</svg>`;
   }
   return { svg };
 })();

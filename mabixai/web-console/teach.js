@@ -242,6 +242,7 @@
         if (m.step === 'completed') { $('#quizBox').classList.add('hidden'); currentQuiz = null; loadLessons(); }
         if (m.plan_generator) bubble('system', `Lesson plan: ${esc(m.plan_generator)} · ${m.questions} questions`); break;
       case 'teach_show': Lesson.show(m); break;
+      case 'teach_mark': Lesson.mark(m); break;
       case 'teach_close': Lesson.close(); $('#quizBox').classList.add('hidden'); currentQuiz = null;
         $('#lessonPill').textContent = 'free chat'; $('#lessonPill').className = 'pill'; break;
       case 'curriculum_changed': loadLessons(); bubble('system', `📚 Lessons ${m.action === 'revoked' ? 'removed' : 'added'} — the library is up to date`); break;

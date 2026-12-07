@@ -152,8 +152,36 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
 @keyframes lpWobble{25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
 .pic .pic-s{stroke-dasharray:1;stroke-dashoffset:1;fill-opacity:0;animation:picDraw .6s ease forwards var(--d),picFill .35s ease forwards calc(var(--d) + .45s)}
 .pic .pic-s.pic-fill{stroke-dashoffset:0;animation:picFill .45s ease forwards var(--d)}
+/* parts of a scene: they move once drawn, a tap pokes one; the ink canvas lies over the picture */
+.lesson-art{position:relative;width:100%;height:100%}
+.lesson-art svg{width:100%;height:100%;display:block}
+.lesson-ink{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:pointer}
+.lesson-card.drawing .lesson-ink{cursor:crosshair}
+.pic-part{transform-box:fill-box;transform-origin:50% 100%}
+.pic-part.a-bob{animation:partBob 2.4s ease-in-out infinite calc(var(--m) + var(--k))}
+.pic-part.a-sway{animation:partSway 2.8s ease-in-out infinite calc(var(--m) + var(--k))}
+.pic-part.a-pulse{transform-origin:50% 50%;animation:partPulse 2s ease-in-out infinite calc(var(--m) + var(--k))}
+.lesson-art.inked .pic-part{animation:none}
+.pic-part.poke{animation:partPoke .7s cubic-bezier(.3,1.6,.5,1)}
+.pic-part.right{animation:partPoke .7s cubic-bezier(.3,1.6,.5,1);filter:drop-shadow(0 0 2px #16a34a) drop-shadow(0 0 3px #16a34a)}
+.pic-part.wrong{animation:partShake .5s ease;filter:drop-shadow(0 0 2px #dc2626)}
+@keyframes partBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4%)}}
+@keyframes partSway{0%,100%{transform:rotate(-3deg)}50%{transform:rotate(3deg)}}
+@keyframes partPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+@keyframes partPoke{0%{transform:translateY(0)}40%{transform:translateY(-12%)}100%{transform:translateY(0)}}
+@keyframes partShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5%)}75%{transform:translateX(5%)}}
+.lesson-tag{position:absolute;transform:translate(-50%,-110%);background:#2c3e9e;color:#fff;font-weight:800;font-size:14px;
+  padding:2px 9px;border-radius:99px;pointer-events:none;opacity:0;white-space:nowrap}
+.lesson-tag.on{animation:tagPop 2.2s ease forwards}
+@keyframes tagPop{0%{opacity:0;margin-top:6px}12%{opacity:1;margin-top:0}80%{opacity:1}100%{opacity:0}}
+.lesson-drawhint{position:absolute;left:0;right:0;bottom:8%;text-align:center;color:#9a5b00;font-weight:800;pointer-events:none;
+  animation:lpBob 2.4s ease-in-out infinite}
+.lesson-pen{width:34px;height:34px;border-radius:50%;padding:0;background:var(--c);border:3px solid #fff;box-shadow:0 0 0 2px #c7d0f0}
+.lesson-pen.on{box-shadow:0 0 0 3px #3355e0;transform:scale(1.12)}
+.lesson-opt-plain{font-size:15px}
+.lesson-kind.k-find{background:#fde9f3;color:#b0236b}.lesson-kind.k-draw{background:#fff1d6;color:#9a5b00}
 @keyframes picDraw{to{stroke-dashoffset:0}}@keyframes picFill{to{fill-opacity:1}}
-@media (prefers-reduced-motion:reduce){.hw,.hw.hl,.lesson-opt,.lesson-stars .star,.pic .pic-s,.lesson-card,.lesson-paper.in,.lesson-badge,.lesson-big-emoji.wobble{animation:none;opacity:1;transform:none;stroke-dashoffset:0;fill-opacity:1;background-size:100% 100%}}
+@media (prefers-reduced-motion:reduce){.hw,.hw.hl,.lesson-opt,.lesson-stars .star,.pic .pic-s,.lesson-card,.lesson-paper.in,.lesson-badge,.lesson-big-emoji.wobble,.pic-part,.lesson-drawhint{animation:none;opacity:1;transform:none;stroke-dashoffset:0;fill-opacity:1;background-size:100% 100%}}
 @media(max-width:560px){.lesson-paper{grid-template-columns:1fr}.lesson-card{max-width:160px}}
 
 /* ---------- lesson library ---------- */

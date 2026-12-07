@@ -19,7 +19,7 @@ import logging
 import re
 
 from .. import languages
-from . import llm, pictures
+from . import llm, pictures, scenes
 
 log = logging.getLogger("mabcat.lesson_board")
 
@@ -316,11 +316,18 @@ def steps_for(plan, node, persona="friendly", lang="en", grade="", base_lang=Non
 # ------------------------------------------------------------------ messages
 def show_message(session_id, node, steps, index, lang, image=None):
     st = steps[index]
-    pic = pictures.get(st.get("picture")) or pictures.get("book")
-    return {"type": "teach_show", "session_id": session_id, "node_id": node.id, "lesson_title": node.title,
-            "step": index + 1, "total": len(steps), "kind": st["kind"], "title": st["title"], "lines": st["lines"],
-            "highlight": st.get("highlight") or [], "picture": pic,
-            "image": image if st["kind"] == "title" else None, "auto_next": True, "language": languages.base(lang) or "en"}
+    lang = languages.base(lang) or "en"
+    pic = scenes.for_step(st, lang)  # a moving scene with parts to tap (scenes.py)
+    msg = {"type": "teach_show", "session_id": session_id, "node_id": node.id, "lesson_title": node.title,
+           "step": index + 1, "total": len(steps), "kind": st["kind"], "title": st["title"], "lines": st["lines"],
+           "highlight": st.get("highlight") or [], "picture": pic,
+           "image": image if st["kind"] == "title" else None, "auto_next": st["kind"] not in ("find", "draw"),
+           "language": lang}
+    if st.get("find"):
+        msg["find"] = {"label": scenes.name(st["find"], lang)}  # which part is right stays on the server
+    if st.get("draw"):
+        msg["draw"] = {"label": scenes.name(st["draw"], lang), "picture": pictures.get(st["draw"])}
+    return msg
 
 
 def done_message(session_id, node, total_steps, right, total, lang, nxt=None, auto=False):

@@ -465,6 +465,14 @@ async def _teach_message(conn, msg):
             await _stop_speaking(conn)
         out = await asyncio.to_thread(_run_teacher, conn.session_id, "teach", TEACH_ACTIONS[t], msg.get("step"), auto)
         await deliver(conn, out, getattr(conn, "language", "en"))
+    elif t == "teach_tap":  # a part of the lesson picture tapped (docs/mabcat/WEBSOCKET_PROTOCOL.md section 8)
+        await _stop_speaking(conn)
+        out = await asyncio.to_thread(_run_teacher, conn.session_id, "teach_tap", msg.get("part"), msg.get("step"))
+        await deliver(conn, out, getattr(conn, "language", "en"))
+    elif t == "teach_drawing":  # the child's drawing for a "draw it" step
+        await _stop_speaking(conn)
+        out = await asyncio.to_thread(_run_teacher, conn.session_id, "teach_drawing", msg.get("strokes"), msg.get("step"))
+        await deliver(conn, out, getattr(conn, "language", "en"))
     elif t in ("student_message", "student_answer"):
         text = msg.get("text") or ""
         if t == "student_answer" and "option_index" in msg and msg.get("options"):

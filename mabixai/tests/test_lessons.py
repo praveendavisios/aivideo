@@ -398,3 +398,110 @@ def test_assignment_end_date_and_history(client, home):
     assert [h["action"] for h in mags][:2] == ["revoked", "assigned"] and mags[1]["expires_at"]
     assert any(h["title"] == "Plants" and h["action"] == "assigned" for h in hist)
     assert client.get(f"/api/v1/students/{sid}/assignment-history").status_code == 401  # signed in only
+
+
+# ---------------------------------------------------------------- interactive pictures (teaching/scenes.py)
+from mabixai.backend.teaching import scenes  # noqa: E402
+
+
+def test_every_step_has_a_moving_scene_with_parts_to_tap():
+    st = {"kind": "explain", "title": "Leaves make food", "lines": ["Leaves use sunlight and water"],
+          "say": "Leaves use sunlight and water to make food.", "picture": "leaf"}
+    pic = scenes.for_step(st, "en")
+    names = [p["name"] for p in pic["parts"]]
+    assert names[0] == "leaf" and "sun" in names and len(names) == 3
+    assert all(0 <= p["box"][0] and p["box"][0] + p["box"][2] <= 100.5 for p in pic["parts"])
+    assert {p["anim"] for p in pic["parts"]} <= {"bob", "sway", "pulse", ""}
+    groups = {s.get("g") for s in pic["shapes"]}
+    assert {0, 1, 2} <= groups and None in groups  # parts, and the arrows ("make": one thing becomes another)
+    assert len(pic["shapes"]) <= scenes.BUDGET
+    for s in pic["shapes"]:  # everything stays in the 100 x 100 box
+        xs = s.get("pts", [])[0::2] + ([s["x"]] if "x" in s else [])
+        assert all(-1 <= x <= 101 for x in xs)
+    # a step that names nothing else still gets its own drawing
+    one = scenes.for_step({"kind": "explain", "title": "x", "lines": [], "say": "", "picture": "magnet"}, "en")
+    assert [p["name"] for p in one["parts"]] == ["magnet"] and one["parts"][0]["anim"] == "pulse"
+    # tapping a part reads the step's own sentence (from the curriculum), in the lesson's language
+    assert scenes.tap_reply(st, "sun", "en") == "Sun! Leaves use sunlight and water"
+    assert scenes.tap_reply(st, "leaf", "ml").startswith("ഇല!")
+    # no scene ever goes over what the robot can draw
+    import itertools
+    assert max(len(scenes.compose(list(c))["shapes"]) for c in itertools.combinations(pictures.PICTURES, 3)) <= scenes.BUDGET
+
+
+def test_find_and_draw_steps_are_added_before_the_recap():
+    steps = [{"kind": "title", "title": "Plants", "lines": [], "say": "Plants grow.", "picture": "plant"},
+             {"kind": "explain", "title": "Leaves", "lines": ["Leaves are green"], "say": "x", "picture": "leaf"},
+             {"kind": "recap", "title": "Remember", "lines": ["Plants need water"], "say": "x", "picture": "plant"}]
+    out = scenes.activities(steps, "hi", "node-1")
+    assert [s["kind"] for s in out] == ["title", "explain", "find", "draw", "recap"]
+    find, draw = out[2], out[3]
+    assert find["find"] == "plant" and "plant" in find["scene"] and len(find["scene"]) == 3
+    assert find["lines"] == ["पौधा को छूओ"] and draw["lines"] == ["पौधा बनाओ"]
+    assert scenes.activities(steps, "hi", "node-1") == out  # the same lesson, the same activities
+    assert scenes.activities(out, "hi", "node-1") == out    # added once
+    assert scenes.activities(steps[:2], "en") == steps[:2]  # short lessons: none
+
+
+def test_find_it_tap_it_and_draw_it_in_a_lesson(client, home):
+    ids = lesson_ids_admin(client, home)
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=ids["Photosynthesis"])
+        got, _ = recv_until(ws, {"teacher_response"})
+        show = next(g for g in got if g["type"] == "teach_show")
+        kinds, step = [], 1
+        find = draw = tapped = None
+        while True:
+            kinds.append(show["kind"])
+            assert show["picture"]["shapes"] or show["kind"] == "draw"
+            assert all(set(p) >= {"name", "label", "box", "anim"} for p in show["picture"].get("parts", []))
+            if show["kind"] == "explain" and len(show["picture"]["parts"]) > 1 and not find:
+                part = show["picture"]["parts"][1]["name"]  # tap a part: she names it from the lesson
+                send(ws, type="teach_tap", step=show["step"], part=part)
+                said = recv_until(ws, {"teacher_response"})[0][-1]["text"]
+                assert said.lower().startswith(scenes.name(part, "en").lower() if scenes.name(part, "en") else part)
+                tapped = said
+            if show["kind"] == "find":
+                find = show
+                assert show["auto_next"] is False and "find" in show and len(show["picture"]["parts"]) == 3
+                names = [p["name"] for p in show["picture"]["parts"]]
+                target = next(n for n in names if scenes.name(n, "en") == show["find"]["label"])
+                wrong = next(n for n in names if n != target)
+                send(ws, type="teach_tap", step=show["step"], part=wrong)
+                got, _ = recv_until(ws, {"teacher_response"})
+                mark = next(g for g in got if g["type"] == "teach_mark")
+                assert mark["correct"] is False and mark["auto_next"] is False and "Try again" in got[-1]["text"]
+                send(ws, type="teach_tap", step=show["step"], part=target)
+                got, _ = recv_until(ws, {"teacher_response"})
+                mark = next(g for g in got if g["type"] == "teach_mark")
+                assert mark["correct"] is True and mark["auto_next"] is True and got[-1]["text"].startswith("Yes!")
+            if show["kind"] == "draw":
+                draw = show
+                assert show["auto_next"] is False and show["draw"]["picture"]["shapes"] and not show["picture"]["shapes"]
+                send(ws, type="teach_drawing", step=show["step"], strokes=[])
+                got, _ = recv_until(ws, {"teacher_response"})
+                assert "Draw with your finger" in got[-1]["text"]
+                strokes = [{"pts": [10, 10, 50, 50, 90, 10], "color": "#16a34a"}, [20, 80, 80, 80, 500, -3, "x"]]
+                send(ws, type="teach_drawing", step=show["step"], strokes=strokes)
+                got, _ = recv_until(ws, {"teacher_response"})
+                assert next(g for g in got if g["type"] == "teach_mark")["correct"] is True
+                assert "lovely drawing" in got[-1]["text"]
+            send(ws, type="teach_next", step=show["step"])
+            got, _ = recv_until(ws, {"teach_show", "quiz_question"})
+            if got[-1]["type"] == "quiz_question":
+                break
+            show = got[-1]
+            recv_until(ws, {"teacher_response"})  # the step's own words
+        assert tapped and find and draw and kinds.index("find") + 1 == kinds.index("draw") == len(kinds) - 2
+        send(ws, type="teach_tap", step=1, part="sun")  # a step already left, or the quiz: nothing happens
+        send(ws, type="teach_close")
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert not any(g["type"] == "teach_mark" for g in got)
+    # the drawing is kept for parents and teachers, with its points cleaned and kept in the box
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import Turn
+    with session_scope() as db:
+        t = [t for t in db.query(Turn).all() if (t.meta or {}).get("kind") == "drawing"][-1]
+        assert t.meta["strokes"][0] == {"pts": [10, 10, 50, 50, 90, 10], "color": "#16a34a"}
+        assert t.meta["strokes"][1]["pts"] == [20, 80, 80, 80, 100, 0] and "color" not in t.meta["strokes"][1]

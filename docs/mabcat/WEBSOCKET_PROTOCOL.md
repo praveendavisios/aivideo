@@ -280,6 +280,51 @@ the second miss Mab Cat says the answer and goes on.
 `teach_close` — `{"type":"teach_close","session_id":"…","reason":"closed"}`: back to the face (also sent when the
 child says "stop the lesson" or presses ✕, which sends `teach_close`).
 
+### Moving pictures, tap, find and draw
+
+Every step gets a picture, even when the curriculum has none (`backend/teaching/scenes.py`): the step's own
+drawing and up to two more that its words name (leaf → plant, sun), laid out in the 100 × 100 box, with arrows
+between them when the words describe a change ("makes", "gives", "turns into", "becomes"). The drawings are picked from the
+words in every launch language.
+
+- `picture.parts` — the drawings in the picture: `[{"name":"leaf","label":"leaf","box":[0,24,48,48],"anim":"sway"}, …]`.
+  `label` is in the lesson's language; `box` is `[x, y, w, h]` in the 100 × 100 box; `anim` is `bob`, `sway`,
+  `pulse` or `""`.
+- A shape with `"g": i` belongs to `parts[i]`. When the picture is drawn, each part moves on its own (bob: up and
+  down; sway: a small rocking; pulse: a small grow and shrink). Shapes without `g` (arrows) stay still. Stop the
+  motion while there is ink on the picture.
+- A **tap** on a part (the smallest box that holds the point) pokes it (a small jump) and shows its label, and
+  the client sends `teach_tap`. A finger that moves more than about 3 box units is drawing: it leaves ink and
+  sends nothing.
+
+Two steps are added before the last step of a lesson with three steps or more:
+
+- `kind: "find"` — a picture of three drawings and `"find":{"label":"plant"}`; `auto_next` is false. Which part is
+  right stays on the server. Don't show the labels on this step (they would give it away). The client sends
+  `teach_tap` with the part; the server answers `teach_mark` and says "Yes! That's the plant!" or "That's the fire. Try again!". After the second
+  miss Mab Cat shows the right one and the lesson goes on.
+- `kind: "draw"` — an empty picture and `"draw":{"label":"plant","picture":{…}}`: show that picture pale for the
+  child to copy, with pens (5 colours), **Clear** and **Done**; `auto_next` is false. A finger inks at once.
+  **Done** sends `teach_drawing`. An empty drawing gets "Draw with your finger on the card, then tap Done"; a drawing is kept with the
+  session's turns, for parents and teachers, and the lesson goes on.
+
+Client → server:
+```json
+{"type":"teach_tap","step":7,"part":"plant"}
+{"type":"teach_drawing","step":8,"strokes":[{"color":"#16a34a","pts":[50.0,20.5,51.2,22.0, …]}, …]}
+```
+`pts` are `x, y` pairs in the 100 × 100 box. The server keeps at most 60 strokes and 4000 points (the robot
+sends at most 1500), clamps points to the box and accepts only `#rrggbb` colours. Both stop Mab Cat's speech
+first. A tap on a step that is not a find step gets a short reply: the part's name and the step's sentence
+that uses it.
+
+Server → client:
+```json
+{"type":"teach_mark","session_id":"ses_…","step":7,"correct":true,"auto_next":true,"part":"plant"}
+```
+A tick or a cross on the board (`part`: the part to mark — green when right, a shake when wrong). With
+`auto_next` the board goes on by itself after Mab Cat's reply (`teach_next` with `auto: true`).
+
 ## 9. Voice-first conversation
 
 The child talks to Mab Cat without buttons. Everything here also works by touch, and every message is

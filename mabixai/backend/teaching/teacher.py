@@ -24,7 +24,7 @@ from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress,
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import lesson_board, llm, student_engine
+from . import lesson_board, llm, scenes, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -245,6 +245,7 @@ class TeacherEngine:
                                                    cur.language if cur else None)
         if cache is not None:
             plan.content = cache  # the model's board steps, kept until the plan changes
+        steps = scenes.activities(steps, lang, node.id)  # "find it" and "draw it" before the recap
         self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
                           image=self._illustration(node))
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
@@ -320,6 +321,83 @@ class TeacherEngine:
             self._show_step()
         elif action == "repeat":
             self._show_step()
+        self._save()
+        return self.out
+
+    # -- the child taps the picture or draws on it (scenes.py)
+    MAX_STROKES, MAX_POINTS = 60, 4000
+
+    def _on_step(self, step):
+        st = self.state
+        if st.get("mode") != "lesson" or st.get("phase") != "teaching" or not st.get("steps"):
+            return None
+        if step is not None and str(step).isdigit() and int(step) != st["step"] + 1:
+            return None  # a tap on a step already left
+        return st["steps"][st["step"]]
+
+    def _mark(self, correct, auto_next, part=None):
+        self.out.append({"type": "teach_mark", "session_id": self.session.id, "step": self.state["step"] + 1,
+                         "correct": correct, "auto_next": auto_next, **({"part": part} if part else {})})
+
+    def teach_tap(self, part, step=None):
+        """A part of the step's picture was tapped: name it (and read the step's sentence about it), or, on a
+        "find it" step, mark the answer."""
+        cur = self._on_step(step)
+        part = str(part or "")[:40]
+        if not cur or part not in scenes.pictures.PICTURES:
+            return self.out
+        lang = self.state.get("lang", "en")
+        if cur.get("find"):
+            target = cur["find"]
+            x = scenes.name(target, lang)
+            if part == target:
+                self.state.pop("find_misses", None)
+                self._mark(True, True, part)
+                self.say(scenes.phrase(lang, "find_yes", x=x), "excited")
+            else:
+                misses = self.state["find_misses"] = self.state.get("find_misses", 0) + 1
+                if misses >= 2:  # show it, and go on
+                    self.state.pop("find_misses", None)
+                    self._mark(False, True, target)
+                    self.say(scenes.phrase(lang, "find_show", x=x), "encouraging")
+                else:
+                    self._mark(False, False, part)
+                    self.say(scenes.phrase(lang, "find_no", y=scenes.name(part, lang) or part), "encouraging")
+            self.db.add(Turn(session_id=self.session.id, role="student", text=f"(tapped {part})",
+                             meta={"kind": "find", "part": part, "target": target}))
+        elif not cur.get("draw"):
+            self.say(scenes.tap_reply(cur, part, lang), "happy")
+        self._save()
+        return self.out
+
+    def teach_drawing(self, strokes, step=None):
+        """The child's drawing for a "draw it" step: points in the picture's 100 x 100 box, kept with the
+        session's turns so parents and teachers can see it."""
+        cur = self._on_step(step)
+        if not cur or not cur.get("draw"):
+            return self.out
+        lang = self.state.get("lang", "en")
+        clean, total = [], 0
+        for stroke in (strokes if isinstance(strokes, list) else [])[:self.MAX_STROKES]:
+            pts = stroke.get("pts") if isinstance(stroke, dict) else stroke
+            if not isinstance(pts, list):
+                continue
+            nums = [max(0.0, min(100.0, round(float(v), 1))) for v in pts[:2 * (self.MAX_POINTS - total)]
+                    if isinstance(v, (int, float))]
+            nums = nums[:len(nums) // 2 * 2]
+            if len(nums) >= 2:
+                color = stroke.get("color") if isinstance(stroke, dict) else None
+                ok = isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)
+                clean.append({"pts": nums, **({"color": color} if ok else {})})
+                total += len(nums) // 2
+        if not clean:
+            self._mark(False, False)
+            self.say(scenes.phrase(lang, "draw_empty"), "encouraging")
+            return self.out
+        self.db.add(Turn(session_id=self.session.id, role="student", text=f"(drew a {cur['draw']})",
+                         meta={"kind": "drawing", "of": cur["draw"], "strokes": clean, "points": total}))
+        self._mark(True, True)
+        self.say(scenes.phrase(lang, "draw_yes"), "excited")
         self._save()
         return self.out
 
@@ -581,6 +659,7 @@ class TeacherEngine:
                                                            cur.language if cur else None)
                 if cache is not None:
                     plan.content = cache
+                steps = scenes.activities(steps, lang, node.id)
                 st.update(steps=steps, step=min(st.get("step", 0), len(steps) - 1), lang=lang, steps_by=gen,
                           greeted_step=True)
                 self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id,
