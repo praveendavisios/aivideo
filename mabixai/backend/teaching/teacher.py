@@ -256,6 +256,51 @@ class TeacherEngine:
         self._save()
         return self.out
 
+    # -- worksheets: the curriculum's questions one after another on the board
+    WORKSHEET_QS = 8
+
+    def _lesson_picture(self, node):
+        return scenes.pictures.pick(" ".join([node.title] * 3 + list(node.objectives or [])), "book")
+
+    def start_worksheet(self, node_id, lead=None):
+        """A worksheet on a lesson: its questions, asked one by one with a picture each, with the same help as
+        in a lesson (a hint, the lesson's step again on the board, then solving it together). None when the
+        lesson has no questions (the caller offers something else)."""
+        node = self.db.get(CurriculumNode, node_id)
+        if not node or node.curriculum_id not in self._curricula():
+            return None
+        plan = self._plan(node)
+        qs = [q for q in (plan.content or {}).get("questions") or [] if isinstance(q, dict) and q.get("question")]
+        if not qs:
+            return None
+        for k in ("offer", "paused", "interrupted"):
+            self.conv.pop(k, None)
+        self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
+        progress = self.db.scalar(select(Progress).where(Progress.student_id == self.student.id, Progress.node_id == node.id))
+        diff = student_engine.difficulty(self.student, progress)
+        qs = qs[:4] if diff == 1 else qs[:self.WORKSHEET_QS]
+        keep = {k: self.state[k] for k in self.KEEP if k in self.state}
+        lang = self._lang(node)
+        self.state = {"mode": "lesson", "phase": "teaching", "node_id": node.id, "plan_id": plan.id,
+                      "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs, "correct": 0,
+                      "difficulty": diff, "worksheet": True, "lang": lang, **keep}
+        say = lead or phrases.text(lang, "worksheet_go", title=node.title)
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
+                         "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs), "worksheet": True,
+                         "objectives": (plan.content or {}).get("learning_objectives", []), "step": "worksheet"})
+        if self.state.get("teach"):
+            step = {"kind": "worksheet", "title": f"{phrases.text(lang, 'worksheet_title')}: {node.title}",
+                    "lines": [phrases.text(lang, "worksheet_line", n=len(qs), title=node.title)], "say": say,
+                    "picture": self._lesson_picture(node), "highlight": []}
+            self.state.update(steps=[step], step=0, steps_by="worksheet", greeted_step=True, image=None)
+            self._show_step()  # then the board asks for the next step: the first question
+        else:
+            self.state["phase"] = "awaiting_answer"
+            self.say(say, "excited")
+            self._ask()
+        self._save()
+        return self.out
+
     def _show_step(self):
         i, steps = self.state["step"], self.state["steps"]
         node = self.db.get(CurriculumNode, self.state["node_id"])
@@ -405,7 +450,8 @@ class TeacherEngine:
         lang = self.state.get("lang", "en")
         if self.state.get("questions"):
             self.state["phase"] = "awaiting_answer"
-            self.say(lesson_board.phrase(lang, "quiz_say"), "excited")
+            if not self.state.get("worksheet"):
+                self.say(lesson_board.phrase(lang, "quiz_say"), "excited")
             self._ask()
         else:
             self.state["phase"] = "done"
@@ -423,8 +469,7 @@ class TeacherEngine:
         n, total = self.state["q_index"] + 1, len(self.state["questions"])
         text = self._question_text(q)
         self.out.append(expression("thinking"))
-        msg = {"type": "quiz_question", "session_id": self.session.id, "question_index": n, "total": total,
-               "text": text, "input": "voice_or_touch", "options": q.get("options") or None}
+        msg = self._quiz_msg(q, text)
         if not announce:
             msg["repeat"] = True
             msg["silent"] = True  # already said by the line before it
@@ -432,6 +477,57 @@ class TeacherEngine:
         if announce:
             self.db.add(Turn(session_id=self.session.id, role="teacher", text=text, meta={"kind": "quiz_question"}))
         self.out.append(expression("listening"))
+
+    def _quiz_msg(self, q, text):
+        n, total = self.state["q_index"] + 1, len(self.state["questions"])
+        msg = {"type": "quiz_question", "session_id": self.session.id, "question_index": n, "total": total,
+               "text": text, "input": "voice_or_touch", "options": q.get("options") or None}
+        if self.state.get("teach"):
+            msg["picture"] = self._question_picture(text)
+        return msg
+
+    def _question_picture(self, text):
+        """A moving picture for the question: the drawings its words name, else the lesson's own. Never the
+        answer's words (the picture would give it away)."""
+        lang = self.state.get("lang", "en")
+        node = self.db.get(CurriculumNode, self.state["node_id"])
+        named = scenes._named(text)
+        st = {"kind": "quiz", "title": text, "lines": [], "say": "", "picture": None if named else self._lesson_picture(node)}
+        return scenes.for_step(st, lang)
+
+    def _help(self, kind, lines, highlight=(), picture=None):
+        """Help under the question on the board (quiz_help): a hint, the lesson's own step with its picture,
+        or the answer worked out together. The question stays the same."""
+        if not self.state.get("teach") or self.state.get("phase") != "awaiting_answer":
+            return
+        q = self.state["questions"][self.state["q_index"]]
+        lang = self.state.get("lang", "en")
+        msg = {"type": "quiz_help", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
+               "kind": kind, "title": phrases.text(lang, "help_" + kind), "lines": [x for x in lines if x][:3],
+               "highlight": list(highlight), "text": self._question_text(q)}
+        if picture:
+            msg["picture"] = picture
+        self.out.append(msg)
+
+    def _teaching_step(self, q):
+        """The lesson's own board step that teaches what the question asks (most words in common), else its
+        first explanation step."""
+        steps = [s for s in self.state.get("steps") or [] if s.get("kind") in ("explain", "words", "example", "recap", "activity")]
+        if not steps:
+            node = self.db.get(CurriculumNode, self.state["node_id"])
+            plan = self.db.get(LessonPlan, self.state.get("plan_id")) if self.state.get("plan_id") else None
+            if not plan:
+                return None
+            cur = self.db.get(Curriculum, node.curriculum_id)
+            all_steps, _, _ = lesson_board.steps_for(plan, node, self._persona(), self.state.get("lang", "en"),
+                                                     cur.grade if cur else "", cur.language if cur else None, use_llm=False)
+            steps = [s for s in all_steps if s.get("kind") in ("explain", "words", "example", "recap", "activity")]
+        if not steps:
+            return None
+        want = {w for w in re.findall(r"\w+", f"{q.get('question', '')} {q.get('expected_answer', '')}".lower()) if len(w) > 2}
+        score = lambda s: len(want & {w for w in re.findall(r"\w+", scenes.step_text(s).lower()) if len(w) > 2})  # noqa: E731
+        best = max(steps, key=lambda s: (score(s), s.get("kind") == "explain"))
+        return best if score(best) else next((s for s in steps if s.get("kind") == "explain"), steps[0])
 
     def _next_question(self):
         self.state["q_index"] += 1
@@ -452,8 +548,12 @@ class TeacherEngine:
         cheer = "You're a superstar!" if right == total else "You worked really hard today!" if right else \
             "Learning takes practice — we'll try again soon!"
         board = self.state.get("teach") and "steps" in self.state
-        following = self._following_lesson(node) if board else None
-        text = f"We finished {node.title}! " + (f"You got {right} out of {total}. {cheer}" if total else "")
+        worksheet = bool(self.state.get("worksheet"))
+        following = (student_engine.next_node(self.db, self.student) if worksheet else self._following_lesson(node)) if board else None
+        if following:
+            following = {"node_id": following["node_id"], "title": following["title"],
+                         "curriculum_id": following.get("curriculum_id")}
+        text = (phrases.text(lang, "worksheet_done", title=node.title) + " " if worksheet else f"We finished {node.title}! ") + (f"You got {right} out of {total}. {cheer}" if total else "")
         if board and following:
             text += " " + lesson_board.phrase(lang, "next_say", x=following["title"])
         if board:
@@ -523,7 +623,9 @@ class TeacherEngine:
         3. solve it together, then the child says the answer back."""
         level = min(self.state["attempts"], len(self.SCAFFOLD))
         if level <= 1:
-            self.say(f"{lead} {self._hint(q, ev)}", "encouraging", engine, support="hint")
+            hint = self._hint(q, ev)
+            self.say(f"{lead} {hint}", "encouraging", engine, support="hint")
+            self._help("hint", [hint])
             self.out.append(expression("listening"))
         elif level == 2:
             self.say(f"{lead} {self._p('explain_again')}", "encouraging", engine, support="explain")
@@ -561,6 +663,7 @@ class TeacherEngine:
             return
         self.say(f"{self._p('together')} {self._p('answer_was', answer=exp)} {self._p('say_with_me')}", "empathetic",
                  support="together")
+        self._help("together", [exp], highlight=exp.split()[:6])
         self.state["say_back"] = True
         self.out.append(expression("listening"))
 
@@ -673,8 +776,15 @@ class TeacherEngine:
         return self.out
 
     def _reteach(self, q, ev):
-        """Explain again differently: another example from the curriculum or the LLM."""
+        """Explain again differently: the lesson's own step on the board (picture and words), said again from
+        the curriculum, or explained another way by the model from the curriculum."""
         node = self.db.get(CurriculumNode, self.state["node_id"])
+        step = self._teaching_step(q) if self.state.get("teach") else None
+        if step:
+            exp_words = set(str(q.get("expected_answer") or "").lower().split())
+            self._help("explain", list(step.get("lines") or []),
+                       highlight=[h for h in step.get("highlight") or [] if h.lower() not in exp_words],
+                       picture=scenes.for_step(step, self.state.get("lang", "en")))
         if llm.available():
             hits = rag.search(self.db, self._curricula(), q["question"], k=3, node_id=node.id)
             ctx = "\n".join(f"[S{i + 1}] {h['text']}" for i, h in enumerate(hits))
@@ -690,6 +800,9 @@ class TeacherEngine:
                 return
             except llm.LLMUnavailable:
                 pass
+        if step and step.get("say"):
+            self.say(step["say"], "speaking", support="explain")
+            return
         examples = [e["text"] for e in (node.examples or [])]
         plan = self.db.get(LessonPlan, self.state.get("plan_id")) if self.state.get("plan_id") else None
         content = (plan.content or {}) if plan else {}

@@ -570,3 +570,91 @@ def test_find_it_tap_it_and_draw_it_in_a_lesson(client, home):
         t = [t for t in db.query(Turn).all() if (t.meta or {}).get("kind") == "drawing"][-1]
         assert t.meta["strokes"][0] == {"pts": [10, 10, 50, 50, 90, 10], "color": "#16a34a"}
         assert t.meta["strokes"][1]["pts"] == [20, 80, 80, 80, 100, 0] and "color" not in t.meta["strokes"][1]
+
+
+# ---------------------------------------------------------------- a lesson or a worksheet
+def test_lesson_or_worksheet_words_in_every_language():
+    from mabixai.backend.conversation import intents
+    for text, want in (("worksheet", "worksheet"), ("let's do a worksheet", "worksheet"), ("test me", "worksheet"),
+                       ("lesson please", "lesson"), ("വർക്ക്ഷീറ്റ്", "worksheet"), ("പാഠം", "lesson"),
+                       ("वर्कशीट", "worksheet"), ("पाठ", "lesson"), ("பயிற்சி", "worksheet"), ("ಪಾಠ", "lesson"),
+                       ("వర్క్‌షీట్", "worksheet"), ("yes", None)):
+        assert intents.choice(text) == want, text
+    assert intents.classify("let's do a worksheet")["intent"] == "start_worksheet"
+    assert intents.classify("let's practise sums")["intent"] != "start_worksheet"  # the maths board
+    assert intents.classify("मेरा एक सवाल है")["intent"] != "start_worksheet"  # "I have a question"
+
+
+def test_greeting_offers_a_lesson_or_a_worksheet_and_the_worksheet_helps_step_by_step(client, home):
+    """A child who has learned nothing yet gets the lesson first; then a worksheet from the curriculum: one
+    question after another on the board, each with a picture; when stuck, a hint, the lesson's own step
+    with its picture, then the answer worked out together, on the board."""
+    admin = home["admin"]
+    kid = client.post("/api/v1/students", headers=home["parent"], json={"display_name": "Ravi", "grade": "5", "age": 10,
+                                                                        "preferred_language": "en"}).json()
+    client.put(f"/api/v1/students/{kid['id']}/consent", headers=home["parent"], json={"learning": True, "audio": True})
+    dev = client.post("/api/v1/devices", headers=home["parent"], json={"device_id": "mabcat-ws", "student_id": kid["id"]}).json()
+    client.post("/api/v1/assignments", headers=admin, params={"student_id": kid["id"], "curriculum_id": home["science"]["id"]})
+
+    def session(ws):
+        assert ws_auth(ws, dev["device_token"])["type"] == "connected"
+        send(ws, type="session_start", student_id=kid["id"], tts=False, features=["board", "teach"])
+        recv_until(ws, {"session_started"})
+        return recv_until(ws, {"teacher_response"})[0][-1]
+
+    with client.websocket_connect("/ws/mabcat/mabcat-ws") as ws:
+        hello = session(ws)
+        assert "lesson" in hello["text"] and "worksheet" in hello["text"] and hello["offer"] == "choice"
+        send(ws, type="student_message", text="worksheet", input="voice")  # nothing learned yet: the lesson first
+        got, _ = recv_until(ws, {"teach_show"})
+        assert any("learn" in g.get("text", "") and "first" in g.get("text", "") for g in got)
+        assert got[-1]["kind"] == "title" and got[-1]["lesson_title"] == "Photosynthesis"
+        step = 1
+        while True:  # through the lesson to its first question, one answer, then stop
+            send(ws, type="teach_next", step=step)
+            got, _ = recv_until(ws, {"teach_show", "quiz_question"})
+            if got[-1]["type"] == "quiz_question":
+                break
+            step = got[-1]["step"]
+        assert got[-1]["picture"]["shapes"]  # lesson questions have a picture too
+        send(ws, type="student_answer", text="blue")
+        recv_until(ws, {"answer_evaluation"})
+        send(ws, type="teach_close")
+        recv_until(ws, {"teach_close"})
+
+    expected = [q["expected_answer"] for q in client.get(
+        f"/api/v1/nodes/{lesson_ids_admin(client, home)['Photosynthesis']}/preview", headers=admin).json()["questions"]]
+    with client.websocket_connect("/ws/mabcat/mabcat-ws") as ws:
+        session(ws)
+        send(ws, type="student_message", text="Let's do a worksheet", input="voice")
+        got, _ = recv_until(ws, {"teacher_response"})
+        sheet = next(g for g in got if g["type"] == "teach_show")
+        assert sheet["kind"] == "worksheet" and sheet["title"] == "Worksheet: Photosynthesis" and sheet["total"] == 1
+        assert sheet["picture"]["shapes"] and sheet["auto_next"] and "worksheet" in got[-1]["text"]
+        send(ws, type="teach_next", step=1, auto=True)
+        got, _ = recv_until(ws, {"quiz_question"})
+        q = got[-1]
+        assert q["question_index"] == 1 and q["picture"]["shapes"] and q["picture"]["parts"]
+        assert not any("Quiz time" in g.get("text", "") for g in got)  # the worksheet already said what comes
+
+        send(ws, type="student_answer", text="blue")  # stuck: help, one level per try, on the board
+        got, _ = recv_until(ws, {"quiz_help"})
+        assert got[-1]["kind"] == "hint" and got[-1]["lines"] and got[-1]["question_index"] == 1
+        send(ws, type="student_answer", text="I don't know")
+        got, _ = recv_until(ws, {"quiz_help"})
+        help2 = got[-1]
+        assert help2["kind"] == "explain" and help2["lines"] and help2["picture"]["shapes"]
+        assert help2["title"] == "Let's learn it again"
+        assert not any(g["type"] == "quiz_question" for g in got)  # the same question stays
+        recv_until(ws, {"teacher_response"})
+        send(ws, type="student_answer", text="I don't know")
+        got, _ = recv_until(ws, {"quiz_help"})
+        assert got[-1]["kind"] == "together" and got[-1]["lines"] == [expected[0]]
+        send(ws, type="student_answer", text=expected[0])  # says it back
+        for i in range(1, 9):  # the rest, answered right, one after another
+            got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
+            if got[-1]["type"] == "lesson_update":
+                break
+            send(ws, type="student_answer", text=expected[got[-1]["question_index"] - 1])
+        done = next(g for g in got if g["type"] == "teach_show")
+        assert done["kind"] == "done" and any("worksheet" in g.get("text", "") for g in got)

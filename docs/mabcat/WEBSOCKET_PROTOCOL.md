@@ -274,8 +274,34 @@ The done screen is a `teach_show` with `kind: "done"`, `stars` (right answers), 
 then starts the next lesson.
 
 Questions: after the last step the server sends the usual `quiz_question` (show it on the board with the answers
-to tap), `answer_evaluation` (tick / cross), and a hint after the first miss (or the first "I don't know"). After
-the second miss Mab Cat says the answer and goes on.
+to tap) and `answer_evaluation` (tick / cross). With `"teach"` the question also has a `picture` (same form as a
+step's): a drawing the question names, else the lesson's own picture — never the answer's words. Show it moving;
+a tap only pokes the part (no label — it could give the answer away; nothing is sent).
+
+When the child gets it wrong (or says "I don't know"), Mab Cat teaches it step by step, one level per try:
+
+1. **hint** — a hint for this question;
+2. **explain** — the lesson step that teaches it again (with that step's picture), then an easier question;
+3. **together** — she works the answer out with the child and asks them to say it back.
+
+With `"teach"` each level also comes as `quiz_help`; the question and its answers stay on the board:
+```json
+{"type":"quiz_help","session_id":"ses_…","question_index":2,"kind":"explain","title":"Let's learn it again",
+ "lines":["Roots take in water from the soil."],"highlight":["water","soil"],"text":"…","picture":{…}}
+```
+`kind` is `hint`, `explain` or `together`; `title` is in the lesson's language; `picture` comes only with
+`explain` (keep the current picture otherwise). Ignore it when `question_index` is not the question shown.
+
+### Worksheet
+
+Practice questions from the curriculum, without the lesson steps. The greeting asks "Shall we start a lesson, or
+do a worksheet?" (§9); "worksheet", "practice", "test me", "revise" (and the same words in every launch
+language) start one on the last lesson the child learned in an allowed curriculum. Nothing learned yet: Mab Cat
+says so and starts the next lesson instead; a maths curriculum with no written questions goes to the maths board.
+
+With `"teach"` the board first shows one `teach_show` step with `kind: "worksheet"` (`total` 1, `auto_next` true,
+title "Worksheet: …"), then up to 8 `quiz_question`s with pictures and the step-by-step help above, then the done
+screen ("We finished the worksheet on …!", `next_lesson`: the next lesson in the curriculum).
 
 `teach_close` — `{"type":"teach_close","session_id":"…","reason":"closed"}`: back to the face (also sent when the
 child says "stop the lesson" or presses ✕, which sends `teach_close`).
@@ -399,7 +425,9 @@ otherwise `standby_ignored`. `standby` with `on:false` (or a tap, or any reply s
 
 ### Conversation (no new messages)
 
-Greeting by name with the time of day and the last lesson, offers answered by "okay" / "no", subject
+Greeting by name with the time of day and the last lesson, then "Shall we start a lesson, or do a worksheet?
+Today's lesson is …" — "yes" / "lesson" starts the lesson, "worksheet" starts a worksheet (§8), a named lesson
+("teach me about leaves") starts that one. Offers answered by "okay" / "no", subject
 choice ("can we start mathematics?"), hints ("give me a hint"), "explain again", "bye" (ends the session):
 all arrive as ordinary `teacher_response` / `teach_show` / `board_show` messages. Replies made by the
 conversation layer have `engine: "conversation"`. Curiosity mode (off by default; `PUT

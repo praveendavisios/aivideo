@@ -6,6 +6,7 @@ with a "conv." method) and keeps its own small state under the session's "conv" 
     language        the conversation language (LanguageManager; websocket.py switches it)
     offer           what Mab Cat just offered and is waiting for a yes or no to:
                       {"kind": "lesson", "node_id", "title"}   "Shall we learn subtraction?"
+                      {"kind": "choice", "node_id", "title"}   "Shall we start a lesson, or do a worksheet?"
                       {"kind": "resume", "session_id", ...}     "Shall we continue where we stopped?"
                       {"kind": "continue"}                      "Shall we continue with our lesson?"
                       {"kind": "math"}                          "Shall we practise sums?"
@@ -188,10 +189,10 @@ class ConversationOrchestrator:
             self.say(f"{hello} {self._p('ready')}", "happy")
             return self._done()
         last = self.last_learned()
-        self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
-        line = self._p("last_next", last=last, next=nxt["title"]) if last and last != nxt["title"] else \
-            self._p("next_only", next=nxt["title"])
-        self.say(f"{hello} {line}", "happy", offer="lesson")
+        self._offer({"kind": "choice", "node_id": nxt["node_id"], "title": nxt["title"]})
+        line = self._p("choice_last", last=last, next=nxt["title"]) if last and last != nxt["title"] else \
+            self._p("choice_next", next=nxt["title"])
+        self.say(f"{hello} {line}", "happy", offer="choice")
         return self._done()
 
     # ---------------------------------------------------------------- the entry point
@@ -202,6 +203,17 @@ class ConversationOrchestrator:
             return self.e.out
         ctx = ctx or {}
         offer = self._live_offer()
+        if offer and offer.get("kind") == "choice" and not intents.NO.search(text):
+            picked = intents.choice(text)
+            if picked == "lesson" and self.e._lesson_named(text) is not None:
+                picked = None  # "teach me about leaves": that lesson, not the one offered
+            if picked:
+                self.conv.pop("offer", None)
+                self._log_student(text, language, meta, "choose_" + picked)
+                if picked == "worksheet":
+                    return self.worksheet()
+                self.st.pop("after", None)
+                return self.e.start_lesson(offer["node_id"])
         it = intents.classify(text, in_lesson=self._in_lesson(), phase=self.st.get("phase"), offer=bool(offer),
                               paused=bool(self.conv.get("paused")))
         name = it["intent"]
@@ -236,7 +248,7 @@ class ConversationOrchestrator:
                     self._close_old(offer.get("session_id"))
                 self.say(self._p("declined"), "happy")
             return self._done()
-        if kind == "lesson":
+        if kind in ("lesson", "choice"):  # "yes" to "a lesson or a worksheet?": the lesson
             self.st.pop("after", None)
             return self.e.start_lesson(offer["node_id"], bool(offer.get("course")))
         if kind == "resume":
@@ -249,7 +261,45 @@ class ConversationOrchestrator:
         self.say(self._p("declined"), "happy")
         return self._done()
 
+    # ---------------------------------------------------------------- worksheets
+    def practice_node(self):
+        """The lesson to practise: the one the child worked on most recently (in an assigned curriculum)."""
+        rows = self.db.execute(select(Progress, CurriculumNode).join(CurriculumNode, CurriculumNode.id == Progress.node_id)
+                               .where(Progress.student_id == self.student.id)
+                               .order_by(Progress.updated_at.desc()).limit(20)).all()
+        allowed = set(self.e._curricula())
+        return next((n for _, n in rows if n.curriculum_id in allowed), None)
+
+    def worksheet(self):
+        """Questions from the curriculum, one after another on the board, on the lesson learned last. Nothing
+        learned yet: the next lesson first. A maths lesson without questions: the maths practice board."""
+        node = self.practice_node()
+        nxt = student_engine.next_node(self.db, self.student)
+        if not node:
+            if not nxt:
+                self.say(self._p("nothing_assigned"), "thinking")
+                return self._done()
+            self.say(self._p("worksheet_learn_first", title=nxt["title"]), "happy")
+            return self.e.start_lesson(nxt["node_id"])
+        out = self.e.start_worksheet(node.id, lead=self._p("worksheet_go", title=node.title))
+        if out is not None:
+            return out
+        cur = self.db.get(Curriculum, node.curriculum_id)
+        if cur and "math" in (cur.subject or "").lower():
+            self._do("math_practice")
+            return self._done()
+        if nxt:
+            self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
+            self.say(self._p("worksheet_none", title=node.title, next=nxt["title"]), "thinking", offer="lesson")
+        else:
+            self.say(self._p("worksheet_none", title=node.title, next=node.title), "thinking")
+        return self._done()
+
     # ---------------------------------------------------------------- intents
+    def _i_start_worksheet(self, text, language, meta, it, ctx):
+        self._log_student(text, language, meta, "start_worksheet")
+        return self.worksheet()
+
     def _i_greeting(self, text, language, meta, it, ctx):
         self._log_student(text, language, meta, "greeting")
         if self._in_lesson():

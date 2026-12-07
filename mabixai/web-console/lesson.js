@@ -7,7 +7,7 @@
    (teach_tap); a finger or mouse drawn over the picture leaves ink. A "find it" step asks for one part
    (the server says right or wrong: teach_mark); a "draw it" step gives pens, Clear and Done
    (teach_drawing, points in the picture's 100 x 100 box).
-   In: teach_show / teach_close / teach_mark / quiz_question / answer_evaluation / teach_held. Out: teach_next /
+   In: teach_show / teach_close / teach_mark / quiz_question (with its picture) / quiz_help / answer_evaluation / teach_held. Out: teach_next /
    teach_back / teach_repeat / teach_close / teach_tap / teach_drawing, each with the step on screen; the Auto timer's teach_next carries auto: true,
    so the server can hold the lesson while the child said "wait" or interrupted Mab Cat
    (docs/mabcat/WEBSOCKET_PROTOCOL.md). */
@@ -15,7 +15,7 @@ const Lesson = (() => {
   const KIND = {
     title: ['📖', 'Today'], explain: ['🧑‍🏫', "Let's learn"], words: ['🔤', 'New words'], example: ['💡', 'Example'],
     activity: ['✋', 'Try it'], recap: ['⭐', 'Remember'], quiz: ['❓', 'Question'], done: ['🎉', 'Well done'],
-    scene: ['👀', 'Look'], find: ['🔍', 'Find it'], draw: ['🖍️', 'Draw it'],
+    scene: ['👀', 'Look'], find: ['🔍', 'Find it'], draw: ['🖍️', 'Draw it'], worksheet: ['📝', 'Worksheet'],
   };
   const PENS = ['#1d2b53', '#16a34a', '#dc2626', '#f59e0b', '#2563eb'];
   const INK_STROKES = 60, INK_PTS = 1500, TAP_SLOP = 3;  // the robot's limits; slop in the 100 x 100 box
@@ -24,7 +24,7 @@ const Lesson = (() => {
   const WORD_S = 0.11, QUIET_MS = 1400, DONE_MS = 3500;
   let root, send, isSpeaking, onToggle, ttsOn, answer, loadImage;
   let cur = null, quiz = null, auto = true, timer = 0, shownAt = 0, quietSince = 0, spoke = false, writeMs = 0;
-  let ink = [], pen = PENS[0], press = null;
+  let ink = [], pen = PENS[0], press = null, shownPic = null;
 
   function mount(container, opts) {
     ({ send, isSpeaking, onToggle, ttsOn, answer, loadImage } = opts);
@@ -97,15 +97,19 @@ const Lesson = (() => {
       : m.picture && m.picture.shapes && m.picture.shapes.length ? Pictures.svg(m.picture)
         : `<div class="lesson-big-emoji">${kind[0]}</div>`;
     const badge = !drawing && m.picture && m.picture.emoji ? `<span class="lesson-badge">${m.picture.emoji}</span>` : '';
-    $l('#lPic').innerHTML = `<div class="lesson-card${drawing ? ' drawing' : ''}"><div class="lesson-art" id="lArt">${pic}
-      <canvas class="lesson-ink" id="lInk"></canvas><span class="lesson-tag" id="lTag"></span>
-      ${drawing && !ink.length ? '<span class="lesson-drawhint" id="lDrawHint">✏️ Draw here!</span>' : ''}</div>${badge}</div>`;
-    inkSetup();
+    shownPic = drawing ? null : m.picture;
+    card(pic, badge, drawing, drawing && !ink.length ? '<span class="lesson-drawhint" id="lDrawHint">✏️ Draw here!</span>' : '');
     if (m.image && loadImage) {
       loadImage(m.image).then((src) => {
         if (cur === m && src) $l('#lPic').insertAdjacentHTML('beforeend', `<img class="lesson-img" src="${esc(src)}" alt="Illustration for ${esc(m.lesson_title)}">`);
       }).catch(() => {});
     }
+  }
+  /** The picture card: the picture, the ink canvas over it (taps and drawing), the tag for a part's name. */
+  function card(pic, badge = '', drawing = false, extra = '') {
+    $l('#lPic').innerHTML = `<div class="lesson-card${drawing ? ' drawing' : ''}"><div class="lesson-art" id="lArt">${pic}
+      <canvas class="lesson-ink" id="lInk"></canvas><span class="lesson-tag" id="lTag"></span>${extra}</div>${badge}</div>`;
+    inkSetup();
   }
   function stamp(mark) {
     const s = $l('#lStamp'); s.className = 'lesson-stamp'; s.textContent = mark || '';
@@ -126,7 +130,7 @@ const Lesson = (() => {
     const v = (c, a, n) => Math.round(Math.max(0, Math.min(100, (c - a) / n * 108 - 4)) * 10) / 10;
     return [v(e.clientX, r.left, r.width), v(e.clientY, r.top, r.height)];
   }
-  const parts = () => (cur && cur.picture && cur.kind !== 'draw' && cur.picture.parts) || [];
+  const parts = () => (cur && shownPic && shownPic.parts) || [];
   /** The part under a point: the smallest box that holds it (as the robot does). */
   function partAt(x, y) {
     let best = -1, area = 1e9;
@@ -155,8 +159,10 @@ const Lesson = (() => {
   }
   function tap(x, y) {
     const i = partAt(x, y);
-    if (i < 0 || !cur) return;
-    poke(i); tag(i);
+    if (i < 0 || (!cur && !quiz)) return;
+    poke(i);
+    if (quiz) return;  // on a question the part only jumps: no name (it could give the answer away), nothing sent
+    tag(i);
     clearInterval(timer);
     send({ type: 'teach_tap', step: cur.step, part: parts()[i].name });
   }
@@ -301,13 +307,25 @@ const Lesson = (() => {
       b.onclick = () => { $l('#lOpts').querySelectorAll('button').forEach((x) => x.classList.toggle('picked', x === b)); answer(q.options[+b.dataset.opt], +b.dataset.opt); };
     });
     $l('#lPaper').className = 'lesson-paper k-quiz'; void $l('#lPaper').offsetWidth; $l('#lPaper').classList.add('in');
-    $l('#lPic').innerHTML = '<div class="lesson-card"><div class="lesson-big-emoji wobble">❓</div></div>';
+    if (q.picture && q.picture.shapes && q.picture.shapes.length) { ink = []; shownPic = q.picture; card(Pictures.svg(q.picture)); }
+    else { shownPic = null; $l('#lPic').innerHTML = '<div class="lesson-card"><div class="lesson-big-emoji wobble">❓</div></div>'; }
     stamp(''); confetti(false);
     dots(cur.total, cur.total, true);
     ['#lBack', '#lRepeat', '#lNext'].forEach((s) => { $l(s).disabled = true; });
     $l('#lHint').textContent = 'Have a go — it is fine to say "I don\'t know"';
     setOpen(true);
     return true;
+  }
+  /** Help under the question (quiz_help): a hint, the lesson's own step with its picture, or the answer
+      worked out together. The question and its answers stay. */
+  function help(m) {
+    if (!quiz || (m.question_index && m.question_index !== quiz.question_index)) return;
+    const icon = { hint: '💡', explain: '🧑‍🏫', together: '🤝' }[m.kind] || '💡';
+    $l('#lKind').innerHTML = `${icon} ${esc(m.title || '')}`;
+    $l('#lKind').className = `lesson-kind k-help k-${esc(m.kind)}`;
+    $l('#lLines').innerHTML = words(m.lines, m.highlight, 0.2).html;
+    if (m.picture && m.picture.shapes && m.picture.shapes.length) { ink = []; shownPic = m.picture; card(Pictures.svg(m.picture)); }
+    $l('#lHint').textContent = m.kind === 'together' ? 'Say it with Mab Cat 🎤' : 'Have another go 🎤';
   }
   function evaluated(ev) {
     if (!quiz) return;
@@ -360,6 +378,6 @@ const Lesson = (() => {
     $l('#lMic').classList.toggle('off', rms == null);
     $l('#lLevel').style.width = rms == null ? '0' : Math.min(100, rms * 400) + '%';
   }
-  return { mount, show, ask, evaluated, close, speech, setExpression, setLevel, held, mark,
+  return { mount, show, ask, help, evaluated, close, speech, setExpression, setLevel, held, mark,
     get active() { return !!cur; }, get quizOn() { return !!quiz; } };
 })();

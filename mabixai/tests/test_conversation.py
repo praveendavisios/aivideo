@@ -98,7 +98,7 @@ def test_every_language_has_every_phrase_and_variants_rotate():
         for k, v in table.items():
             for x in (v if isinstance(v, list) else [v]):
                 x.format(name="A", title="T", last="L", next="N", subject="S", list="L", a="a", b="b", q="Q",
-                         answer="X", start="S")
+                         answer="X", start="S", n=3)
     mem = {}
     said = [phrases.pick("en", "praise", mem, name="Asha") for _ in range(12)]
     assert all(a != b for a, b in zip(said, said[1:]))  # never the same praise twice in a row
@@ -192,7 +192,7 @@ def test_greeting_by_name_offers_the_next_lesson_and_okay_starts_it(client, home
         hello = said(got)
         assert started["language"] == "en" and "Asha" in hello
         assert any(x in hello for x in ("Good morning", "Good afternoon", "Good evening"))
-        assert "Photosynthesis" in hello and got[-1]["offer"] == "lesson"
+        assert "Photosynthesis" in hello and "worksheet" in hello and got[-1]["offer"] == "choice"
         send(ws, type="student_message", text="Okay", input="voice")
         got = recv_until(ws, {"teach_show"})[0]
         assert got[-1]["lesson_title"] == "Photosynthesis" and got[-1]["step"] == 1
@@ -203,6 +203,8 @@ def test_greeting_by_name_offers_the_next_lesson_and_okay_starts_it(client, home
 def test_voice_lesson_start_with_wake_phrase_and_decline(client, home):
     with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
         open_session(ws, home)
+        send(ws, type="student_message", text="not now", input="voice")  # to "a lesson or a worksheet?"
+        until_said(ws)
         send(ws, type="student_message", text="Hey Mab Cat", input="voice")
         assert "I'm" in said(until_said(ws))
         send(ws, type="student_message", text="Hey Mab Cat, can we start today's lesson?", input="voice")

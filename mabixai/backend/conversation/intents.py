@@ -3,7 +3,7 @@ sentences the rules cannot place, and only for a label from the list below; it n
 
     greeting  start_learning  select_subject  select_lesson  ask_question  request_explanation
     request_hint  repeat_explanation  next_step  previous_step  pause_learning  resume_learning
-    change_language  stop_learning  end_session  yes  no  statement
+    change_language  stop_learning  end_session  start_worksheet  yes  no  statement
 """
 import re
 
@@ -12,7 +12,7 @@ from .language import requested_language
 
 INTENTS = ("greeting", "start_learning", "select_subject", "select_lesson", "ask_question", "request_explanation",
            "request_hint", "repeat_explanation", "next_step", "previous_step", "pause_learning", "resume_learning",
-           "change_language", "stop_learning", "end_session", "yes", "no", "statement")
+           "change_language", "stop_learning", "end_session", "start_worksheet", "yes", "no", "statement")
 
 WAKE = re.compile(r"\b(?:hey|hi|hello|ok|okay)?[\s,]*m[ae]b+[\s-]*(?:c|k)at+\b|mabcat|\bmab\s*kat\b"
                   r"|മാബ്\s*ക്യാറ്റ്|മാബ്\s*കാറ്റ്|मैब\s*कैट|माब\s*कैट|மேப்\s*கேட்|மாப்\s*கேட்|ಮ್ಯಾಬ್\s*ಕ್ಯಾಟ್|ಮಾಬ್\s*ಕ್ಯಾಟ್"
@@ -42,6 +42,31 @@ EXPLAIN = re.compile(r"\b(i (don'?t|do not|didn'?t|did not) (understand|get it|g
 START = re.compile(r"\b(start (the |our |my |today'?s |a )?(lesson|class|learning)|(can|shall) we (start|begin|learn|study)|"
                    r"let'?s (learn|study|start|begin)|today'?s lesson|our lesson|teach me|i want to (learn|study)|"
                    r"next lesson|begin (the )?lesson)\b", re.I)
+WORKSHEET = re.compile(r"\b(work ?sheets?|practi[cs]e|exercises?|quiz|test me|revis(e|ion)|some questions|ask me questions)\b"
+                       r"|വർക്ക്\s*ഷീറ്റ്|വർക്ക്ഷീറ്റ്|പരിശീലന|അഭ്യാസ|वर्कशीट|अभ्यास|வொர்க்\s*ஷீட்|பயிற்சி"
+                       r"|ವರ್ಕ್\s*ಶೀಟ್|ವರ್ಕ್‌ಶೀಟ್|ಅಭ್ಯಾಸ|వర్క్\s*షీట్|వర్క్‌షీట్|అభ్యాస", re.I)
+LESSON_WORD = re.compile(r"\b(lessons?|learn|learning|study|teach|class)\b|പാഠ|പഠിക്ക|पाठ|सीख|पढ़|பாடம்|கற்|ಪಾಠ|ಕಲಿ"
+                         r"|పాఠ|నేర్చు", re.I)
+
+
+def wants_worksheet(text):
+    """ "Let's do a worksheet", "test me", "വർക്ക്ഷീറ്റ്" (not maths practice: that is the maths board)."""
+    from ..board import math_practice
+    t = text or ""
+    return bool(WORKSHEET.search(t)) and not math_practice.wants_math(t)
+
+
+def choice(text):
+    """The answer to "a lesson or a worksheet?": "worksheet", "lesson" or None."""
+    if not _short(text, 10):
+        return None
+    if wants_worksheet(text):
+        return "worksheet"
+    if LESSON_WORD.search(text or ""):
+        return "lesson"
+    return None
+
+
 SUBJECTS = {
     "math": r"\b(math|maths|mathematics|arithmetic|numbers|sums)\b|കണക്ക്|ഗണിത|गणित|हिसाब|கணக்கு|கணித|ಗಣಿತ|ಲೆಕ್ಕ|గణిత|లెక్కలు",
     "science": r"\b(science|evs|environmental studies|biology|physics|chemistry)\b|ശാസ്ത്ര|विज्ञान|அறிவியல்|ವಿಜ್ಞಾನ|సైన్స్|విజ్ఞాన",
@@ -99,6 +124,8 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
             return {"intent": "yes"}
     if BYE.search(t) and _short(t, 8):
         return {"intent": "end_session"}
+    if not in_lesson and not question and _short(t, 10) and wants_worksheet(t):
+        return {"intent": "start_worksheet"}
     if (in_lesson or paused) and RESUME.search(t) and not question and _short(t, 7):
         return {"intent": "resume_learning"}
     if PAUSE.search(t) and not question and _short(t, 6):
