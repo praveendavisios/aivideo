@@ -309,15 +309,25 @@ a tap only pokes the part (no label — it could give the answer away; nothing i
 When the child gets it wrong (or says "I don't know"), Mab Cat does not tell the answer. She helps step by step,
 one level per try:
 
-1. **hint** — a hint for this question, and "Take your time — tell me what you think" ("I don't know" on a sum
-   skips it: straight to the paper);
+1. **hint** — a hint for this question, and "Take your time — tell me what you think". **"I don't know" skips
+   it** (any wording: "I don't know", "dunno", "no idea", "I forgot", അറിയില്ല, पता नहीं, தெரியாது, ಗೊತ್ತಿಲ್ಲ,
+   తెలియదు …): she teaches right away;
 2. **example** — a small worked example on her **rough sheet**, *from the curriculum only*: another sum from the
    child's curricula worked out step by step (for a sum), else the lesson's own worked example from the uploaded
    book, else another book question with the book's answer. Never one that holds this question's answer; no
    such example → this level is skipped. It ends with "Your turn" and the child's own question;
-3. **explain** — the lesson step that teaches it again (with that step's picture), then an easier question;
-4. **guided** — the child's own answer with its end left for them ("7: 8, 9, 10, 11, ?", "Sunlight, water and ___");
+3. **guided** — the child's **own question, worked out together one small step at a time** (`quiz_help`
+   `kind: "walk"`). For a sum: the steps of the sum ("8 + 3: start at 8, count on 3", "8 → 9", "9 → 10", …; tens
+   then ones for bigger numbers); for words: the book's answer split into its parts, each with a gap to fill
+   ("Sunlight, ___", "s___"). Mab Cat asks each step, the child says it; a wrong step gets "Think again", a second
+   miss she writes it in herself; then the child says the whole answer. Worked out with help is recorded as
+   practised (score 0.5), not as correct;
+4. **explain** — the lesson step that teaches it again (with that step's picture), then an easier question;
 5. **together** — only now she works the answer out with the child and asks them to say it back.
+
+Questions come **only from the curriculum**: an approved lesson plan's questions, else the uploaded book's own
+questions (with the book's answers) and its definitions. Questions a model drafted for an unapproved plan are
+never asked.
 
 Thinking aloud is not a try: "let me think", "hmm", "wait, I know" (six languages, at most six words, no
 numbers) gets "Take your time, I'm listening" (`teacher_response` `support: "wait"`), and the try count stays.
@@ -327,7 +337,7 @@ With `"teach"` each level also comes as `quiz_help`; the question and its answer
 {"type":"quiz_help","session_id":"ses_…","question_index":2,"kind":"explain","title":"Let's learn it again",
  "lines":["Roots take in water from the soil."],"highlight":["water","soil"],"text":"…","picture":{…}}
 ```
-`kind` is `hint`, `example`, `explain`, `guided` or `together`; `title` is in the lesson's language; `picture`
+`kind` is `hint`, `example`, `walk`, `explain`, `guided` (fun corner) or `together`; `title` is in the lesson's language; `picture`
 comes only with `explain` (keep the current picture otherwise). Ignore it when `question_index` is not the
 question shown.
 
@@ -339,6 +349,16 @@ question shown.
 Keep the sheet up for `guided` and `together` (the child can look back at it); hide it on the next question, step,
 close or a help with a `picture`. Lines in a script the robot's font cannot draw are read out (the robot shows
 "(Mab Cat is reading it)"). `guided` — `lines` with `___` or `?` where the child finishes it.
+
+`walk` — the child's own question step by step on the rough sheet. It comes again after every step with one more
+line; `new_from` is the index of the first new line (keep the lines before it still, write the new ones), `ask` is
+the step Mab Cat is asking now, `your_turn` (on the last step only) the whole question to answer:
+```json
+{"type":"quiz_help","kind":"walk","title":"Step by step","lines":["8 + 3: start at 8, count on 3","8 → 9"],
+ "ask":"9 and one more?","your_turn":null,"walk":true,"new_from":1,"question_index":1,"text":"…"}
+```
+The paper comes before her voice. The child answers each step by voice (or typing); a `?` in an answer
+("is it 10?") is an answer, not a question to the teacher.
 
 ### Worksheet
 
@@ -462,6 +482,19 @@ step (`teach_show`), a `board_result` with `next`, `board_close`, `teach_close` 
 "Wait" / "one minute" (six languages) pauses: `lesson_paused`, the step timer's `teach_next` (`auto:true`)
 is answered with `teach_held`. "Continue" resumes: `lesson_resumed`, then the step again (`teach_show`). A
 tap on the board (no `auto`) always goes on.
+
+The step timer never moves on before the reply: while the child is talking, or Mab Cat is thinking about what
+they said, it waits (up to 30 s for her answer, then 15 s for her voice to start); after her answer the child gets
+3 s more. A step that ends with a question waits 8 s after her voice for the child to answer. If no voice comes at
+all (the voice server is slow or down), the step waits 45 s (robot) / 20 s (console) — `tts_error` goes on after
+reading time.
+
+### Connection dropped
+
+The same robot back within `MABCAT_REJOIN_MINUTES` (10) minutes — Wi-Fi dropped, the server restarted — sends
+`session_start` again: there is **no new greeting and no worksheet introduction**. The lesson or worksheet goes on
+quietly: `lesson_update` `step: "resumed"`, then the same step (`teach_show`) or the same question (`quiz_question`
+with `repeat: true`). Later than that, or from another robot, the greeting offers to continue (§9).
 
 ### Standby and the wake phrase
 

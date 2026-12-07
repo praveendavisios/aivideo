@@ -21,9 +21,10 @@ const Lesson = (() => {
   const INK_STROKES = 60, INK_PTS = 1500, TAP_SLOP = 3;  // the robot's limits; slop in the 100 x 100 box
   const EXPR = { happy: '😊', excited: '🤩', thinking: '🤔', listening: '👂', speaking: '🗣️', concerned: '😟',
     surprised: '😮', neutral: '🙂', sleeping: '😴', encouraging: '😊', empathetic: '🤗' };
-  const WORD_S = 0.11, QUIET_MS = 1400, DONE_MS = 3500;
+  const WORD_S = 0.11, QUIET_MS = 1400, DONE_MS = 3500, TALK_MS = 3000, REPLY_MS = 30000, VOICE_MS = 15000;
   let root, send, isSpeaking, onToggle, ttsOn, answer, loadImage;
-  let cur = null, quiz = null, auto = true, timer = 0, shownAt = 0, quietSince = 0, spoke = false, writeMs = 0;
+  let cur = null, quiz = null, auto = true, timer = 0, shownAt = 0, quietSince = 0, spoke = false, writeMs = 0,
+    replyWait = 0, talkedAt = 0;  // the child spoke: wait for Mab Cat's answer (talk())
   let ink = [], pen = PENS[0], press = null, shownPic = null;
 
   function mount(container, opts) {
@@ -263,7 +264,7 @@ const Lesson = (() => {
   /* ---------- server messages ---------- */
   function show(m) {
     const same = cur && cur.step === m.step && cur.lesson_title === m.lesson_title;
-    cur = m; quiz = null; spoke = false; quietSince = 0; shownAt = performance.now();
+    cur = m; quiz = null; spoke = false; quietSince = 0; replyWait = 0; talkedAt = 0; shownAt = performance.now();
     if (!same) ink = [];
     const kind = KIND[m.kind] || KIND.explain;
     $l('#lName').textContent = m.lesson_title || '';
@@ -331,7 +332,7 @@ const Lesson = (() => {
       and its answers stay; nothing here gives the answer before "together". */
   function help(m) {
     if (!quiz || (m.question_index && m.question_index !== quiz.question_index)) return;
-    const icon = { hint: '💡', example: '📝', explain: '🧑‍🏫', guided: '✏️', together: '🤝' }[m.kind] || '💡';
+    const icon = { hint: '💡', example: '📝', walk: '🪜', explain: '🧑‍🏫', guided: '✏️', together: '🤝' }[m.kind] || '💡';
     $l('#lKind').innerHTML = `${icon} ${esc(m.title || '')}`;
     $l('#lKind').className = `lesson-kind k-help k-${esc(m.kind)}`;
     if (m.kind === 'example') {  // the rough sheet takes the picture's place; their own question to do below
@@ -339,6 +340,12 @@ const Lesson = (() => {
       $l('#lPic').innerHTML = `<div class="lesson-card rough-card">${roughSheet(m.title, m.lines, m.your_turn)}</div>`;
       const after = (0.5 + ((m.lines || []).length + 1) * 1.4).toFixed(1);
       $l('#lLines').innerHTML = `<div class="rough-line rough-note" style="animation-delay:${after}s">${esc(m.note || 'Now you try yours!')}</div>`;
+    } else if (m.kind === 'walk') {  // their own question worked out together on the sheet, one small step at a time
+      const open = !!document.querySelector('#lPic .rough-card');
+      const keep = open ? (m.new_from || 0) : 0;
+      shownPic = null; ink = [];
+      $l('#lPic').innerHTML = `<div class="lesson-card rough-card">${roughSheet(m.title, m.lines, m.your_turn, keep ? 0.15 : 0.4, 0.8, keep)}</div>`;
+      $l('#lLines').innerHTML = `<div class="rough-line rough-note">${esc(m.ask || '')}</div>`;
     } else if (m.kind === 'guided') {
       $l('#lLines').innerHTML = (m.lines || []).map((l, i) => `<div class="rough-line guided" style="animation-delay:${(0.3 + i * 1.2).toFixed(1)}s">${blanks(l)}</div>`).join('');
     } else {
@@ -346,6 +353,7 @@ const Lesson = (() => {
     }
     if (m.picture && m.picture.shapes && m.picture.shapes.length) { ink = []; shownPic = m.picture; card(Pictures.svg(m.picture)); }
     $l('#lHint').textContent = m.kind === 'together' ? 'Say it with Mab Cat 🎤' : m.kind === 'guided' ? 'Finish it — tell Mab Cat 🎤'
+      : m.kind === 'walk' ? 'One small step at a time — say it 🎤'
       : 'Take your time — tell Mab Cat what you think 🎤';
   }
   function evaluated(ev) {
@@ -372,7 +380,15 @@ const Lesson = (() => {
       : '✋ Waiting — say "continue" or tap Next';
   }
   /** Mab Cat's voice for this step: start / end (tts_audio_start / tts_audio_end). */
-  function speech(state) { if (state === 'start') { spoke = true; quietSince = 0; } }
+  function speech(state) { if (state === 'start') { spoke = true; quietSince = 0; replyWait = 0; } }
+  /** The child said something (or Mab Cat is answering them): the step waits, then gives them time
+      after her answer before going on — the board never moves on before the reply. */
+  function talk(done) {
+    spoke = true; quietSince = 0;
+    talkedAt = performance.now();
+    // waiting for her answer (at most REPLY_MS), then for her voice to say it (at most VOICE_MS)
+    replyWait = !done ? talkedAt : ttsOn && ttsOn() ? talkedAt - (REPLY_MS - VOICE_MS) : 0;
+  }
   /** Auto: go on when she has finished saying the step (and the words are written), or after reading time. */
   function arm() {
     clearInterval(timer);
@@ -384,9 +400,10 @@ const Lesson = (() => {
       if (cur !== me) return clearInterval(timer);
       const now = performance.now(), waited = now - shownAt;
       if (isSpeaking()) { spoke = true; quietSince = 0; return; }
+      if (replyWait && now - replyWait < REPLY_MS) return;  // the child spoke: her answer comes first
       if (!quietSince) quietSince = now;
       let ready;
-      if (spoke) ready = now - quietSince > (cur.kind === 'done' ? DONE_MS : QUIET_MS);
+      if (spoke) ready = now - quietSince > (cur.kind === 'done' ? DONE_MS : talkedAt > shownAt ? TALK_MS : QUIET_MS);
       else if (ttsOn()) ready = waited > Math.max(readMs, 20000);  // no voice came: don't wait for ever
       else ready = waited > readMs;
       if (ready && waited > writeMs) next(true);
@@ -399,6 +416,6 @@ const Lesson = (() => {
     $l('#lMic').classList.toggle('off', rms == null);
     $l('#lLevel').style.width = rms == null ? '0' : Math.min(100, rms * 400) + '%';
   }
-  return { mount, show, ask, help, roughSheet, evaluated, close, speech, setExpression, setLevel, held, mark,
+  return { mount, show, ask, help, roughSheet, evaluated, close, speech, talk, setExpression, setLevel, held, mark,
     get active() { return !!cur; }, get quizOn() { return !!quiz; } };
 })();

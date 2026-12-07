@@ -35,7 +35,24 @@ EXPRESSIONS = {  # emotion → robot expression + ear angles (0 = down, 90 = str
     "encouraging": ("happy", 60, 60), "empathetic": ("concerned", 35, 35), "listening": ("listening", 25, 25),
     "speaking": ("speaking", 60, 60), "neutral": ("neutral", 50, 50), "sleeping": ("sleeping", 5, 5),
 }
-DONT_KNOW = re.compile(r"\b(i\s*(do\s*n[o']?t|dont)\s*know|no idea|not sure|i forgot|അറിയില്ല|पता नहीं|मालूम नहीं|தெரியாது|ಗೊತ್ತಿಲ್ಲ)\b", re.I)
+_DONT_KNOW = re.compile(
+    r"\b(?:do\s*n[o']?t|dont|do\s+not)\s+(?:really\s+|even\s+)?know\b|\bdunno\b|\bno\s+idea\b|\bnot\s+sure\b|"
+    r"\bi\s+forg[eo]t\b|\bdon'?t\s+remember\b|\bno\s+clue\b|\bcan'?t\s+(?:do|solve|answer)\b"
+    # Indian languages: no \b (a word may end in a vowel sign, which is not a "word" character)
+    r"|അറിയില്ല|അറിയൂല|അറിഞ്ഞൂട|അറിയത്തില്ല|ഓർമ്മയില്ല"
+    r"|पता\s*नहीं|नहीं\s*पता|मालूम\s*नहीं|नहीं\s*मालूम|नहीं\s*आता|याद\s*नहीं"
+    r"|தெரியாது|தெரியல|தெரியவில்லை|ஞாபகம்\s*இல்லை"
+    r"|ಗೊತ್ತಿಲ್ಲ|ಗೊತ್ತಾಗ್ತಿಲ್ಲ|ಗೊತ್ತಾಗುತ್ತಿಲ್ಲ|ನೆನಪಿಲ್ಲ"
+    r"|తెలియదు|తెలీదు|తెలియట్లేదు|తెలియడం\s*లేదు|గుర్తులేదు", re.I)
+
+
+class _DontKnow:
+    """ "I don't know" in any launch language, however speech-to-text writes it (’ or ', "dunno", "नहीं पता")."""
+    def search(self, text):
+        return _DONT_KNOW.search(re.sub(r"[’‘`´]", "'", text or ""))
+
+
+DONT_KNOW = _DontKnow()
 QUESTION_START = re.compile(r"^(what|why|how|when|where|who|which|can you|could you|tell me|explain|is it|are|does|do)\b", re.I)
 PRAISE = ["Great job", "Wonderful", "Well done", "Super", "Excellent thinking"]
 TRY_AGAIN = ["Good try", "Nice effort", "You're close", "Almost there"]
@@ -155,6 +172,35 @@ class TeacherEngine:
             self.db.flush()
         return plan
 
+    def _curriculum_questions(self, node, plan):
+        """The questions Mab Cat asks, from the curriculum only: a lesson plan a teacher approved (they checked
+        every question), else the uploaded book's own questions (with the book's answer, or the plan's answer to
+        that same question), then the book's definitions ("What is chlorophyll?"). Never a question a language
+        model made up for an unchecked plan."""
+        content = plan.content or {}
+        if plan.status == "approved":
+            return [q for q in content.get("questions") or [] if isinstance(q, dict) and q.get("question")]
+        norm = lambda t: " ".join(re.findall(r"\w+", (t or "").lower()))  # noqa: E731
+        planned = {norm(q.get("question")): q for q in content.get("questions") or [] if isinstance(q, dict)}
+        out, seen = [], set()
+        for q in node.questions or []:
+            if not isinstance(q, dict) or not q.get("question") or norm(q["question"]) in seen:
+                continue
+            seen.add(norm(q["question"]))
+            same = planned.get(norm(q["question"])) or {}
+            item = {"question": q["question"], "expected_answer": q.get("answer") or same.get("expected_answer", ""),
+                    "source": {"page": q.get("page"), "filename": q.get("filename")}}
+            if same.get("hint"):
+                item["hint"] = same["hint"]
+            out.append(item)
+        for d in node.definitions or []:
+            if len(out) >= 6:
+                break
+            if d.get("term") and d.get("meaning"):
+                out.append({"question": f"What is {d['term'].lower()}?", "expected_answer": d["meaning"],
+                            "source": {"page": d.get("page"), "filename": d.get("filename")}})
+        return out
+
     # -- lesson flow
     KEEP = ("teach", "conv")  # survive a new lesson: the client shows the lesson board; the conversation layer
 
@@ -205,7 +251,7 @@ class TeacherEngine:
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
         progress = self.db.scalar(select(Progress).where(Progress.student_id == self.student.id, Progress.node_id == node.id))
         diff = student_engine.difficulty(self.student, progress)
-        qs = list(c.get("questions") or [])
+        qs = self._curriculum_questions(node, plan)
         if diff == 1:
             qs = qs[:4]
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
@@ -271,7 +317,7 @@ class TeacherEngine:
         if not node or node.curriculum_id not in self._curricula():
             return None
         plan = self._plan(node)
-        qs = [q for q in (plan.content or {}).get("questions") or [] if isinstance(q, dict) and q.get("question")]
+        qs = self._curriculum_questions(node, plan)
         if not qs:
             return None
         for k in ("offer", "paused", "interrupted"):
@@ -569,6 +615,7 @@ class TeacherEngine:
         self.state.pop("hints", None)
         self.state.pop("say_back", None)
         self.state.pop("help_i", None)
+        self.state.pop("walk", None)
         if self.state["q_index"] < len(self.state["questions"]):
             self._ask()
             return
@@ -635,17 +682,16 @@ class TeacherEngine:
     # -- answers: Mab Cat does not tell the answer. One help per try, the child taking their time:
     # a hint; a small example from the curriculum worked on her rough sheet; the lesson's own step again and an
     # easier question; finishing it together (the child does the last step); only then the answer, said together.
-    SCAFFOLD = ("hint", "example", "explain", "guided", "together")
+    SCAFFOLD = ("hint", "example", "guided", "explain", "together")  # guided: worked out together, step by step
     FUN_HELP = ("hint", "guided", "together")
 
     def _pick_help(self, q, dont_know=False):
         """The next help for this question: (kind, rough sheet or None). Skips a rough sheet when the curriculum
         has no example for it, and "finish it together" when there is nothing to leave for the child. "I don't
-        know" on a sum skips the hint: straight to the paper."""
-        from ..board import math_practice
+        know" skips the hint: straight to the small example on the rough sheet (a fun game keeps its clue)."""
         order = self.FUN_HELP if q.get("fun") else self.SCAFFOLD
         i = self.state.get("help_i", 0)
-        skip_hint = dont_know and not q.get("fun") and math_practice.parse_problem(q.get("question", ""))
+        skip_hint = dont_know and not q.get("fun")
         while i < len(order):
             kind, ex = order[i], None
             i += 1
@@ -655,7 +701,7 @@ class TeacherEngine:
                 ex = self._rough_example(q)
                 if not ex:
                     continue
-            if kind == "guided" and not self._guided_lines(q):
+            if kind == "guided" and not (self._guided_lines(q) if q.get("fun") else self._walk_plan(q)):
                 continue
             self.state["help_i"] = i
             return kind, ex
@@ -723,6 +769,90 @@ class TeacherEngine:
         b = rough.blanks(q.get("expected_answer"))
         return ([b], b.replace("___", "…")) if b else None
 
+    # -- worked out together, one small step at a time (rough.walk for a sum, rough.text_walk for a word answer)
+    def _walk_plan(self, q):
+        """The steps to work this question out with the child, from its own sum or the curriculum's answer."""
+        from ..board import math_practice
+        lang = self.state.get("lang") or self.reply_language()
+        prob = math_practice.parse_problem(q.get("question", ""))
+        if prob:
+            w = rough.walk(*prob, lang)
+            if w:
+                return {**w, "math": True}
+        return rough.text_walk(q.get("expected_answer"), lang, q.get("question", ""))
+
+    def _walk_paper(self, q, lines, ask=None, turn=None):
+        """The paper on the board (quiz_help kind "walk"): lines before new_from are already written."""
+        if not self.state.get("teach") or self.state.get("phase") != "awaiting_answer":
+            return
+        w = self.state.get("walk") or {}
+        shown = w.get("shown") or []
+        new_from = next((i for i, (x, y) in enumerate(zip(lines, shown)) if x != y), min(len(lines), len(shown)))
+        if w:
+            w["shown"] = list(lines)
+        lang = self.state.get("lang", "en")
+        msg = {"type": "quiz_help", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
+               "kind": "walk", "title": phrases.text(lang, "help_walk"), "lines": list(lines)[:rough.MAX_LINES],
+               "highlight": [], "text": self._question_text(q), "walk": True, "new_from": new_from}
+        if ask:
+            msg["ask"] = ask
+        if turn:
+            msg["your_turn"] = turn
+        self.out.append(msg)
+
+    def _walk_start(self, q, lead, engine="offline"):
+        w = self._walk_plan(q)
+        if not w:
+            return self._together(q)
+        self.state["walk"] = {"steps": w["steps"], "done": w["done"], "i": 0, "miss": 0, "math": bool(w.get("math")),
+                              "shown": []}
+        step = w["steps"][0]
+        self._walk_paper(q, step["lines"], step["q"], step.get("turn"))  # the paper first, then Mab Cat says it
+        self.say(f"{lead} {w['intro']} {step['q']}", "encouraging", engine, support="walk")
+        self.out.append(expression("listening"))
+
+    def _walk_answer(self, q, text):
+        """One small step: right -> the next; wrong -> think again; wrong twice -> Mab Cat fills that step in. The
+        last step (the whole answer) is the child's: stuck there too, it is said together."""
+        from ..board import math_practice
+        w = self.state["walk"]
+        step = w["steps"][w["i"]]
+        last = w["i"] == len(w["steps"]) - 1
+        if DONT_KNOW.search(text):
+            right = False
+        elif w["math"]:
+            right = math_practice.read_reply(text)["answer"] == step["want"]
+        elif step.get("whole"):
+            right = rough.part_said(text, step["want"]) or \
+                evaluate_offline(text, q.get("expected_answer", ""), q["question"])["correct"]
+        else:
+            right = rough.part_said(text, step["want"])
+        if right and last:  # finished by the child, with help: practised, not mastered
+            self._walk_paper(q, w["done"])
+            student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"], text,
+                                          q.get("expected_answer", ""), 0.5, False, "worked-together")
+            self.say(f"{self._p('walk_yes', n=step['want'])} {self._p('walk_done')}", "happy", support="walk")
+            self._next_question()
+            return
+        if right:
+            lead = self._p("walk_yes", n=step["want"])
+        else:
+            w["miss"] += 1
+            if w["miss"] < 2:
+                self.say(f"{self._p('walk_try')} {step['q']}", "encouraging", support="walk")
+                self.out.append(expression("listening"))
+                return
+            if last:
+                self.state.pop("walk", None)
+                return self._together(q)
+            lead = self._p("walk_tell", n=step["want"])
+        w["i"] += 1
+        w["miss"] = 0
+        nxt = w["steps"][w["i"]]
+        self._walk_paper(q, nxt["lines"], nxt["q"], nxt.get("turn"))
+        self.say(f"{lead} {nxt['q']}", "happy" if right else "encouraging", support="walk")
+        self.out.append(expression("listening"))
+
     def _guided(self, q, lead):
         lines, start = self._guided_lines(q)
         self.say(f"{lead} {self._p('guided_say', start=start)}", "encouraging", support="guided")
@@ -738,6 +868,8 @@ class TeacherEngine:
             return
         if self.state.get("say_back"):  # the child says the answer we worked out together
             return self._said_back(q, text)
+        if self.state.get("walk"):  # working it out together: the answer to this small step
+            return self._walk_answer(q, text)
         if q.get("fun"):
             return self._fun_answer(q, text)
         if DONT_KNOW.search(text):
@@ -806,7 +938,7 @@ class TeacherEngine:
             self._reteach(q, ev)
             self._easier_question(q)
         elif kind == "guided":
-            return self._guided(q, lead)
+            return self._guided(q, lead) if q.get("fun") else self._walk_start(q, lead, engine)
         else:
             return self._together(q)
         self.out.append(expression("listening"))
@@ -1104,7 +1236,9 @@ class TeacherEngine:
             self.state.pop("after", None)  # "teach me about leaves", "next lesson"
             self.start_lesson(self._lesson_named(text))
             return self.out
-        elif awaiting and (text.endswith("?") or QUESTION_START.match(text)) and not DONT_KNOW.search(text):
+        elif awaiting and (text.endswith("?") or QUESTION_START.match(text)) and not DONT_KNOW.search(text) \
+                and not (self.state.get("walk") and not re.match(r"^\W*(what|why|how|when|where|who|which|can you|could you|"
+                                                                  r"tell me|explain)\b", text, re.I)):  # "is it water?": an answer
             self.chat(text, lang)  # a question instead of an answer: help, then repeat the pending question
             q = self.state["questions"][self.state["q_index"]]
             self.say(self._p("back_to_question", q=self._question_text(q)), "encouraging", kind="teacher_response")

@@ -38,9 +38,13 @@ from . import intents, phrases
 log = logging.getLogger("mabcat.conversation")
 
 RESUME_HOURS = float(os.environ.get("MABCAT_RESUME_HOURS", "12"))
+# the same robot back within this many minutes (Wi-Fi dropped, the server restarted): the lesson or worksheet
+# goes on where it was, with no new greeting
+REJOIN_MINUTES = float(os.environ.get("MABCAT_REJOIN_MINUTES", "10"))
 OFFER_TTL = float(os.environ.get("MABCAT_OFFER_TTL_S", "180"))
 LESSON_KEYS = ("mode", "phase", "node_id", "plan_id", "persona", "q_index", "attempts", "questions", "correct",
-               "difficulty", "course", "steps", "step", "lang", "steps_by", "image", "hints", "say_back", "greeted_step")
+               "difficulty", "course", "steps", "step", "lang", "steps_by", "image", "hints", "say_back", "greeted_step",
+               "worksheet", "help_i", "find_misses")
 SUBJECT_WORDS = {
     "math": ("math", "maths", "mathematics", "arithmetic", "numeracy", "ഗണിത", "गणित", "கணித", "ಗಣಿತ", "గణిత"),
     "science": ("science", "evs", "environment", "biology", "physics", "chemistry", "ശാസ്ത്ര", "विज्ञान", "அறிவியல்",
@@ -153,6 +157,17 @@ class ConversationOrchestrator:
                     return s, node
         return None
 
+    def rejoinable(self):
+        """The lesson or worksheet this same robot was in a few minutes ago (a dropped connection), else None."""
+        res = self.resumable()
+        if not res or not self.session.device_id or res[0].device_id != self.session.device_id:
+            return None
+        at = res[0].updated_at
+        if at is None or (at.replace(tzinfo=None) if at.tzinfo else at) < \
+                (utcnow().replace(tzinfo=None) - dt.timedelta(minutes=REJOIN_MINUTES)):
+            return None
+        return res
+
     # ---------------------------------------------------------------- session start / wake
     def start(self, language, manager=None, greet=True):
         """session_start: the conversation language (not "chosen" yet: lessons keep their curriculum's
@@ -161,6 +176,10 @@ class ConversationOrchestrator:
         self.conv.pop("language_set", None)  # a language chosen in an earlier session does not carry over
         if manager:
             self.conv["lm"] = manager
+        if greet:
+            back = self.rejoinable()
+            if back:  # no "Hi again": the same question or step comes back, as if nothing happened
+                return self.resume_from(back[0].id, quiet=True)
         return self.greet() if greet else self._done()
 
     def wake(self):
@@ -544,7 +563,7 @@ class ConversationOrchestrator:
             self.e.repeat_question()
         return self._done()
 
-    def resume_from(self, session_id):
+    def resume_from(self, session_id, quiet=False):
         """Carry an unfinished lesson over from an earlier session (same student; still assigned)."""
         old = self.db.get(TeachingSession, session_id)
         state = old.state if old and old.student_id == self.student.id and isinstance(old.state, dict) else {}
@@ -561,7 +580,8 @@ class ConversationOrchestrator:
         self.conv.pop("offer", None)
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
         self._close_old(session_id)
-        self.say(self._p("continue_lesson"), "happy")
+        if not quiet:
+            self.say(self._p("continue_lesson"), "happy")
         st = self.e.state
         msg = {"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
                "plan_id": st.get("plan_id"), "questions": len(st.get("questions") or []), "step": "resumed",

@@ -231,7 +231,7 @@
         bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}${m.voice_pipeline ? ` · voice: ${esc(m.voice_pipeline)}` : ''}`);
         if (m.language) $('#convLang').textContent = `🌐 ${m.language}`;
         break;
-      case 'teacher_response': {
+      case 'teacher_response': { Lesson.talk(true);
         const meta = `<span>${esc(m.engine)}</span>${m.mode === 'curiosity' ? '<span>curiosity mode</span>' : m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${m.support ? `<span>${esc(m.support)}</span>` : ''}${srcChips(m.sources)}`;
         bubble('teacher', esc(m.text), meta); break; }
       case 'quiz_question': showQuiz(m); break;
@@ -274,7 +274,7 @@
       case 'wake': bubble('system', '👋 "Hey Mab Cat" — awake'); break;
       case 'tts_error': bubble('system', `⚠ voice: ${esc(m.message || m.code || 'speech failed')}`); break;
       case 'stop_speaking': dropStream = lastStream; player.stop(); bubble('system', '✋ interrupted — Mab Cat stopped talking'); break;
-      case 'student_transcript': bubble('student', esc(m.text), `<span>🎤 ${esc(m.provider)}</span><span>${esc(m.language)}</span>`); break;
+      case 'student_transcript': Lesson.talk(); bubble('student', esc(m.text), `<span>🎤 ${esc(m.provider)}</span><span>${esc(m.language)}</span>`); break;
       case 'partial_transcript': $('#partial').textContent = `… ${m.text}`; break;
       case 'final_transcript': $('#partial').textContent = `final (${m.provider}, ${m.language}, ${m.processing_ms} ms)`; break;
       case 'speech_detected': Robot.set('listening', 25, 25); break;
@@ -311,7 +311,7 @@
   $('#sendBtn').onclick = () => {
     const t = $('#text').value.trim(); if (!t) return; $('#text').value = '';
     if (player.playing) { player.stop(); send({ type: 'interrupt' }); }
-    if (currentQuiz) answer(t); else { bubble('student', esc(t)); send({ type: 'student_message', text: t, session_id: sessionId, language: baseLang() || undefined }); }
+    if (currentQuiz) answer(t); else { Lesson.talk(); bubble('student', esc(t)); send({ type: 'student_message', text: t, session_id: sessionId, language: baseLang() || undefined }); }
   };
   $('#text').onkeydown = (e) => { if (e.key === 'Enter') $('#sendBtn').click(); };
   $('#endBtn').onclick = () => send({ type: 'session_end' });

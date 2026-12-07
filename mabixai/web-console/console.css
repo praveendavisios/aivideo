@@ -222,6 +222,7 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
 .blank{display:inline-block;min-width:54px;margin:0 3px;border-bottom:3px dashed #c2410c;color:#c2410c;text-align:center}
 @keyframes roughIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
 .lesson-kind.k-example{background:#fff1d6;color:#9a5b00}.lesson-kind.k-guided{background:#ffeadb;color:#c2410c}
+.lesson-kind.k-walk{background:#e9edff;color:#3355e0}
 .board-rough{position:absolute;left:2%;top:4%;width:64%;height:88%;display:flex;flex-direction:column;gap:6px;
   background:#fffdf3;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.18);padding:6px}
 .board-rough.hidden{display:none}.board-rough #bRoughSheet{flex:1;min-height:0}.board-rough button{align-self:flex-end}

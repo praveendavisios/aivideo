@@ -82,17 +82,18 @@ def until(ws, pred, limit=400):
 
 def solve_together(ws):
     """After a hint: "I don't know" again and again -> a rough sheet example from the curriculum (when there is
-    one), explained another way and asked again, finish it together, and only then solved together; the child
-    says it back. The answer is never given before every other help."""
+    one), then their own question worked out together step by step (each step "think again", then Mab Cat
+    writes it in), and only after the last step solved together; the child says it back. The answer is never
+    given before every other help."""
     seen = []
-    for _ in range(6):
+    for _ in range(30):
         send(ws, type="student_answer", text="I don't know")
-        got = until(ws, lambda m: m.get("support") in ("example", "again", "easier", "guided", "together"))
+        got = until(ws, lambda m: m.get("support") in ("example", "again", "easier", "guided", "walk", "together"))
         seen.append(got[-1]["support"])
         if seen[-1] == "together":
             break
     assert seen[-1] == "together" and seen.count("together") == 1, seen
-    assert seen.index("guided") < seen.index("together") and any(k in seen for k in ("again", "easier")), seen
+    assert "walk" in seen or "guided" in seen or any(k in seen for k in ("again", "easier")), seen
     send(ws, type="student_answer", text="okay")  # says it back
 
 
@@ -654,22 +655,36 @@ def test_greeting_offers_a_lesson_or_a_worksheet_and_the_worksheet_helps_step_by
         from_book = " ".join(t for _, t in fixtures.CHAPTER)  # the uploaded book: nothing made up
         assert all(line.lstrip("→ ").rstrip("…")[:30].lower() in from_book.lower() for line in sheet["lines"]), sheet["lines"]
         assert any("example from your lesson" in g.get("text", "") for g in got)
+        # still stuck: their own question worked out together on the paper, one small step at a time
+        from mabixai.backend.teaching import rough
+        plan = rough.text_walk(expected[0], "en", q["text"])
         send(ws, type="student_answer", text="I don't know")
         got, _ = recv_until(ws, {"quiz_help"})
-        help2 = got[-1]
-        assert help2["kind"] == "explain" and help2["lines"] and help2["picture"]["shapes"]
-        assert help2["title"] == "Let's learn it again"
+        paper = got[-1]
+        assert paper["kind"] == "walk" and paper["walk"] and paper["new_from"] == 0 and paper["ask"]
+        assert paper["lines"] == plan["steps"][0]["lines"] and "___" in paper["lines"][0]
+        assert expected[0].lower() not in " ".join(paper["lines"]).lower()  # never the answer first
         assert not any(g["type"] == "quiz_question" for g in got)  # the same question stays
         recv_until(ws, {"teacher_response"})
-        send(ws, type="student_answer", text="I don't know")
-        got, _ = recv_until(ws, {"quiz_help"})
-        assert got[-1]["kind"] == "guided" and got[-1]["lines"][0].endswith("___")  # the end is the child's
-        assert got[-1]["lines"][0][:-4] in expected[0]
-        send(ws, type="student_answer", text="I don't know")
-        got, _ = recv_until(ws, {"quiz_help"})
-        assert got[-1]["kind"] == "together" and got[-1]["lines"] == [expected[0]]
-        send(ws, type="student_answer", text=expected[0])  # says it back
-        for i in range(1, 9):  # the rest, answered right, one after another
+        for k, st in enumerate(plan["steps"][:-1]):
+            if k == 1:  # stuck on one small step: think again, then Mab Cat writes it in
+                send(ws, type="student_answer", text="I don't know")
+                said = recv_until(ws, {"teacher_response"})[0][-1]["text"]
+                assert "Think again" in said and st["q"] in said
+                send(ws, type="student_answer", text="I don't know")
+                got, _ = recv_until(ws, {"quiz_help"})
+                assert f"It's {st['want']}" in " ".join(g.get("text", "") for g in got + recv_until(ws, {"teacher_response"})[0])
+            else:
+                send(ws, type="student_answer", text=f"is it {st['want']}?")
+                got, _ = recv_until(ws, {"quiz_help"})
+                more = recv_until(ws, {"teacher_response"})[0]
+                assert f"Yes, {st['want']}" in " ".join(g.get("text", "") for g in got + more)
+            assert got[-1]["lines"] == plan["steps"][k + 1]["lines"]
+        send(ws, type="student_answer", text=expected[0])  # the whole answer: the child's own words
+        got, _ = recv_until(ws, {"quiz_question"})
+        assert any("worked it out yourself" in g.get("text", "") for g in got) and got[-1]["question_index"] == 2
+        send(ws, type="student_answer", text=expected[1])
+        for i in range(2, 9):  # the rest, answered right, one after another
             got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
             if got[-1]["type"] == "lesson_update":
                 break
@@ -782,19 +797,21 @@ def test_thinking_aloud_is_not_an_answer_in_any_language():
 
 
 def test_i_dont_know_on_a_worksheet_sum_skips_the_hint():
-    """A sum in a lesson or worksheet: "I don't know" goes straight to the paper (the curriculum's example, or
-    the sum finished together), not a hint first. Other questions still start with a hint."""
+    """Any lesson or worksheet question: "I don't know" goes straight to the small example on the rough sheet
+    (from the curriculum), else the lesson's step again; not a hint first. A wrong answer still gets a hint."""
     from types import SimpleNamespace
     from mabixai.backend.teaching.teacher import TeacherEngine
 
     def stub(example):
         t = SimpleNamespace(SCAFFOLD=TeacherEngine.SCAFFOLD, FUN_HELP=TeacherEngine.FUN_HELP, state={},
-                            _rough_example=lambda q: example, _guided_lines=lambda q: (["7 + 5 = ?"], "…"))
+                            _rough_example=lambda q: example, _guided_lines=lambda q: (["7 + 5 = ?"], "…"),
+                            _walk_plan=lambda q: None)
         return lambda q, **kw: TeacherEngine._pick_help(t, q, **kw)
 
     pick = stub({"lines": ["2 + 3 = 5"]})
     assert pick({"question": "What is 7 + 5?"}, dont_know=True)[0] == "example"
     pick = stub(None)
     assert pick({"question": "What is 7 + 5?"}, dont_know=True)[0] == "explain"
-    assert stub(None)({"question": "What do plants need?"}, dont_know=True)[0] == "hint"
+    assert stub({"lines": ["x"]})({"question": "What do plants need?"}, dont_know=True)[0] == "example"
+    assert stub(None)({"question": "What do plants need?"}, dont_know=True)[0] == "explain"
     assert stub(None)({"question": "What is 7 + 5?"})[0] == "hint"  # a wrong answer: a hint first

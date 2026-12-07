@@ -335,7 +335,9 @@ def test_hints_on_request_and_no_answer_given_away(client, home):
         end(ws)
 
 
-def test_lesson_resumes_after_a_disconnect(client, home):
+def test_lesson_resumes_after_a_disconnect(client, home, monkeypatch):
+    from mabixai.backend.conversation import orchestrator
+    monkeypatch.setattr(orchestrator, "REJOIN_MINUTES", 0)  # back after a long time: she offers to continue
     with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
         open_session(ws, home)
         send(ws, type="start_lesson", node_id=home["ids"]["Parts of a Leaf"])
@@ -357,6 +359,27 @@ def test_lesson_resumes_after_a_disconnect(client, home):
     with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:  # ended properly: nothing to resume
         _, got = open_session(ws, home)
         assert "stopped in the middle" not in said(got)
+        end(ws)
+
+
+def test_a_quick_reconnect_goes_on_with_no_new_greeting(client, home):
+    """The robot's Wi-Fi drops in the middle of a lesson or worksheet and it connects again: no "Hi Asha!" and
+    no introduction again - the same step (or question) comes back."""
+    with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=home["ids"]["Parts of a Leaf"])
+        recv_until(ws, {"teach_show"})
+        until_said(ws)
+        send(ws, type="teach_next", step=1)
+        assert recv_until(ws, {"teach_show"})[0][-1]["step"] == 2
+        until_said(ws)
+    with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+        _, got = open_session(ws, home)
+        assert "Asha" not in said(got) and "continue" not in said(got) and "going to learn" not in said(got)
+        upd = [g for g in got if g["type"] == "lesson_update"]
+        assert upd and upd[-1]["step"] == "resumed"
+        shown = [g for g in got if g["type"] == "teach_show"]
+        assert shown and shown[-1]["step"] == 2 and shown[-1]["lesson_title"] == "Parts of a Leaf"
         end(ws)
 
 

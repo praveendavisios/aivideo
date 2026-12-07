@@ -267,3 +267,91 @@ def walk(op, a, b, lang="en"):
     for s in steps:
         s["lines"] = s["lines"][:MAX_LINES]
     return {"intro": intro, "steps": steps, "done": ([expression(op, a, b, c)] + work)[:MAX_LINES]}
+
+
+# ------------------------------------------------------------------ a word answer, one part at a time
+_JOIN = re.compile(r"\s*(?:,|;|\band\b|\bor\b|&|\bऔर\b|मற்றும்|மற்றும்|ಮತ್ತು|మరియు)\s*", re.I)
+_SMALL = {"the", "a", "an", "of", "to", "in", "on", "is", "are", "it", "its", "and", "or", "for", "with", "from", "by",
+          "that", "this", "they", "them", "their", "was", "were", "be", "as", "at", "need", "needs", "have", "has",
+          "make", "makes", "made", "called", "use", "uses", "used", "give", "gives", "take", "takes", "also", "very",
+          "using", "own", "which", "into", "about", "like", "such", "some", "many", "more", "most", "process", "thing",
+          "things", "there", "these", "those", "when", "where", "what", "who", "how", "why", "can", "will", "not"}
+
+
+def _blank(part, letter_only=True):
+    from .fun import _first_letter
+    return (_first_letter(part) + "___") if letter_only else "___"
+
+
+def _key_words(text):
+    return [w for w in re.findall(r"[^\W\d_][\wऀ-෿]*", text or "") if len(w) > 2 and w.lower() not in _SMALL]
+
+
+def text_walk(answer, lang="en", question=""):
+    """The book's answer worked out with the child, one part at a time ("Sunlight, w___, ___ — what comes
+    next? It starts with w"), then the whole answer. From the curriculum's own answer only. None when there is
+    nothing to split (no answer)."""
+    from .fun import _first_letter
+    answer = (answer or "").strip().rstrip(".!।")
+    if not answer:
+        return None
+    p = lambda key, **kw: phrases.text(lang, key, **kw)  # noqa: E731
+    answer = answer[:160].rsplit(" ", 1)[0] + "…" if len(answer) > 160 else answer
+    parts = [x.strip() for x in _JOIN.split(answer) if x and x.strip()]
+    steps = []
+    if 2 <= len(parts) <= 5 and all(len(x.split()) <= 4 for x in parts):  # a list of things  # "sunlight, water and carbon dioxide": each thing in turn
+        def gap(part):  # "They need s___": small words stay, the thing to say is a gap with its first letter
+            keys = _key_words(part)
+            if not keys:
+                return _blank(part), part
+            head = part[:part.find(keys[0])]
+            return f"{head}{_blank(keys[0])}" + (" ___" if len(keys) > 1 else ""), " ".join(keys)
+
+        for i, part in enumerate(parts):
+            shown_gap, want = gap(part)
+            shown = parts[:i] + [shown_gap] + ["___"] * (len(parts) - i - 1)
+            letter = _first_letter((_key_words(part) or [part])[0])
+            steps.append({"q": p("walk_part_first" if i == 0 else "walk_part", letter=letter),
+                          "want": want, "lines": [", ".join(shown)[:MAX_CHARS]], "turn": shown_gap})
+        whole = ", ".join(parts)
+    else:  # one phrase: its key words in turn (at most three), the rest of the sentence written
+        asked = {w.lower()[:5] for w in _key_words(question)}  # words the question already says are not gaps
+        key_set = {w.lower() for w in _key_words(answer)}
+        keys, run = [], []
+        for tok in re.findall(r"[\w\u0900-\u0dff]+|[^\w\s]", answer) + ["."]:  # neighbouring key words: one gap
+            if tok.lower() in key_set and tok.lower()[:5] not in asked:
+                run.append(tok)
+                continue
+            if run and " ".join(run).lower() not in {k.lower() for k in keys}:
+                keys.append(" ".join(run))
+            run = []
+        if len(keys) > 3:  # a long definition: the last things it names (what it is made of / does), in order
+            keys = keys[-3:]
+        keys = keys or [answer]
+        done = []
+        for k in keys:
+            line = answer
+            for other in keys:
+                if other not in done:
+                    line = re.sub(rf"(?<![\w]){re.escape(other)}(?![\w])", _blank(other) if other == k else "___", line, count=1)
+            line = line if line != answer else _blank(k)
+            steps.append({"q": p("walk_word", letter=_first_letter(k)), "want": k, "lines": [line],
+                          "turn": _blank(k)})
+            done.append(k)
+        whole = answer
+        if len(keys) == 1 and keys[0].lower() == answer.lower():  # a one-word answer: that step was the answer
+            steps[-1]["whole"] = True
+            return {"intro": p("walk_start_text"), "steps": steps, "done": [answer]}
+    steps.append({"q": p("walk_whole"), "want": answer, "lines": [whole], "turn": None, "whole": True})
+    return {"intro": p("walk_start_text"), "steps": steps, "done": [whole]}
+
+
+def part_said(text, part):
+    """The child said this part: its key words (a word that starts the same counts: "leaves" for "leaf",
+    Indian languages join words)."""
+    said = [w.lower() for w in re.findall(r"[\wऀ-෿]+", text or "")]
+    want = [w.lower() for w in (_key_words(part) or re.findall(r"[\wऀ-෿]+", part or ""))]
+    if not want or not said:
+        return False
+    hit = sum(1 for x in want if any(w.startswith(x[:max(3, len(x) - 2)]) or (len(w) >= 3 and x.startswith(w)) for w in said))
+    return hit * 2 >= len(want)

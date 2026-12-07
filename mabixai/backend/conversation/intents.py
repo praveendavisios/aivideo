@@ -73,7 +73,8 @@ THINKING = re.compile(r"^\W*(let me think|let me see|i'?m (still )?thinking|thin
 def thinking(text):
     """ "Let me think", "umm", "wait", "ആലോചിക്കട്ടെ": the child is thinking aloud, not answering."""
     t = text or ""
-    return bool(THINKING.search(t)) and _short(t, 6) and not re.search(r"\d", t)
+    from ..teaching.teacher import DONT_KNOW  # "hmm, I don't know" is stuck, not thinking
+    return bool(THINKING.search(t)) and _short(t, 6) and not re.search(r"\d", t) and not DONT_KNOW.search(t)
 
 
 def wants_play(text):
