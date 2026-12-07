@@ -101,3 +101,22 @@ def make_pptx(path):
     s.placeholders[1].text = "What does a magnet attract?\nAnswer: Iron."
     prs.save(path)
     return path
+
+
+def add_math_curriculum(student_id, questions, examples=(), title="Adding and taking away"):
+    """A ready maths curriculum with one lesson holding these questions, assigned to the student (straight in
+    the database: the document pipeline is tested elsewhere). Returns its id."""
+    from sqlalchemy import select
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import Assignment, Curriculum, CurriculumNode, User
+    with session_scope() as db:
+        owner = db.scalars(select(User).where(User.email == "admin@mabix.local")).first()
+        cur = Curriculum(owner_id=owner.id, title=title, subject="Mathematics", grade="2", language="en", status="ready")
+        db.add(cur)
+        db.flush()
+        db.add(CurriculumNode(curriculum_id=cur.id, level="topic", title=title, position=0,
+                              questions=[{"question": q, "answer": "", "source": "test"} for q in questions],
+                              examples=list(examples)))
+        db.add(Assignment(student_id=student_id, curriculum_id=cur.id, assigned_by=owner.id))
+        db.flush()
+        return cur.id

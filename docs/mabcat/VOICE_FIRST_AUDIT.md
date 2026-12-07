@@ -11,7 +11,7 @@ the code really does today, with the file it lives in. "Measured" results are li
 |---|---|---|
 | Hands-free listening (robot) | `autolisten always` is the default: the microphone opens after every reply and stays open; after 2 minutes with nobody talking the robot rests and needs a **tap** to wake | `firmware/main/mc_app.c` (`LISTEN_IDLE_MS`, `utterance_done`, `go_ready("Resting - tap me to talk")`) |
 | Audio capture | 16 kHz, two microphones averaged to mono, 100 ms frames, 8-frame queue, frames dropped (and counted) when the network is slow | `mc_audio.c` `mic_task`, `mic_tx_task` |
-| Voice activity / end of turn | Server-side Silero VAD in Pipecat; the turn ends after 0.8 s of silence (`MABCAT_VAD_STOP_SECS`) | `voice/pipecat_session.py`, `config.py` |
+| Voice activity / end of turn | Server-side Silero VAD in Pipecat; the turn ends after 1.2 s of silence (`MABCAT_VAD_STOP_SECS`) | `voice/pipecat_session.py`, `config.py` |
 | Speech-to-text routing | Per language: faster-whisper (en), IndicConformer (ml, hi, ta, kn, te); the language comes from the client's hint, else faster-whisper's audio language ID if loaded, else the profile | `speech/router.py`, `speech/session_manager.py`, `speech/language/detection.py` |
 | Text-to-speech | Sentence by sentence; each sentence's language from its script; Kokoro (en), Indic Parler-TTS (Indian languages), espeak-ng fallback; synthesis runs ahead of playback because frames are sent as soon as they are made | `speech/tts/engines.py`, `MabCatTTS` |
 | Playback on the robot | 1 MB PSRAM buffer, 300 ms pre-buffer, frames of an older `stream_id` dropped, flush on stop | `mc_audio.c` `play_task`, `mc_audio_play_push` |

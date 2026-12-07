@@ -284,7 +284,9 @@ class VoiceSession:
 
     # ------------------------------------------------------------ lifecycle
     async def start(self):
-        vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=settings.VAD_STOP_SECS)),
+        vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=settings.VAD_STOP_SECS,
+                                                                                confidence=settings.VAD_CONFIDENCE,
+                                                                                min_volume=settings.VAD_MIN_VOLUME)),
                            audio_idle_timeout=1.0)
         self.tts = MabCatTTS(self)
         pipeline = Pipeline([vad, MabCatSTT(self), TeacherBridge(self), self.tts, ClientAudioOut(self)])

@@ -70,6 +70,9 @@ def _aware(t):
     return t.replace(tzinfo=dt.timezone.utc) if t is not None and t.tzinfo is None else t
 
 
+# Asking for practice, not a lesson ("can we practise sums?", "കണക്ക് പരിശീലിക്കാം", "अभ्यास")
+PRACTICE = re.compile(r"\b(practi[cs]e|practi[cs]ing|sums|drill|quiz me)\b|പരിശീലി|अभ्यास|பயிற்சி|ಅಭ್ಯಾಸ|సాధన", re.I)
+
 class ConversationOrchestrator:
     def __init__(self, engine):
         self.e = engine
@@ -311,9 +314,11 @@ class ConversationOrchestrator:
                     return n, False
         return first, True
 
-    def _i_select_subject(self, text, language, meta, it, ctx):
+    def _i_select_subject(self, text, language, meta, it, ctx):  # noqa: C901
         subject = it.get("subject")
         cids = self._subject_curricula(subject)
+        if subject == "math" and not self._in_lesson() and PRACTICE.search(text or ""):
+            return self._pass_math(text, language, meta)  # "practise sums": the board, with the curriculum's sums
         if not cids:
             if self._in_lesson():
                 return self._pass(text, language, meta)  # the lesson goes on; no board over it
@@ -342,7 +347,8 @@ class ConversationOrchestrator:
         return self._done()
 
     def _pass_math(self, text, language, meta):
-        """No maths curriculum assigned: the practice board ("let's do maths"), as before."""
+        """The practice board. Its sums come from the student's curricula (websocket._board_start); with none
+        there, Mab Cat says so (made-up sums only in curiosity mode)."""
         self._log_student(text, language, meta, "select_subject")
         self._do("math_practice")
         return self._done()

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mabixai.backend.board import glyphs, handwriting, math_practice as mp
+from mabixai.tests import fixtures
 from mabixai.tests.test_mabcat import login, recv_spoken, recv_until, ws_auth
 
 needs_model = pytest.mark.skipif(not handwriting.available(), reason="digit model file missing")
@@ -170,6 +171,9 @@ def home(client):
                                                                 "preferred_language": "en"}).json()
     client.put(f"/api/v1/students/{st['id']}/consent", headers=parent, json={"learning": True, "audio": True})
     dev = client.post("/api/v1/devices", headers=parent, json={"device_id": "mabcat-board", "student_id": st["id"]}).json()
+    # practice sums come from the student's curriculum
+    fixtures.add_math_curriculum(st["id"], ["What is 7 + 5?", "What is 9 - 3?", "Find 4 + 4.", "What is 12 - 5?",
+                                            "What is 3 + 6?", "What is 8 - 2?"], examples=["2 + 3 = 5"])
     return {"parent": parent, "student": st, "token": dev["device_token"]}
 
 
@@ -239,7 +243,7 @@ def test_lets_do_maths_by_voice_without_a_board_screen(client, home):
     """An older robot without the board: the round continues by voice alone."""
     with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
         open_session(ws, home, features=())
-        send(ws, type="student_message", text="Let's do maths!")
+        send(ws, type="student_message", text="Can we practise sums?")  # "Let's do maths" offers the maths lesson
         show = recv_until(ws, {"board_show"})[0][-1]
         recv_spoken(ws)
         a, b = (int(v) for v in show["expression"].replace("= ?", "").replace("+", " ").replace("-", " ").split())
@@ -401,3 +405,14 @@ def test_the_board_answers_in_the_childs_language(client, home):
             send(ws, type="board_close")
             recv_until(ws, {"board_close"})
             recv_spoken(ws)
+
+
+def test_curriculum_problems_are_read_from_questions_and_examples():
+    from types import SimpleNamespace as N
+    nodes = [N(questions=[{"question": "What is 7 + 5?"}, {"question": "Name a plant."}, "Find 9 - 3."],
+               examples=["2 + 3 = 5", "3 + 4 + 5 = 12"]),
+             N(questions=[{"question": "What is 7 + 5?"}], examples=None)]
+    assert mp.curriculum_problems(nodes) == [("add", 7, 5), ("sub", 9, 3), ("add", 2, 3)]  # in order, no repeats
+    p = mp.MathPractice(None, "en", level=1, total=5, problems=[("add", 7, 5), ("sub", 9, 3)])
+    p.next_problem()
+    assert p.total == 2 and (p.problem.op, p.problem.a, p.problem.b) == ("add", 7, 5)

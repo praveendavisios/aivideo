@@ -1,5 +1,9 @@
 """Math practice on the board: Mab Cat writes a sum, the child writes (or says) the answer.
 
+The sums come from the student's assigned curricula (their lesson questions and worked examples, the
+current lesson's first): Mab Cat teaches strictly from the curriculum. Made-up sums by level only when a
+parent or teacher has turned on curiosity mode (see curriculum_problems() and websocket._board_start).
+
 The correct answer is always computed here in Python, never by the language model.
 Board coordinates: 800 x 380 (the robot's screen below its 100 px top bar); clients scale them.
 
@@ -31,6 +35,7 @@ SURE, UNSURE = 0.80, 0.45
 PHRASES = {
     "en": {
         "start": "Let's do some maths on my board!",
+        "none": "Your lessons don't have sums to practise yet, so let's keep going with your lesson.",
         "add": "What is {a} plus {b}?",
         "sub": "What is {a} minus {b}?",
         "mul": "What is {a} times {b}?",
@@ -64,6 +69,7 @@ PHRASES = {
     },
     "hi": {
         "start": "चलो, मेरे बोर्ड पर थोड़ा गणित करते हैं!",
+        "none": "तुम्हारे पाठों में अभी अभ्यास के लिए सवाल नहीं हैं, तो चलो अपना पाठ आगे पढ़ते हैं।",
         "add": "{a} और {b} मिलाकर कितने होते हैं?",
         "sub": "{a} में से {b} घटाएँ तो कितने बचते हैं?",
         "mul": "{a} गुणा {b} कितना होता है?",
@@ -95,6 +101,7 @@ PHRASES = {
     },
     "ml": {
         "start": "വാ, എന്റെ ബോർഡിൽ കുറച്ച് കണക്ക് ചെയ്യാം!",
+        "none": "നിന്റെ പാഠങ്ങളിൽ ഇപ്പോൾ പരിശീലിക്കാൻ കണക്കുകൾ ഇല്ല, അതുകൊണ്ട് നമുക്ക് പാഠം തുടരാം.",
         "add": "{a} ഉം {b} ഉം കൂട്ടിയാൽ എത്ര?",
         "sub": "{a} ൽ നിന്ന് {b} കുറച്ചാൽ എത്ര?",
         "mul": "{a} നെ {b} കൊണ്ട് ഗുണിച്ചാൽ എത്ര?",
@@ -126,6 +133,7 @@ PHRASES = {
     },
     "ta": {
         "start": "வா, என் பலகையில் கொஞ்சம் கணக்கு போடலாம்!",
+        "none": "உன் பாடங்களில் இப்போது பயிற்சிக்கு கணக்குகள் இல்லை, அதனால் உன் பாடத்தைத் தொடரலாம்.",
         "add": "{a} உடன் {b} கூட்டினால் எவ்வளவு?",
         "sub": "{a} இலிருந்து {b} கழித்தால் எவ்வளவு?",
         "mul": "{a} பெருக்கல் {b} எவ்வளவு?",
@@ -157,6 +165,7 @@ PHRASES = {
     },
     "kn": {
         "start": "ಬಾ, ನನ್ನ ಬೋರ್ಡ್ ಮೇಲೆ ಸ್ವಲ್ಪ ಲೆಕ್ಕ ಮಾಡೋಣ!",
+        "none": "ನಿನ್ನ ಪಾಠಗಳಲ್ಲಿ ಈಗ ಅಭ್ಯಾಸಕ್ಕೆ ಲೆಕ್ಕಗಳಿಲ್ಲ, ಹಾಗಾಗಿ ನಿನ್ನ ಪಾಠವನ್ನು ಮುಂದುವರಿಸೋಣ.",
         "add": "{a} ಮತ್ತು {b} ಕೂಡಿಸಿದರೆ ಎಷ್ಟು?",
         "sub": "{a} ರಿಂದ {b} ಕಳೆದರೆ ಎಷ್ಟು?",
         "mul": "{a} ಗುಣಿಸು {b} ಎಷ್ಟು?",
@@ -188,6 +197,7 @@ PHRASES = {
     },
     "te": {
         "start": "రా, నా బోర్డు మీద కొంచెం లెక్కలు చేద్దాం!",
+        "none": "నీ పాఠాల్లో ఇప్పుడు సాధనకు లెక్కలు లేవు, కాబట్టి నీ పాఠం కొనసాగిద్దాం.",
         "add": "{a} కి {b} కలిపితే ఎంత?",
         "sub": "{a} లో నుంచి {b} తీసేస్తే ఎంత?",
         "mul": "{a} ని {b} తో గుణిస్తే ఎంత?",
@@ -351,6 +361,26 @@ def read_reply(text):
     return {"problem": (op, int(m.group(1)), int(m.group(3))), "answer": int(after[-1]) if after else None}
 
 
+def _item_text(item):
+    if isinstance(item, dict):
+        return str(item.get("question") or item.get("text") or item.get("example") or "")
+    return str(item or "")
+
+
+def curriculum_problems(nodes):
+    """The sums in curriculum nodes (in order): questions such as "What is 7 + 5?" and worked examples such as
+    "3 + 4 = 7" (the stated answer is dropped; it is worked out here). No duplicates."""
+    out = []
+    for n in nodes:
+        for item in list(getattr(n, "questions", None) or []) + list(getattr(n, "examples", None) or []):
+            text = re.sub(r"=\s*\d+.*$", "", _item_text(item))       # "2 + 3 = 5": the sum, not its answer
+            text = re.sub(r"(\d)\.(?=\s|$)", r"\1", text)                # "Find 9 - 3." ends a sentence
+            p = parse_problem(text)
+            if p and p not in out:
+                out.append(p)
+    return out
+
+
 def asked_problem(text):
     """The sum in the teacher's last question ("Great! Now, what is 5 + 2?") -> (op, a, b), else None."""
     questions = [q for q in re.findall(r"[^.!?।]*\?", text or "") if q.strip()]
@@ -484,10 +514,11 @@ class Problem:
 class MathPractice:
     """One practice round for one teaching connection (kept in memory)."""
 
-    def __init__(self, student, language="en", level=None, total=ROUND, seed=None):
+    def __init__(self, student, language="en", level=None, total=ROUND, seed=None, problems=None):
         self.language = languages.base(language) or "en"
         self.level = level or level_for(student)
-        self.total = total
+        self.problems = list(problems or [])  # (op, a, b) from the curriculum, in order; empty: made up by level
+        self.total = min(total, len(self.problems)) if self.problems else total
         self.rng = random.Random(seed)
         self.correct = 0
         self.done = 0
@@ -501,10 +532,14 @@ class MathPractice:
         return _say(self.language, key, **kw)
 
     def next_problem(self):
-        for _ in range(50):
-            op, a, b = make_problem(self.level, self.rng)
-            if (op, a, b) not in self.seen:
-                break
+        fresh = [p for p in self.problems if p not in self.seen]
+        if self.problems:
+            op, a, b = fresh[0] if fresh else self.problems[self.done % len(self.problems)]
+        else:
+            for _ in range(50):
+                op, a, b = make_problem(self.level, self.rng)
+                if (op, a, b) not in self.seen:
+                    break
         self.seen.add((op, a, b))
         self.problem = Problem(op, a, b, self.level, self.done + 1, self.total)
         return self.problem

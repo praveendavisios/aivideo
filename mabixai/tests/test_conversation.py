@@ -224,14 +224,14 @@ def test_voice_lesson_start_with_wake_phrase_and_decline(client, home):
         end(ws)
 
 
-def test_maths_without_a_maths_curriculum_opens_the_practice_board(client, home):
+def test_maths_practice_comes_only_from_the_curriculum(client, home):
+    """Asha's only curriculum is Plants: no made-up sums (curiosity mode is off), she says so."""
     with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
         open_session(ws, home)
         send(ws, type="student_message", text="Can we start mathematics?")
-        assert recv_until(ws, {"board_show"})[0][-1]["activity"] == "math"
-        until_said(ws)
-        send(ws, type="board_close")
-        until_said(ws)
+        got = until_said(ws)
+        assert not any(g["type"] == "board_show" for g in got)
+        assert "don't have sums to practise" in said(got)
         send(ws, type="student_message", text="Can we do English?")  # not assigned: says which lessons there are
         got = until_said(ws)
         assert "Plants" in said(got) and got[-1]["in_curriculum"] is False

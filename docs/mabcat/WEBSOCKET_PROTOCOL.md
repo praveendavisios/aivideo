@@ -142,7 +142,12 @@ Starting (the board opens whenever a problem is being solved):
   the board (`total: 1`) and answers in the language the child used (bare digits: the session's language);
 - the AI teacher asks a sum while chatting ("Great! Now, what is 5 + 2?"): the board opens with it and Mab
   Cat adds "Write your answer on my board!" (not for lesson quiz questions, which keep their own flow);
-- "let's do maths" (or the words in any launch language), or the client's `board_start`: a practice round.
+- "can we practise sums?" (or the words in any launch language), or the client's `board_start`: a practice
+  round. Its sums come **from the student's assigned curricula**: the lesson questions and worked examples
+  ("What is 7 + 5?", "Find 9 - 3.", "2 + 3 = 5"), the current session's curriculum first, in order. If the
+  curricula hold no sums, Mab Cat says so and goes on with the lesson; made-up sums by grade only when a
+  parent or teacher has turned on curiosity mode. With a maths curriculum, "let's do maths" offers its next
+  lesson rather than practice.
 
 While a problem is open, a spoken or typed number is judged as the answer ("seven", "7", "൭", "4 plus 3 is 7";
 the last number counts, so "five, six, seven" answers 7). Reading the problem aloud ("4 plus 3...") is thinking,

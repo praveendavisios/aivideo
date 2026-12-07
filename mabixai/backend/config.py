@@ -92,7 +92,11 @@ class Settings:
     # faster-whisper language ID on each utterance, so a request in another language is understood
     # ("Can we speak in Malayalam?" while English is on). Needs faster-whisper loaded; 0 turns it off.
     VOICE_LID = (os.environ.get("MABCAT_VOICE_LID") or "1") not in ("0", "false", "off")
-    VAD_STOP_SECS = float(os.environ.get("MABCAT_VAD_STOP_SECS", "0.8"))  # silence that ends the child's turn
+    # Silence that ends the child's turn. Children pause to think mid-sentence ("the answer is... seven"):
+    # 0.8 s cut them off on the robot, so 1.2 s.
+    VAD_STOP_SECS = float(os.environ.get("MABCAT_VAD_STOP_SECS", "1.2"))
+    VAD_CONFIDENCE = float(os.environ.get("MABCAT_VAD_CONFIDENCE", "0.7"))  # Silero speech probability
+    VAD_MIN_VOLUME = float(os.environ.get("MABCAT_VAD_MIN_VOLUME", "0.6"))  # lower it for a quiet child
 
     # Conversation & data retention
     HEARTBEAT_S = _int("MABCAT_HEARTBEAT_S", 30)

@@ -707,14 +707,37 @@ def _record_board_attempt(session_id, question, answer, expected, correct, evalu
                                           correct, evaluator)
 
 
+def _curriculum_problems(conn):
+    """Sums from the student's assigned curricula, the current session's curriculum first."""
+    from ..curriculum import service
+    with session_scope() as db:
+        st = db.get(Student, conn.student_id) if conn.student_id else None
+        if not st:
+            return []
+        cids = student_engine.curricula_for(db, st)
+        s = db.get(TeachingSession, conn.session_id) if conn.session_id else None
+        if s and s.curriculum_id in cids:
+            cids = [s.curriculum_id] + [c for c in cids if c != s.curriculum_id]
+        nodes = [n for cid in cids for n in service.leaf_nodes_in_order(db, cid)]
+        return math_practice.curriculum_problems(nodes)
+
+
 async def _board_start(conn, msg=None, language=None):
-    """A practice round ("let's do maths", or the Math button)."""
+    """A practice round ("let's do maths", or the Math button), with sums from the student's curriculum.
+    Made-up sums only in curiosity mode (turned on by a parent or teacher)."""
     msg = msg or {}
     st = await asyncio.to_thread(_load_student, conn)
+    problems = await asyncio.to_thread(_curriculum_problems, conn)
+    lang = languages.base(language or getattr(conn, "language", "en")) or "en"
+    if not problems and not getattr(st, "curiosity_mode", False):
+        text = math_practice._say(lang, "none")
+        await asyncio.to_thread(_board_turns, conn.session_id, [("teacher", text)])
+        await deliver(conn, _board_say(conn, text, "thinking"), lang)
+        return
     level = msg.get("level")
-    conn.board = math_practice.MathPractice(st, language or getattr(conn, "language", "en"),
-                                            level=int(level) if str(level or "").isdigit() else None,
-                                            total=max(1, min(10, int(msg.get("count") or math_practice.ROUND))))
+    conn.board = math_practice.MathPractice(st, lang, level=int(level) if str(level or "").isdigit() else None,
+                                            total=max(1, min(10, int(msg.get("count") or math_practice.ROUND))),
+                                            problems=problems)
     p = conn.board.next_problem()
     await conn.send(p.show())
     text = conn.board.say("start") + " " + conn.board.question_text()
