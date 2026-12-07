@@ -154,6 +154,7 @@ class ConversationOrchestrator:
         """session_start: the conversation language (not "chosen" yet: lessons keep their curriculum's
         language until the child asks for another), then the greeting."""
         self.conv["language"] = language
+        self.conv.pop("language_set", None)  # a language chosen in an earlier session does not carry over
         if manager:
             self.conv["lm"] = manager
         return self.greet() if greet else self._done()

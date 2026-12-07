@@ -11,6 +11,7 @@ See docs/mabcat/WEBSOCKET_PROTOCOL.md for every message.
 import asyncio
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -408,7 +409,10 @@ async def _teach_message(conn, msg):
         conn.tts_enabled = msg.get("tts", True) is not False
         conn.tts_rate = int(msg.get("tts_sample_rate", 16000))
         asked = languages.base(msg.get("language")) if msg.get("language") not in (None, "", "auto") else None
-        conn.language = asked if asked in languages.LANGUAGES else (languages.base(info["language"]) or "en")
+        # English unless the console/robot setting names a language; the student's profile language does not
+        # decide it: Mab Cat changes language only when the child asks (conversation/language.py)
+        default = languages.base(os.environ.get("MABCAT_DEFAULT_LANGUAGE", "en")) or "en"
+        conn.language = asked if asked in languages.LANGUAGES else (default if default in languages.LANGUAGES else "en")
         conn.langs = LanguageManager(conn.language)
         conn.features = {str(f) for f in (msg.get("features") or [])}
         conn.board = None

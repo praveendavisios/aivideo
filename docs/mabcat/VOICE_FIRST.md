@@ -31,8 +31,9 @@ Everything marked "robot" below is built and host-tested, and needs the hardware
                                                       MabCatTTS (first clause first, latency measured)
 ```
 
-* **Language** (`backend/conversation/language.py`): one conversation language. It changes on an explicit
-  request ("can you speak Malayalam?", in six languages) or, in `auto` mode, after two utterances in a row
+* **Language** (`backend/conversation/language.py`): one conversation language, English at the start of
+  every session. It changes only on an explicit request ("can you speak Malayalam?", in six languages; she
+  still understands a child speaking another language), or, in `auto` mode, after two utterances in a row
   in another language with audio language-ID confidence ≥ 0.75. One foreign word never switches. Speech-to-
   text route, reply language, voice and lesson language change together; the lesson keeps its step.
 * **Intents** (`backend/conversation/intents.py`): greeting, start_learning, select_subject,
@@ -178,7 +179,8 @@ Flash, then watch the log:
 
 | setting | default | what it does |
 |---|---|---|
-| `MABCAT_LANGUAGE_SWITCH` | `auto` | `explicit`: switch only when asked |
+| `MABCAT_DEFAULT_LANGUAGE` | `en` | language every session starts in (unless `session_start` names one) |
+| `MABCAT_LANGUAGE_SWITCH` | `explicit` | switch only when the child asks; `auto`: also after two utterances in another language |
 | `MABCAT_LANGUAGE_AUTO_AFTER` | 2 | utterances in another language before an automatic switch |
 | `MABCAT_LID_MIN` | 0.75 | audio language-ID confidence needed for automatic switching |
 | `MABCAT_VOICE_LID` | 1 | run audio language ID on robot utterances |

@@ -283,8 +283,11 @@ optional for a client: older firmware ignores what it does not know.
 ### Language
 
 The conversation has one language at a time (speech-to-text route, reply language, voice and lesson
-language change together). It changes when the child asks ("can you speak Malayalam?", "മലയാളത്തിൽ
-പറയൂ", "हिंदी में बोलो", … in the six languages), or, with `MABCAT_LANGUAGE_SWITCH=auto` (default), after
+language change together). Every session starts in English (`MABCAT_DEFAULT_LANGUAGE`, or the `language`
+of `session_start` when the console or robot sets one; the student's profile language does not decide it).
+It changes when the child asks ("can you speak Malayalam?", "മലയാളത്തിൽ
+പറയൂ", "हिंदी में बोलो", … in the six languages), and only then by default (`MABCAT_LANGUAGE_SWITCH=explicit`;
+she still understands other languages). With `MABCAT_LANGUAGE_SWITCH=auto` it also changes after
 `MABCAT_LANGUAGE_AUTO_AFTER` (2) utterances in a row in another language with audio language-ID confidence
 of at least `MABCAT_LID_MIN` (0.75). One foreign word never switches.
 

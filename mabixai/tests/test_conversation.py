@@ -486,3 +486,24 @@ def test_latency_is_reported_with_the_speech(client, home, fake_stt):
         first = next(g for g in got if g["type"] == "tts_sentence")
         assert first["latency"]["first_audio_ms"] >= 0 and first["latency"]["since_speech_end_ms"] > 0
         end(ws)
+
+
+def test_sessions_start_in_english_and_switch_only_when_asked(client, home):
+    """A student whose profile says Malayalam still starts in English; speaking Malayalam does not switch
+    her by default (policy "explicit"), asking does."""
+    st = client.post("/api/v1/students", headers=home["parent"], json={"display_name": "Meera", "grade": "5", "age": 10,
+                                                                       "preferred_language": "ml"}).json()
+    client.put(f"/api/v1/students/{st['id']}/consent", headers=home["parent"], json={"learning": True, "audio": True})
+    dev = client.post("/api/v1/devices", headers=home["parent"], json={"device_id": "mabcat-conv-ml",
+                                                                      "student_id": st["id"]}).json()
+    with client.websocket_connect("/ws/mabcat/mabcat-conv-ml") as ws:
+        started, got = open_session(ws, {"token": dev["device_token"], "student": st})
+        assert started["language"] == "en" and started["language_switch"] == "explicit"
+        assert "Meera" in said(got) and all(g.get("language", "en") == "en" for g in got if g["type"] == "teacher_response")
+        end(ws)
+    m = LanguageManager("en")
+    assert m.policy == "explicit"
+    for _ in range(3):
+        assert m.observe("ഇല എങ്ങനെയാണ് ഭക്ഷണം ഉണ്ടാക്കുന്നത്?") is None
+    assert m.active == "en" and m.stt_language("ml", 0.93) == "ml"  # she still understands Malayalam
+    assert m.observe("നമുക്ക് മലയാളത്തിൽ സംസാരിക്കാമോ?")["language"] == "ml" and m.active == "ml"

@@ -1,13 +1,14 @@
 """Conversation language manager: which of the six launch languages Mab Cat listens and speaks in.
 
 The child changes it by asking ("Can we speak in Malayalam?", "നമുക്ക് മലയാളത്തിൽ സംസാരിക്കാമോ?",
-"हिंदी में बात करो", "தமிழில் பேசு", ...). It is NOT changed by one foreign word: a sentence mixing a few
-English words into Malayalam (or the other way round) keeps the language. With the default policy "auto"
-it also changes after the child has spoken two sentences in a row clearly in another language (most words in
-that language's script, three words or more, or faster-whisper's language ID at 0.8 or more).
+"हिंदी में बात करो", "தமிழில் பேசு", ...). Every session starts in English (MABCAT_DEFAULT_LANGUAGE), and by
+default the language changes ONLY when the child asks: speaking Malayalam to her does not switch her (she
+still understands it, see stt_language). With the policy "auto" it also changes after the child has spoken
+two sentences in a row clearly in another language (most words in that language's script, three words or
+more, or faster-whisper's language ID at 0.8 or more). One foreign word never changes it.
 
-    MABCAT_LANGUAGE_SWITCH=auto       explicit requests, or two clear sentences in a row (default)
-    MABCAT_LANGUAGE_SWITCH=explicit   only when the child asks
+    MABCAT_LANGUAGE_SWITCH=explicit   only when the child asks (default)
+    MABCAT_LANGUAGE_SWITCH=auto       explicit requests, or two clear sentences in a row
     MABCAT_LANGUAGE_AUTO_AFTER=2      clear sentences needed for "auto"
     MABCAT_LID_MIN=0.75               language ID needed to transcribe a sentence in another language
 
@@ -99,7 +100,7 @@ class LanguageManager:
 
     def __init__(self, active="en", policy=None, after=None, lid_min=None):
         self.active = languages.base(active) if languages.base(active) in LAUNCH else "en"
-        self.policy = policy or os.environ.get("MABCAT_LANGUAGE_SWITCH", "auto")
+        self.policy = policy or os.environ.get("MABCAT_LANGUAGE_SWITCH", "explicit")
         self.after = int(after or os.environ.get("MABCAT_LANGUAGE_AUTO_AFTER", "2"))
         self.lid_min = float(lid_min or os.environ.get("MABCAT_LID_MIN", "0.75"))
         self.streak = (None, 0)  # (language, clear sentences in a row)
