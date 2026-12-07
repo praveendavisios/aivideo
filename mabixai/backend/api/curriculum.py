@@ -1,7 +1,9 @@
 """Curriculum upload, structure, search, lesson plans, materials and assignments."""
 import os
+import re
 import shutil
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -9,12 +11,15 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import languages
 from ..config import settings
 from ..curriculum import extraction, lesson_planner, materials, rag, service
 from ..db import get_db, utcnow
 from ..models import (Assignment, AuditLog, Curriculum, CurriculumNode, Document, LessonPlan, Material, Progress,
                       Student, User)
 from ..security import audit, current_user, get_student_for, require, visible_student_ids
+from ..teaching import lesson_board, llm, pictures, scenes
+from ..teaching.personas import PERSONAS, persona_for_subject
 from ..teaching.student_engine import in_force
 
 router = APIRouter(prefix="/api/v1")
@@ -324,6 +329,24 @@ def assignments(student_id: str, db: Session = Depends(get_db), user=Depends(cur
     return out
 
 
+def _chapters(db, c, lesson):
+    """The curriculum's lessons in order, grouped by chapter: [{"id", "title", "lessons": [lesson(node)]}]."""
+    nodes = {n.id: n for n in db.scalars(select(CurriculumNode).where(CurriculumNode.curriculum_id == c.id))}
+    chapters, index = [], {}
+    for n in service.leaf_nodes_in_order(db, c.id):
+        ch = n if n.level == "chapter" else None
+        p = nodes.get(n.parent_id)
+        while p is not None and ch is None:
+            ch = p if p.level == "chapter" else None
+            p = nodes.get(p.parent_id)
+        key = ch.id if ch else ""
+        if key not in index:
+            index[key] = len(chapters)
+            chapters.append({"id": key or None, "title": ch.title if ch else c.title, "lessons": []})
+        chapters[index[key]]["lessons"].append(lesson(n))
+    return chapters
+
+
 @router.get("/students/{student_id}/library", tags=["assignments"])
 def library(student_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
     """The curricula assigned to this student, each with its chapters and every lesson in order, what the
@@ -341,23 +364,13 @@ def library(student_id: str, db: Session = Depends(get_db), user=Depends(current
     for c in (db.get(Curriculum, cid) for cid in assigned):
         if not c:
             continue
-        nodes = {n.id: n for n in db.scalars(select(CurriculumNode).where(CurriculumNode.curriculum_id == c.id))}
-        chapters, index = [], {}
-        for n in service.leaf_nodes_in_order(db, c.id) if c.status == "ready" else []:
-            ch = n if n.level == "chapter" else None
-            p = nodes.get(n.parent_id)
-            while p is not None and ch is None:
-                ch = p if p.level == "chapter" else None
-                p = nodes.get(p.parent_id)
-            key = ch.id if ch else ""
-            if key not in index:
-                index[key] = len(chapters)
-                chapters.append({"id": key or None, "title": ch.title if ch else c.title, "lessons": []})
+
+        def lesson(n):
             pr = done.get(n.id)
-            chapters[index[key]]["lessons"].append({
-                "node_id": n.id, "title": n.title, "level": n.level, "done": bool(pr and pr.completed),
-                "started": bool(pr and pr.attempts), "mastery": round(pr.mastery, 2) if pr else None,
-                "questions": len(n.questions or [])})
+            return {"node_id": n.id, "title": n.title, "level": n.level, "done": bool(pr and pr.completed),
+                    "started": bool(pr and pr.attempts), "mastery": round(pr.mastery, 2) if pr else None,
+                    "questions": len(n.questions or [])}
+        chapters = _chapters(db, c, lesson) if c.status == "ready" else []
         lessons = [ls for ch in chapters for ls in ch["lessons"]]
         nxt = next((ls for ls in lessons if not ls["done"]), None)
         out.append({"curriculum_id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade,
@@ -386,3 +399,151 @@ def assignment_history(student_id: str, db: Session = Depends(get_db), user=Depe
                     "expires_at": (r.detail or {}).get("expires_at")})
     return out
 
+
+
+# ------------------------------------------------------------------ what a curriculum teaches
+def teaching_plan(db, node):
+    """The plan Mab Cat teaches this lesson from (the newest approved one, else the newest draft), or None.
+    Same choice as the teacher engine, without making a plan."""
+    q = select(LessonPlan).where(LessonPlan.node_id == node.id).order_by(LessonPlan.updated_at.desc())
+    return db.scalar(q.where(LessonPlan.status == "approved")) or db.scalar(q)
+
+
+def _first_sentence(text, limit=160):
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    m = re.match(r"(.{20,}?[.!?।])(\s|$)", text)
+    out = m.group(1) if m else text
+    return out if len(out) <= limit else out[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _summary(node, plan):
+    """One line on what the lesson is about: the plan's own introduction (not the generic one), else the
+    first objective, else the first explanation sentence or definition."""
+    c = (plan.content if plan else None) or {}
+    intro = c.get("introduction") or ""
+    if intro and not intro.startswith("Today we are going to learn about"):
+        return _first_sentence(intro)
+    if node.objectives:
+        return _first_sentence(node.objectives[0])
+    if c.get("explanation"):
+        return _first_sentence(c["explanation"])
+    if node.definitions:
+        d = node.definitions[0]
+        term, meaning = str(d.get("term") or ""), str(d.get("meaning") or "")
+        return _first_sentence(meaning if meaning.lower().startswith(term.lower()) else f"{term}: {meaning}")
+    return ""
+
+
+@router.get("/curricula/{cid}/overview", tags=["curriculum"])
+def curriculum_overview(cid: str, student_id: str | None = None, db: Session = Depends(get_db),
+                        user=Depends(current_user)):
+    """Everything the curriculum covers, for teachers and parents: each chapter's lessons in teaching order,
+    what each is about, its objectives and key words, how much the document gives Mab Cat to teach from, and
+    whether its lesson plan is prepared and approved. With student_id: that student's progress too."""
+    c = get_curriculum(db, user, cid)
+    plans = {}
+    for p in db.scalars(select(LessonPlan).join(CurriculumNode, LessonPlan.node_id == CurriculumNode.id)
+                        .where(CurriculumNode.curriculum_id == c.id).order_by(LessonPlan.updated_at.desc())):
+        if p.node_id not in plans or (p.status == "approved" and plans[p.node_id].status != "approved"):
+            plans[p.node_id] = p
+    progress = {}
+    if student_id:
+        st = get_student_for(db, user, student_id)
+        progress = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
+
+    def lesson(n):
+        plan = plans.get(n.id)
+        pic = pictures.pick(" ".join([n.title] * 3 + list(n.objectives or [])), "book")
+        out = {"node_id": n.id, "title": n.title, "level": n.level, "summary": _summary(n, plan),
+               "objectives": [o for o in n.objectives or [] if o][:4],
+               "key_terms": [d.get("term") for d in n.definitions or [] if d.get("term")][:6],
+               "counts": {"definitions": len(n.definitions or []), "examples": len(n.examples or []),
+                          "activities": len(n.activities or []), "questions": len(n.questions or [])},
+               "picture": {"name": pic, "emoji": pictures.PICTURES[pic][0]},
+               "plan": {"id": plan.id, "status": plan.status, "persona": plan.persona, "generator": plan.generator,
+                        "questions": len((plan.content or {}).get("questions") or []),
+                        "has_story": bool((plan.content or {}).get("story"))} if plan else None}
+        if student_id:
+            pr = progress.get(n.id)
+            out["progress"] = {"done": bool(pr and pr.completed), "started": bool(pr and pr.attempts),
+                               "mastery": round(pr.mastery, 2) if pr else None}
+        return out
+
+    chapters = _chapters(db, c, lesson)
+    lessons = [ls for ch in chapters for ls in ch["lessons"]]
+    totals = {"chapters": len(chapters), "lessons": len(lessons),
+              "planned": sum(1 for ls in lessons if ls["plan"]),
+              "approved": sum(1 for ls in lessons if ls["plan"] and ls["plan"]["status"] == "approved"),
+              "key_terms": sum(ls["counts"]["definitions"] for ls in lessons),
+              "questions": sum(ls["counts"]["questions"] for ls in lessons)}
+    if student_id:
+        totals["done"] = sum(1 for ls in lessons if ls["progress"]["done"])
+    return {"curriculum": _cur_out(c), "persona": persona_for_subject(c.subject), "totals": totals,
+            "chapters": chapters}
+
+
+def _preview(db, node, lang, use_llm):
+    c = db.get(Curriculum, node.curriculum_id)
+    plan = teaching_plan(db, node)
+    lang = languages.base(lang) or languages.base(c.language) or "en"
+    persona = (plan.persona if plan else None) or persona_for_subject(c.subject)
+    content = plan.content if plan else lesson_planner.offline_plan(node, service.node_context(db, node))
+    holder = plan or SimpleNamespace(content=content)
+    steps, gen, cache = lesson_board.steps_for(holder, node, persona, lang, c.grade or "", c.language, use_llm=use_llm)
+    if cache is not None and plan is not None:
+        plan.content = cache  # the model's steps, the same ones the robot will use
+    steps = scenes.activities(steps, lang, node.id)
+    shown = []
+    for i, st in enumerate(steps):
+        m = lesson_board.show_message(None, node, steps, i, lang)
+        m = {k: m[k] for k in ("step", "total", "kind", "title", "lines", "highlight", "picture", "find", "draw")
+             if k in m}
+        m["say"] = st.get("say") or ""
+        if st.get("find"):
+            m["find"]["answer"] = st["find"]  # the teacher may see which part is right
+        shown.append(m)
+    qs = [{"question": q.get("question"), "expected_answer": q.get("expected_answer") or q.get("answer") or "",
+           "options": q.get("options")} for q in content.get("questions") or [] if q.get("question")]
+    cached = gen != "offline"
+    return {
+        "node_id": node.id, "title": node.title, "language": lang,
+        "curriculum": {"id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade, "language": c.language},
+        "persona": {"key": persona, **PERSONAS.get(persona, PERSONAS["friendly"])},
+        "plan": {"id": plan.id, "status": plan.status, "generator": plan.generator} if plan else None,
+        "manner": {"introduction": content.get("introduction") or "", "story": content.get("story") or "",
+                   "explanation": content.get("explanation") or "",
+                   "storytelling": persona == "storyteller" and bool(content.get("story")),
+                   "real_life_examples": content.get("real_life_examples") or [],
+                   "activities": content.get("activities") or [],
+                   "common_misunderstandings": content.get("common_misunderstandings") or [],
+                   "key_terms": [t for t in content.get("key_terms") or [] if isinstance(t, dict) and t.get("term")],
+                   "objectives": content.get("learning_objectives") or node.objectives or []},
+        "steps": shown, "steps_by": gen,
+        # with a language model, the first real lesson rewrites the offline steps for the child's grade
+        "will_rewrite": not cached and llm.available(),
+        "questions": qs, "gaps": content.get("gaps") or [],
+        "sources": (content.get("sources") or [])[:6],
+    }
+
+
+@router.get("/nodes/{node_id}/preview", tags=["lesson plans"])
+def lesson_preview(node_id: str, lang: str | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
+    """What Mab Cat will teach in this lesson and how: her teaching style, the story or explanation, and
+    every board step as the child will see it (picture, words, what she says, the find-it and draw-it
+    activities), then the questions. Never calls the language model: it shows the steps the model already
+    made for this plan, or the ones built from the document."""
+    n = get_node(db, user, node_id)
+    return _preview(db, n, lang, use_llm=False)
+
+
+@router.post("/nodes/{node_id}/preview", tags=["lesson plans"])
+def prepare_lesson_preview(node_id: str, lang: str | None = None, db: Session = Depends(get_db),
+                           user=Depends(require("teacher", "parent"))):
+    """Let the language model write the board steps now (kept with the lesson plan, so the robot uses the
+    same ones), and return the preview. Needs a lesson plan."""
+    n = get_node(db, user, node_id, write=True)
+    if not teaching_plan(db, n):
+        raise HTTPException(400, "Prepare the lesson plan first")
+    out = _preview(db, n, lang, use_llm=True)
+    db.commit()
+    return out

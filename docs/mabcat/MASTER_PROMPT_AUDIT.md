@@ -216,7 +216,7 @@ Missing:
 - Only assigned curricula: the lesson library, Teach / Teach all, Assign with an end date, Revoke, the
   history, and live updates.
 - The teaching console inside the studio menu, signed in automatically.
-- The robot: the lesson board (`mc_lesson.c`), a **Learn** button, and the next step after Mab Cat has
+- The robot: the lesson board (`mc_lesson.c`), lessons started by voice (the Learn button was removed), and the next step after Mab Cat has
   finished speaking.
 - Tests: `test_lessons.py` (11 tests) and `run_lesson_sim.py`.
 

@@ -287,10 +287,11 @@ def source_key(content):
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
-def steps_for(plan, node, persona="friendly", lang="en", grade="", base_lang=None):
+def steps_for(plan, node, persona="friendly", lang="en", grade="", base_lang=None, use_llm=True):
     """(steps, generator, cache) for a lesson plan in one language. `cache` is the plan content to store when
     the model made new steps (None otherwise). Steps cached before languages were recorded count as
-    `base_lang` (the curriculum's language)."""
+    `base_lang` (the curriculum's language). use_llm=False: the cached steps or the offline ones, never a
+    model call (the dashboard's preview)."""
     c = plan.content or {}
     key = source_key(c)
     lang = languages.base(lang) or "en"
@@ -300,7 +301,7 @@ def steps_for(plan, node, persona="friendly", lang="en", grade="", base_lang=Non
     other = ((c.get("board_steps_i18n") or {}).get(lang) if isinstance(c.get("board_steps_i18n"), dict) else None)
     if other and other.get("key") == key and other.get("steps"):
         return other["steps"], other.get("generator", "llm"), None
-    if llm.available():
+    if use_llm and llm.available():
         try:
             steps = llm_steps(node, c, lang, grade)
             gen = f"llm:{llm.model_name()}"

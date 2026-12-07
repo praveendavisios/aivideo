@@ -230,9 +230,16 @@ def activities(steps, lang="en", key=""):
         return steps
     target = max(counts, key=lambda n: (counts[n], -list(NAMES).index(n)))
     seed = _seed(key, target)
+    # two other drawings, different from each other, that fit the shape budget with the right one (else
+    # compose() would leave one out, and it could be the right one)
+    size = lambda n: len(pictures.PICTURES[n][1])  # noqa: E731
     others = [n for n in NAMES if n not in counts]
-    pick = [others[seed % len(others)], others[(seed // 7 + 3) % len(others)]]
-    scene = [target] + [p for p in dict.fromkeys(pick) if p != target][:2]
+    ring = others[seed % len(others):] + others[:seed % len(others)]
+    pick = []
+    for n in ring[::3] + ring:  # spread out, then anything that fits
+        if len(pick) < 2 and n not in pick and size(target) + sum(map(size, pick)) + size(n) + 2 * (len(pick) + 1) <= BUDGET:
+            pick.append(n)
+    scene = [target] + pick
     k = seed % len(scene)
     scene = scene[k:] + scene[:k]  # the right answer is not always first
     x = name(target, lang)

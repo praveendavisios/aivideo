@@ -194,6 +194,64 @@ def test_library_shows_only_assigned_curricula_with_all_lessons(client, home):
     assert [c["title"] for c in client.get(f"/api/v1/students/{sid}/library", headers=home["parent"]).json()] == ["Plants"]
 
 
+def test_dashboard_shows_what_a_curriculum_teaches_and_how(client, home):
+    """The curriculum's overview (every chapter and lesson, what each is about, plan state, the child's
+    progress) and a lesson preview with the same steps the robot will show."""
+    cid, sid = home["science"]["id"], home["student"]["id"]
+    ov = client.get(f"/api/v1/curricula/{cid}/overview", headers=home["admin"], params={"student_id": sid})
+    assert ov.status_code == 200, ov.text
+    ov = ov.json()
+    lessons = [ls for ch in ov["chapters"] for ls in ch["lessons"]]
+    titles = [ls["title"] for ls in lessons]
+    assert ov["chapters"][0]["title"].startswith("Chapter 3") and titles.index("Photosynthesis") < titles.index("Parts of a Leaf")
+    assert ov["totals"]["lessons"] == len(lessons) >= 2 and ov["totals"]["done"] == 0
+    photo = next(ls for ls in lessons if ls["title"] == "Photosynthesis")
+    assert photo["summary"] and photo["picture"]["emoji"] and "progress" in photo
+    assert photo["key_terms"] or photo["objectives"]
+    # the parent of an assigned child can read it; a stranger cannot
+    assert client.get(f"/api/v1/curricula/{cid}/overview", headers=home["parent"]).status_code == 200
+    client.post("/api/v1/users", headers=home["admin"], json={"email": "s2@lessons.test", "role": "parent", "password": "secret-pass"})
+    stranger = login(client, "s2@lessons.test", "secret-pass")
+    assert client.get(f"/api/v1/curricula/{cid}/overview", headers=stranger).status_code == 404
+    assert client.get(f"/api/v1/curricula/{cid}/overview", headers=stranger, params={"student_id": sid}).status_code == 404
+
+    pv = client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["parent"])
+    assert pv.status_code == 200, pv.text
+    pv = pv.json()
+    assert pv["persona"]["label"] and pv["manner"]["introduction"] and pv["steps_by"] == "offline"
+    kinds = [st["kind"] for st in pv["steps"]]
+    assert kinds[0] == "title" and "find" in kinds and "draw" in kinds and kinds.index("draw") == len(kinds) - 2
+    assert all(st["say"] and st["picture"] is not None for st in pv["steps"])
+    assert all(st["picture"]["shapes"] for st in pv["steps"] if st["kind"] != "draw")
+    find = next(st for st in pv["steps"] if st["kind"] == "find")
+    assert find["find"]["answer"] in [p["name"] for p in find["picture"]["parts"]]  # the teacher sees the answer
+    assert pv["questions"] and all(q["question"] for q in pv["questions"])
+    assert client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=stranger).status_code == 404
+    ml = client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["admin"], params={"lang": "ml"}).json()
+    assert ml["language"] == "ml" and next(st for st in ml["steps"] if st["kind"] == "find")["title"] != find["title"]
+    # a preview makes no lesson plan; preparing the steps needs one
+    assert client.get(f"/api/v1/curricula/{cid}/overview", headers=home["admin"]).json()["totals"]["planned"] == 0
+    assert client.post(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["admin"]).status_code == 400
+
+    # the robot shows the same lesson
+    with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=photo["node_id"])
+        first = shown(ws)
+        assert first["total"] == len(pv["steps"])
+        for st in pv["steps"][:3]:
+            assert (first["kind"], first["title"], first["lines"]) == (st["kind"], st["title"], st["lines"])
+            send(ws, type="teach_next", step=first["step"])
+            first = shown(ws)
+        send(ws, type="teach_close")
+        recv_until(ws, {"teach_close"})
+    plan = client.get(f"/api/v1/curricula/{cid}/overview", headers=home["admin"]).json()
+    photo = next(ls for ch in plan["chapters"] for ls in ch["lessons"] if ls["title"] == "Photosynthesis")
+    assert photo["plan"] and photo["plan"]["status"] == "draft"  # teaching made the plan
+    prepared = client.post(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["admin"])
+    assert prepared.status_code == 200 and prepared.json()["plan"]["id"] == photo["plan"]["id"]
+
+
 def lesson_ids_admin(client, home):
     return lesson_ids(client.get(f"/api/v1/students/{home['student']['id']}/library", headers=home["admin"]).json(), "Plants")
 
@@ -430,6 +488,13 @@ def test_every_step_has_a_moving_scene_with_parts_to_tap():
 
 
 def test_find_and_draw_steps_are_added_before_the_recap():
+    # whatever the lesson, the "find it" picture has three different drawings and one is the answer
+    for target in scenes.NAMES:
+        for k in range(40):
+            st = [{"kind": kind, "title": kind, "lines": [], "say": "", "picture": target} for kind in ("title", "explain", "recap")]
+            f = next(s for s in scenes.activities(st, "en", f"nod_{k}") if s["kind"] == "find")
+            names = [p["name"] for p in scenes.compose(f["scene"], "en")["parts"]]
+            assert len(set(names)) == 3 and target in names, (target, k, names)
     steps = [{"kind": "title", "title": "Plants", "lines": [], "say": "Plants grow.", "picture": "plant"},
              {"kind": "explain", "title": "Leaves", "lines": ["Leaves are green"], "say": "x", "picture": "leaf"},
              {"kind": "recap", "title": "Remember", "lines": ["Plants need water"], "say": "x", "picture": "plant"}]

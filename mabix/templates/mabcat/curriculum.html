@@ -15,6 +15,11 @@
     <div class="card-body stack"><div class="search" style="max-width:none">{{ icon('search', 'sm') }}<input type="search" id="searchQ" placeholder="e.g. what is chlorophyll" disabled></div>
       <div id="searchOut" class="subtle">Select a curriculum, then search what Mab Cat can find in it.</div></div></section>
 </div>
+<section class="card hidden" id="ovCard" style="margin-top:18px">
+  <div class="card-head"><h2>What this curriculum teaches</h2><span class="subtle" id="ovSub"></span>
+    <div class="actions"><label class="subtle" for="ovKid">Progress of</label><select id="ovKid" style="width:auto"><option value="">(no child)</option></select></div></div>
+  <div class="card-body stack"><div class="grid grid-4 stats" id="ovStats"></div><div id="ovBody"></div></div>
+</section>
 <div class="grid grid-3" style="margin-top:18px">
   <section class="card"><div class="card-head"><h2>Structure</h2><span class="subtle" id="curTitle"></span></div>
     <div class="card-body" id="tree"><p class="subtle">Choose a curriculum above.</p></div></section>
@@ -26,12 +31,36 @@
   .tree .tn{cursor:pointer;padding:3px 7px;border-radius:7px;display:inline-block;font-weight:550}
   .tree .tn:hover,.tree .tn.on{background:var(--brand-soft);color:var(--brand-ink)}
   .xsec h3{margin:10px 0 4px}.xsec ul{margin:0;padding-left:18px}
+  .hidden{display:none}
+  .ov-ch{margin:6px 0 14px}.ov-ch>h3{margin:0 0 8px;font-size:16px}
+  .ov-ls{display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px}
+  .ov-ls .em{font-size:28px;line-height:1;text-align:center}.ov-ls .n{color:var(--muted);font-size:12px;font-weight:700}
+  .ov-ls h4{margin:0 0 3px;font-size:15px}.ov-ls p{margin:0 0 6px}.ov-ls ul{margin:4px 0 6px;padding-left:18px}
+  .chips{display:flex;flex-wrap:wrap;gap:5px}.chip{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--brand-soft);color:var(--brand-ink)}
+  .ov-side{display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+  .pv-manner{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+  .pv-box{border:1px solid var(--line);border-radius:12px;padding:12px}.pv-box h3{margin:0 0 6px;font-size:14px}
+  .pv-box.story{background:var(--brand-soft)}.pv-box p{margin:0 0 6px}.pv-box ul{margin:0;padding-left:18px}
+  .pv-steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+  .pv-step{border:1px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:6px}
+  .pv-step .pic-box{aspect-ratio:1;max-width:150px;width:100%;margin:0 auto;background:#fbfaf5;border-radius:12px;padding:6px}
+  .pv-step .pic-box svg{width:100%;height:100%;display:block}
+  .pv-step h4{margin:0;font-size:15px}.pv-step .lines{font-size:13px}.pv-step .lines div{margin-bottom:2px}
+  .pv-step .say{font-size:13px;background:var(--panel2, rgba(127,127,127,.08));border-radius:9px;padding:6px 8px}
+  .pv-step mark{background:#fff1a8;color:inherit;border-radius:3px;padding:0 2px}
+  .pv-kind{align-self:flex-start;font-size:12px;font-weight:700;padding:2px 9px;border-radius:99px;background:var(--brand-soft);color:var(--brand-ink)}
+  .pv-kind.k-find{background:#fde9f3;color:#b0236b}.pv-kind.k-draw{background:#fff1d6;color:#9a5b00}
 </style>
 {% endblock %}
-{% block scripts %}<script>
+{% block scripts %}<script src="/console/pictures.js"></script><script>
 (() => {
   const { $, esc } = ui;
-  let curId = null, nodeId = null, centers = [];
+  let curId = null, nodeId = null, centers = [], pvLang = '', kidsLoaded = false;
+  const LANGS = { en: 'English', ml: 'Malayalam', hi: 'Hindi', ta: 'Tamil', kn: 'Kannada', te: 'Telugu' };
+  const KIND = { title: '📖 Start', explain: "🧑‍🏫 Let's learn", words: '🔤 New words', example: '💡 Example', activity: '✋ Try it',
+    recap: '⭐ Remember', find: '🔍 Find it (tap)', draw: '🖍️ Draw it', done: '🎉 Well done' };
+  const PERSONA_NOTE = { storyteller: 'tells it as a story', friendly: 'explains it simply and cheerfully', math: 'goes step by step with small numbers',
+    science: 'connects it to things the child can see and try', language: 'models the right sentences', coding: 'uses puzzles and robot examples' };
   const ST = { ready: 'good', failed: 'bad', processing: 'warn live', pending: 'warn' };
   const badge = (s) => `<span class="badge ${ST[s] || ''}"><span class="dot"></span>${esc(s)}</span>`;
 
@@ -84,6 +113,44 @@
       <span class="subtle">${n.level !== 'topic' && n.level !== 'subtopic' ? n.level : ''}${n.counts.questions ? ` · ${n.counts.questions}Q` : ''}${n.counts.definitions ? ` · ${n.counts.definitions} def` : ''}</span>
       ${n.children.length ? render(n.children) : ''}</li>`).join('')}</ul>`;
     $('#tree').innerHTML = c.tree.length ? render(c.tree) : '<p class="subtle">Nothing extracted yet.</p>';
+    if (!kidsLoaded) {
+      kidsLoaded = true;
+      const kids = await mc.api('/students').catch(() => []);
+      $('#ovKid').innerHTML = '<option value="">(no child)</option>' + mc.opts(kids.map((k) => ({ id: k.id, label: k.display_name })));
+      if (kids.length === 1) $('#ovKid').value = kids[0].id;
+    }
+    await loadOverview();
+  }
+
+  /* ---------- what the curriculum teaches: every chapter and lesson ---------- */
+  const planBadge = (p) => !p ? '<span class="badge"><span class="dot"></span>Plan not prepared</span>'
+    : p.status === 'approved' ? '<span class="badge good"><span class="dot"></span>Plan approved</span>' : '<span class="badge warn"><span class="dot"></span>Plan draft</span>';
+  function progressBadge(pr) {
+    if (!pr) return '';
+    if (pr.done) return `<span class="badge good"><span class="dot"></span>Done${pr.mastery != null ? ' · ' + Math.round(pr.mastery * 100) + '%' : ''}</span>`;
+    if (pr.started) return '<span class="badge warn"><span class="dot"></span>Started</span>';
+    return '<span class="badge"><span class="dot"></span>Not started</span>';
+  }
+  async function loadOverview() {
+    if (!curId) return;
+    const kid = $('#ovKid').value;
+    const o = await mc.api(`/curricula/${curId}/overview${kid ? '?student_id=' + encodeURIComponent(kid) : ''}`);
+    const c = o.curriculum, t = o.totals;
+    $('#ovCard').classList.remove('hidden');
+    $('#ovSub').textContent = `${c.title} · ${c.subject || 'subject ?'} · grade ${c.grade || '?'} · ${LANGS[c.language] || c.language}`;
+    $('#ovStats').innerHTML = mc.stats([['Chapters', t.chapters, 'layers'], ['Lessons', t.lessons, 'book'],
+      ['Key words', t.key_terms, 'sparkles'], [kid ? 'Lessons done' : 'Plans approved', kid ? `${t.done} / ${t.lessons}` : `${t.approved} / ${t.lessons}`, 'check-circle', 'good']]);
+    let n = 0;
+    $('#ovBody').innerHTML = o.chapters.length ? o.chapters.map((ch) => `<div class="ov-ch"><h3>${esc(ch.title)} <span class="subtle">· ${ch.lessons.length} lesson${ch.lessons.length === 1 ? '' : 's'}</span></h3>
+      ${ch.lessons.map((ls) => `<div class="ov-ls"><div><div class="em">${esc(ls.picture.emoji)}</div><div class="n" style="text-align:center">${++n}</div></div>
+        <div><h4>${esc(ls.title)}</h4>${ls.summary ? `<p>${esc(ls.summary)}</p>` : ''}
+          ${ls.objectives.length ? `<div class="subtle">The child will learn to:</div><ul>${ls.objectives.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+          ${ls.key_terms.length ? `<div class="chips">${ls.key_terms.map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</div>` : ''}
+          <div class="subtle" style="margin-top:6px">${[[ls.counts.definitions, 'key word', 'key words'], [ls.counts.examples, 'example', 'examples'],
+            [ls.counts.activities, 'activity', 'activities'], [ls.counts.questions, 'question', 'questions']].map(([v, one, many]) => `${v} ${v === 1 ? one : many}`).join(' · ')} in the document</div></div>
+        <div class="ov-side">${planBadge(ls.plan)}${progressBadge(ls.progress)}
+          <button class="btn sm" data-preview="${ls.node_id}">${ui.icon('eye', 'sm')} What Mab Cat will teach</button></div></div>`).join('')}</div>`).join('')
+      : `<p class="subtle">${c.status === 'processing' ? 'Mab Cat is still reading the documents…' : 'No lessons found in the documents yet.'}</p>`;
   }
 
   const list = (arr, f) => (arr && arr.length ? `<ul>${arr.map((x) => `<li>${f(x)}</li>`).join('')}</ul>` : '<p class="subtle">none found in the document</p>');
@@ -92,7 +159,7 @@
     const n = await mc.api('/nodes/' + id);
     $('#nodeTitle').textContent = n.title; $('#nodeLevel').textContent = n.level;
     const plan = n.plans[0];
-    $('#node').innerHTML = `
+    $('#node').innerHTML = `<div class="card" id="pvCard"><div class="card-body"><div class="skeleton" style="height:120px"></div></div></div>
       <details ${plan ? '' : 'open'}><summary style="cursor:pointer;font-weight:650">Extracted from the document</summary><div class="xsec">
         <h3>Learning objectives</h3>${list(n.objectives, esc)}
         <h3>Definitions</h3>${list(n.definitions, (d) => `<b>${esc(d.term)}</b>: ${esc(d.meaning)} <span class="badge">p.${d.page}</span>`)}
@@ -113,8 +180,67 @@
       ui.toast(b.textContent + ' requested'); openNode(id);
     }, b, '…'); });
     if (plan) bindPlan(plan);
+    loadPreview(id);
     loadImages();
     if (n.materials.some((m) => ['pending', 'processing'].includes(m.status))) setTimeout(() => nodeId === id && openNode(id), 5000);
+  }
+  /* ---------- what Mab Cat will teach in this lesson, and how ---------- */
+  function marked(text, keys) {
+    let h = esc(text);
+    for (const k of keys || []) {
+      const e = esc(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (e) h = h.replace(new RegExp(`(^|[^\\p{L}])(${e})(?![\\p{L}])`, 'giu'), '$1<mark>$2</mark>');
+    }
+    return h;
+  }
+  function stepCard(st) {
+    const pic = st.kind === 'draw' && st.draw ? Pictures.svg(st.draw.picture, { faint: true })
+      : st.picture && st.picture.shapes && st.picture.shapes.length ? Pictures.svg(st.picture, { animate: false }) : '';
+    let extra = '';
+    if (st.kind === 'find') extra = `<div class="subtle">The child taps the picture. Right answer: <b>${esc(st.find.label)}</b>. After two misses Mab Cat shows it.</div>`;
+    else if (st.kind === 'draw') extra = `<div class="subtle">The child draws a <b>${esc(st.draw.label)}</b> with a finger (5 pens). The drawing is kept for you to see.</div>`;
+    else if (st.picture && (st.picture.parts || []).length) extra = `<div class="subtle">Moving picture: ${st.picture.parts.map((p) => esc(p.label)).join(', ')} — the child can tap each one.</div>`;
+    return `<div class="pv-step"><span class="pv-kind k-${esc(st.kind)}">${st.step}. ${esc(KIND[st.kind] || st.kind)}</span>
+      ${pic ? `<div class="pic-box">${pic}</div>` : ''}<h4>${esc(st.title)}</h4>
+      <div class="lines">${(st.lines || []).map((l) => `<div>${marked(l, st.highlight)}</div>`).join('')}</div>
+      <div class="say">🗣️ ${esc(st.say)}</div>${extra}</div>`;
+  }
+  async function loadPreview(id, prepare) {
+    const box = $('#pvCard'); if (!box) return;
+    const q = pvLang ? '?lang=' + pvLang : '';
+    const p = await mc.api(`/nodes/${id}/preview${q}`, prepare ? { method: 'POST' } : {});
+    if (nodeId !== id || !$('#pvCard')) return;
+    const m = p.manner;
+    const box2 = (title, body, cls = '') => body ? `<div class="pv-box ${cls}"><h3>${title}</h3>${body}</div>` : '';
+    const ul = (a, f = esc) => a && a.length ? `<ul>${a.map((x) => `<li>${f(x)}</li>`).join('')}</ul>` : '';
+    const source = p.plan ? (p.plan.status === 'approved' ? 'the approved lesson plan' : 'the draft lesson plan') : 'the uploaded document (no lesson plan yet)';
+    $('#pvCard').innerHTML = `<div class="card-head"><h2>What Mab Cat will teach</h2>
+        <div class="actions"><select id="pvLang" style="width:auto" title="Lesson language">${Object.entries(LANGS).map(([k, v]) => `<option value="${k}" ${k === p.language ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
+      <div class="card-body stack">
+        <p style="margin:0"><b>${esc(p.persona.label)}</b> — Mab Cat ${esc(PERSONA_NOTE[p.persona.key] || 'teaches it simply')}. <span class="subtle">${esc(p.persona.style)}</span></p>
+        <p class="subtle" style="margin:0">From ${source}, in ${esc(LANGS[p.language] || p.language)}: ${p.steps.length} steps on the board, then ${p.questions.length} question${p.questions.length === 1 ? '' : 's'}. The first step starts with "Hello" and the child's name.</p>
+        ${p.will_rewrite ? `<div class="notice info">${ui.icon('info')}<div>The first time she teaches it, Mab Cat rewrites these steps for the child's grade with the language model.
+          ${p.plan ? '<button class="btn sm" id="pvPrep">' + ui.icon('wand', 'sm') + ' Write them now</button>' : 'Prepare the lesson plan below to see them.'}</div></div>`
+          : (p.steps_by !== 'offline' ? `<p class="subtle" style="margin:0">Steps written by ${esc(p.steps_by)}, kept with the lesson plan.</p>` : '')}
+        ${(p.gaps || []).length ? `<div class="notice warn">${ui.icon('alert')}<div>Not in the uploaded document: ${esc(p.gaps.join(', '))}. Mab Cat will not invent it.</div></div>` : ''}
+        <div class="pv-manner">
+          ${box2('How she starts', m.introduction ? `<p>${esc(m.introduction)}</p>` : '')}
+          ${m.story ? box2(m.storytelling ? '📚 The story she tells' : '📚 Story (used by the storytelling teacher)', `<p>${esc(m.story)}</p>`, 'story') : ''}
+          ${box2('How she explains it', m.explanation ? `<p>${esc(m.explanation)}</p>` : '<p class="subtle">No explanation found in the document.</p>')}
+          ${box2('Key words', m.key_terms.length ? ul(m.key_terms, (t) => `<b>${esc(t.term)}</b>: ${esc(t.meaning || '')}`) : '')}
+          ${box2('Real-life examples', ul(m.real_life_examples))}
+          ${box2('Activities', ul(m.activities))}
+          ${box2('Mistakes she watches for', ul(m.common_misunderstandings))}
+        </div>
+        <h3 style="margin:6px 0 0">On the board, step by step</h3>
+        <div class="pv-steps">${p.steps.map(stepCard).join('')}</div>
+        <h3 style="margin:6px 0 0">Then she asks</h3>
+        ${p.questions.length ? `<ol style="margin:0;padding-left:20px">${p.questions.map((q) => `<li>${esc(q.question)}${q.options ? ` <span class="subtle">[${q.options.map(esc).join(' · ')}]</span>` : ''}${q.expected_answer ? ` — <i>${esc(q.expected_answer)}</i>` : ''}</li>`).join('')}</ol>` : '<p class="subtle">No questions in the document or plan.</p>'}
+        <p class="subtle" style="margin:0">A wrong answer gets a hint first, then another way of explaining it, then they solve it together. She never gives the answer straight away. At the end the child gets stars.</p>
+        ${(p.sources || []).length ? `<p class="subtle" style="margin:0">Sources: ${p.sources.map((s) => `${esc(s.filename)} p.${esc(s.page)}`).join(', ')}</p>` : ''}
+      </div>`;
+    $('#pvLang').onchange = () => { pvLang = $('#pvLang').value; mc.guard(() => loadPreview(id)); };
+    if ($('#pvPrep')) $('#pvPrep').onclick = (e) => mc.guard(() => loadPreview(id, true), e.currentTarget, 'Writing…');
   }
   function matHtml(m) {
     const c = m.content || {};
@@ -165,6 +291,13 @@
         mc.guard(async () => { await mc.api('/curricula/' + del.dataset.del, { method: 'DELETE' }); ui.toast('Curriculum deleted'); loadList(); });
       return; }
     const row = e.target.closest('[data-cur]'); if (row) mc.guard(() => openCur(row.dataset.cur));
+  });
+  $('#ovKid').onchange = () => mc.guard(loadOverview);
+  $('#ovBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-preview]'); if (!b) return;
+    document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on'));
+    const t = document.querySelector(`.tn[data-node="${b.dataset.preview}"]`); if (t) t.classList.add('on');
+    mc.guard(async () => { await openNode(b.dataset.preview); $('#node').closest('section').scrollIntoView({ behavior: 'smooth', block: 'start' }); }, b, '…');
   });
   $('#tree').addEventListener('click', (e) => { const t = e.target.closest('[data-node]'); if (!t) return;
     document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on')); t.classList.add('on'); mc.guard(() => openNode(t.dataset.node)); });
