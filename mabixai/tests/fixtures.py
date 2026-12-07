@@ -116,7 +116,7 @@ def add_math_curriculum(student_id, questions, examples=(), title="Adding and ta
         db.flush()
         db.add(CurriculumNode(curriculum_id=cur.id, level="topic", title=title, position=0,
                               questions=[{"question": q, "answer": "", "source": "test"} for q in questions],
-                              examples=list(examples)))
+                              examples=[e if isinstance(e, dict) else {"text": e, "page": 1} for e in examples]))
         db.add(Assignment(student_id=student_id, curriculum_id=cur.id, assigned_by=owner.id))
         db.flush()
         return cur.id

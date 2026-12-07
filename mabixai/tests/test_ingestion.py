@@ -52,6 +52,20 @@ def test_pdf_pages_chapters_and_semantic_chunks(tmp_path):
     assert structuring.semantic_chunks(secs[0])[-1]["content_type"] == "objective"
 
 
+def test_a_title_page_is_not_a_lesson():
+    """"Mathematics / Grade 2" before the first chapter does not become a lesson named after the file."""
+    pages = [{"page": 1, "text": "Mathematics Grade 2\nChapter 1: Addition\nWhen we put two groups together, we add them.\n"
+                                 "Chapter 2: Subtraction\nWhen we take some away, we subtract."}]
+    doc = structuring.structure(pages, title_hint="book")
+    assert [c["title"] for c in doc["chapters"]] == ["Chapter 1: Addition", "Chapter 2: Subtraction"]
+    # real text before the first heading is kept
+    pages[0]["text"] = "About this book\n" + "Plants grow from seeds and need water and light to grow tall. " * 6 + "\n" + pages[0]["text"]
+    assert structuring.structure(pages, title_hint="book")["chapters"][0]["title"] == "book"
+    # a document with no headings is still one lesson
+    one = structuring.structure([{"page": 1, "text": "Mathematics Grade 2"}], title_hint="book")
+    assert [c["title"] for c in one["chapters"]] == ["book"]
+
+
 def test_worked_examples_stay_whole_and_formulas_are_not_split():
     text = "\n".join(["# Chapter 2: Addition", "## 2.1 Adding Two-Digit Numbers",
                       "We add the ones first and then the tens.",

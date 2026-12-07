@@ -905,6 +905,27 @@ class TeacherEngine:
             return
         self._scaffold(q, ev, ev.get("feedback") or self._p("try_again"), engine, kind, ex)
 
+    def board_answered(self, index, answer, correct):
+        """The lesson's sum was solved on the math board (websocket._lesson_sum_board): the board already
+        praised or worked it out together; save it with this lesson and go on to the next question."""
+        if self.state.get("phase") != "awaiting_answer" or not self.state.get("questions") \
+                or self.state.get("q_index", -1) + 1 != index:
+            return self.out
+        q = self.state["questions"][self.state["q_index"]]
+        self.state["attempts"] = self.state.get("attempts", 0) + 1
+        if not q.get("fun"):
+            student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
+                                          str(answer if answer is not None else ""), q.get("expected_answer", ""),
+                                          1.0 if correct else 0.0, bool(correct), "board")
+        self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": index,
+                         "score": 1.0 if correct else 0.0, "correct": bool(correct), "evaluator": "board",
+                         "attempt": self.state["attempts"], "support": None if correct else "walk"})
+        if correct:
+            self.state["correct"] = self.state.get("correct", 0) + 1
+        self._next_question()
+        self._save()
+        return self.out
+
     def _fun_answer(self, q, text):
         """A fun corner answer: the picture's name in any launch language. Stuck: a clue, then together."""
         lang = self.state.get("lang", "en")
@@ -1223,6 +1244,9 @@ class TeacherEngine:
             act = lesson_board.intent(text)
             if act:  # "okay", "say it again", "go back", "stop the lesson"
                 self.teach(act)
+            elif DONT_KNOW.search(text) and not QUESTION_START.match(text):  # not a question to look up
+                self.say(self._p("dont_know"), "encouraging")  # "That's okay..." and this step again, slowly
+                self.teach("repeat")
             else:  # a question in the middle of the lesson: answer it from the lessons, then go on
                 self.chat(text, lang)
                 if self.conv.get("interrupted") or self.conv.get("paused"):

@@ -554,3 +554,94 @@ def test_patience_while_a_question_waits():
     assert c.voice.patient is True  # the next problem waits too
     wsm._patience(c, [{"type": "board_close"}])
     assert c.voice.patient is False
+
+
+def _to_the_quiz(ws):
+    """Through the lesson's board steps to its first question: (messages that came with the question)."""
+    send(ws, type="start_lesson")
+    got, _ = recv_until(ws, {"teacher_response"})
+    step = next(g for g in got if g["type"] == "teach_show")["step"]
+    for _ in range(20):
+        send(ws, type="teach_next", step=step)
+        got, _ = recv_until(ws, {"teach_show", "quiz_question"})
+        if got[-1]["type"] == "quiz_question":
+            more, _ = recv_until(ws, {"board_show"})
+            return got + more
+        step = got[-1]["step"]
+    raise AssertionError("no quiz")
+
+
+def test_a_lessons_sum_opens_the_board_to_write_on(client, home):
+    """A sum in a lesson's quiz ("What is 7 + 5?") opens the math board, so the child writes (or says) the answer;
+    "I don't know" brings the rough sheet from the curriculum there; solved, the board closes and the lesson
+    asks its next question, again on the board."""
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
+        open_session(ws, home, features=("board", "teach"))
+        got = _to_the_quiz(ws)
+        quiz = next(g for g in got if g["type"] == "quiz_question")
+        board = got[-1]
+        assert quiz["text"] == "What is 7 + 5?" and quiz["question_index"] == 1
+        assert board["type"] == "board_show" and board["lesson"] is True and board["expression"].startswith("7 + 5")
+        recv_spoken(ws)
+
+        send(ws, type="student_message", text="I don't know")  # straight to a small example from the curriculum
+        got, _ = recv_until(ws, {"board_rough"})
+        assert got[-1]["your_turn"] == "7 + 5 = ?" and "12" not in " ".join(got[-1]["lines"])
+        recv_spoken(ws)
+
+        send(ws, type="student_message", text="12")
+        got, _ = recv_until(ws, {"board_result"})
+        assert got[-1]["correct"] and got[-1]["next"]
+        recv_spoken(ws)
+        send(ws, type="board_next", board_id=board["board_id"])  # the client, once Mab Cat has praised it
+        got, _ = recv_until(ws, {"board_show"})
+        types = [g["type"] for g in got]
+        assert types.index("board_close") < types.index("answer_evaluation") < types.index("quiz_question")
+        assert next(g for g in got if g["type"] == "board_close")["reason"] == "lesson"
+        ev = next(g for g in got if g["type"] == "answer_evaluation")
+        assert ev["correct"] and ev["evaluator"] == "board"
+        assert next(g for g in got if g["type"] == "quiz_question")["question_index"] == 2
+        assert got[-1]["expression"].startswith("9 - 3") and got[-1]["board_id"] != board["board_id"]
+        recv_spoken(ws)
+
+        send(ws, type="board_close")  # the child closes the board: the question waits for a spoken answer
+        got, _ = recv_until(ws, {"board_close"})
+        assert got[-1]["reason"] and not got[-1].get("summary")
+        send(ws, type="student_answer", text="6")
+        got, _ = recv_until(ws, {"answer_evaluation"})
+        assert got[-1]["correct"]
+        send(ws, type="teach_close")
+        recv_until(ws, {"teach_close"})
+        send(ws, type="session_end")
+
+
+def test_the_lessons_attempts_count_for_the_lesson(client, home):
+    from sqlalchemy import select
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import Attempt
+    with session_scope() as db:
+        rows = db.scalars(select(Attempt).where(Attempt.evaluator == "board")).all()
+        assert rows and all(r.node_id for r in rows)  # saved with the lesson, so its mastery counts
+
+
+def test_i_dont_know_during_a_lesson_step_shows_it_again(client, home):
+    from sqlalchemy import select
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import CurriculumNode
+    with session_scope() as db:  # by name: the earlier tests may have finished it already
+        node = db.scalars(select(CurriculumNode.id).where(CurriculumNode.title == "Adding and taking away")).first()
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
+        open_session(ws, home, features=("board", "teach"))
+        send(ws, type="start_lesson", node_id=node)
+        got, _ = recv_until(ws, {"teach_show"})
+        step = got[-1]["step"]
+        recv_spoken(ws)
+        send(ws, type="student_message", text="I don't know")
+        got, _ = recv_until(ws, {"teach_show"})
+        said = " ".join(g.get("text", "") for g in got)
+        assert said.strip() and "couldn't find" not in said and got[-1]["step"] == step  # kind words, the same step
+        recv_spoken(ws)
+        send(ws, type="student_message", text="worksheet")  # changing her mind in the middle of a lesson
+        got, _ = recv_until(ws, {"teach_show"})
+        assert got[-1]["kind"] in ("worksheet", "title")
+        send(ws, type="session_end")

@@ -228,7 +228,7 @@ and ÷ as /). `title` and `note` are in the child's language. The robot shows a 
 sheet away (nothing is sent). "Let me think" / "umm" on the board is not an answer: Mab Cat says "Take your time,
 I'm listening" and waits; "I don't know" counts as a miss and brings the next help.
 
-`board_close` — `{"type":"board_close","reason":"finished|stopped|closed","summary":{"correct":4,"total":5,"level":3}}`:
+`board_close` — `{"type":"board_close","reason":"finished|stopped|closed|lesson","summary":{"correct":4,"total":5,"level":3}}`:
 show the stars briefly, then go back to the face.
 
 Every result is also spoken: a normal `teacher_response` (`engine: "board"`) with TTS audio and
@@ -245,6 +245,20 @@ child writes 7, pauses                   → board_answer {strokes}
                                           → robot_expression(thinking) → board_result {status:correct, next:true} + "Yes! 7!" + TTS
 (TTS finished)                           → board_next → board_show (item 2) …
 after the last problem                   → board_close {reason:"finished", summary} + "You got 4 out of 5!"
+```
+
+**A lesson's or worksheet's sums on the board.** When a lesson or worksheet question is a sum ("What is 12 + 7?")
+and the client sent `"board"` in `features`, the `quiz_question` is followed by a `board_show` with
+`"lesson": true`: the child writes the answer with a finger (or says it), and the board's help applies (hint,
+rough sheet from the curriculum, working it out together). Solved, the client sends `board_next` as usual; the
+server answers `board_close {reason:"lesson"}` (no summary, nothing spoken), then the lesson's
+`answer_evaluation` (`evaluator:"board"`) and its next `quiz_question` (and `board_show` again when that is a
+sum). If the child closes the board, the question stays and can be answered by voice. Questions with options or
+without a sum keep the lesson's own answer flow.
+```
+quiz_question "What is 12 + 7?"           → board_show {lesson:true, expression:"12 + 7 = ?"}
+child writes 19                           → board_result {status:correct, next:true} + "Yes! 19!"
+(TTS finished) board_next                 → board_close {reason:"lesson"} + answer_evaluation + quiz_question 2 (+ board_show)
 ```
 
 ## 8. Lesson board (lessons step by step)

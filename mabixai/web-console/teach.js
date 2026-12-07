@@ -248,7 +248,7 @@
         $('#lessonPill').textContent = 'free chat'; $('#lessonPill').className = 'pill'; break;
       case 'curriculum_changed': loadLessons(); bubble('system', `📚 Lessons ${m.action === 'revoked' ? 'removed' : 'added'} — the library is up to date`); break;
       case 'board_show': Board.open(m); break;
-      case 'board_result': Board.result(m); if (m.read != null && m.status !== 'unavailable') bubble('student', `✍️ ${esc(m.read)}`, `<span>handwriting ${Math.round((m.confidence || 0) * 100)}%</span>`); break;
+      case 'board_result': Board.result(m); if (m.read != null && m.confidence != null && m.status !== 'unavailable') bubble('student', `✍️ ${esc(m.read)}`, `<span>handwriting ${Math.round((m.confidence || 0) * 100)}%</span>`); break;
       case 'board_hint': Board.hint(m); break;
       case 'board_rough': Board.rough(m); break;
       case 'board_close': Board.close(m); break;

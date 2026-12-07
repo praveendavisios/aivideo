@@ -162,7 +162,7 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
             return {"intent": "yes"}
     if BYE.search(t) and _short(t, 8):
         return {"intent": "end_session"}
-    if not in_lesson and not question and _short(t, 10) and wants_worksheet(t):
+    if (not in_lesson or phase == "teaching") and not question and _short(t, 10) and wants_worksheet(t):
         return {"intent": "start_worksheet"}
     if not in_lesson and wants_play(t) and not subject_of(t):
         return {"intent": "play_game"}

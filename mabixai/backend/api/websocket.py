@@ -240,6 +240,7 @@ async def deliver(conn, messages, language="en"):
         await conn.send(m)
         if m.get("type") == "robot_expression":
             await hub.broadcast(conn.device_id, m, kind="teach", exclude=conn)
+    await _lesson_sum_board(conn, messages)
     if spoken and conn.tts_enabled:
         conn.self_echo.spoke(" ".join(m["text"] for m in spoken))
         if conn.voice:
@@ -763,6 +764,44 @@ def _curriculum_problems(conn):
         return math_practice.curriculum_problems(nodes), bool(cids)
 
 
+LESSON_MOVED_ON = {"quiz_question", "teach_show", "teach_close", "lesson_update"}
+
+
+async def _lesson_sum_board(conn, messages):
+    """A lesson or worksheet question that is a sum ("What is 12 + 7?") opens the math board, so the child
+    writes the answer with a finger (or says it); hints, the rough sheet and working it out together happen on
+    the board. When it is solved the lesson goes on (_board_advance -> TeacherEngine.board_answered).
+    When the lesson moves on some other way, its board closes."""
+    if "board" not in getattr(conn, "features", ()):
+        return
+    b = conn.board
+    quiz = [m for m in messages if m.get("type") == "quiz_question"]
+    q = quiz[-1] if quiz else None
+    prob = None
+    if q and not q.get("options"):
+        prob = math_practice.asked_problem(q.get("text")) or math_practice.parse_problem(q.get("text") or "")
+    if b and getattr(b, "lesson", None):
+        same = prob and q.get("question_index") == b.lesson and b.problem and not b.problem.solved \
+            and (b.problem.op, b.problem.a, b.problem.b) == prob
+        if same or not any(m.get("type") in LESSON_MOVED_ON for m in messages):
+            return  # the same question again, or only talk: the board stays
+        conn.board = None
+        await conn.send({"type": "board_close", "reason": "lesson"})
+        b = None
+    if not prob or b:
+        return
+    st = await asyncio.to_thread(_load_student, conn)
+    lang = languages.base(getattr(conn, "language", None)) or "en"
+    board = math_practice.MathPractice(st, lang, total=1)
+    board.examples = (await asyncio.to_thread(_curriculum_problems, conn))[0]  # rough sheet examples
+    board.lesson = q.get("question_index") or 1  # which lesson question this board answers
+    board.lesson_result = None
+    conn.board = board
+    show = board.set_problem(*prob).show()
+    show["lesson"] = True
+    await conn.send(show)
+
+
 async def _board_start(conn, msg=None, language=None):
     """A practice round ("let's do maths", or the Math button), with sums from the student's curriculum.
     Made-up sums for the child's age only in curiosity mode (turned on by a parent or teacher) or in the fun
@@ -823,7 +862,10 @@ async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="
     p = b.problem
     walking = p.walk is not None  # a small step of working it out together, not an answer to the whole sum
     msgs, text, emotion = b.outcome(status, read, reading, dont_know=dont_know)
-    if status in ("correct", "wrong", "mirrored") and (not walking or p.solved):
+    if getattr(b, "lesson", None):
+        if p.solved and b.lesson_result is None:  # the lesson saves it (with its lesson) when it goes on
+            b.lesson_result = (read, status == "correct" and not walking)
+    elif status in ("correct", "wrong", "mirrored") and (not walking or p.solved):
         # worked out together step by step: saved as practised, not as answered alone
         await asyncio.to_thread(_record_board_attempt, conn.session_id, p.expression, read, p.answer,
                                 status == "correct" and not walking, "board-walk" if walking else evaluator)
@@ -840,6 +882,13 @@ async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="
 async def _board_advance(conn, speak=True):
     """Next problem, or the end of the round. Returns the text to say."""
     b = conn.board
+    if getattr(b, "lesson", None):  # a lesson's sum is solved: the board closes and the lesson goes on
+        conn.board = None
+        await conn.send({"type": "board_close", "reason": "lesson"})
+        read, correct = b.lesson_result or (b.problem.expected if b.problem else None, False)
+        out = await asyncio.to_thread(_run_teacher, conn.session_id, "board_answered", b.lesson, read, correct)
+        await deliver(conn, out, b.language)
+        return ""
     if b.finished:
         text = b.summary_text()
         await conn.send({"type": "board_close", "reason": "finished",
@@ -901,6 +950,9 @@ async def _board_next(conn, msg):
 async def _board_close(conn, reason):
     b, conn.board = conn.board, None
     if not b:
+        return
+    if getattr(b, "lesson", None):  # the lesson's question stays: the child can still say the answer
+        await conn.send({"type": "board_close", "reason": reason})
         return
     await conn.send({"type": "board_close", "reason": reason,
                      "summary": {"correct": b.correct, "total": b.done, "level": b.level}})

@@ -110,6 +110,7 @@ def structure(pages, title_hint=""):
         nonlocal chapter
         if chapter is None:
             chapter = _new_section("chapter", title_hint or "Chapter 1", page)
+            chapter["auto"] = True  # made for text before the first heading
             chapters.append(chapter)
         return chapter
 
@@ -184,7 +185,17 @@ def structure(pages, title_hint=""):
                         term = m.group(1).strip()
                         if not any(d["term"].lower() == term.lower() for d in sec["definitions"]):
                             sec["definitions"].append({"term": term, "meaning": sent.strip(), **src})
+    # a title page before the first chapter ("Mathematics", "Grade 2") is not a lesson of its own
+    if len(chapters) > 1 and chapters[0].get("auto") and _front_matter(chapters[0]):
+        chapters.pop(0)
     return {"meta": meta, "chapters": chapters}
+
+
+def _front_matter(sec):
+    """Only a few title-page words: no topics, questions, examples, activities, objectives or definitions."""
+    if sec["children"] or any(sec[k] for k in ("questions", "examples", "activities", "objectives", "definitions")):
+        return False
+    return sum(len(l.split()) for _, l in sec["lines"]) <= 30
 
 
 def section_text(sec):
