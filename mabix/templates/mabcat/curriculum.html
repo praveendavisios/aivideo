@@ -20,6 +20,11 @@
     <div class="actions"><label class="subtle" for="ovKid">Progress of</label><select id="ovKid" style="width:auto"><option value="">(no child)</option></select></div></div>
   <div class="card-body stack"><div class="grid grid-4 stats" id="ovStats"></div><div id="ovBody"></div></div>
 </section>
+<section class="card hidden" id="verCard" style="margin-top:18px">
+  <div class="card-head"><h2>Reading &amp; versions</h2><span class="subtle" id="verSub"></span>
+    <div class="actions"><button class="btn sm" id="reindexBtn" title="Read every file again as a new version — lessons keep their ids, students keep their progress">{{ icon('refresh', 'sm') }} Read again</button></div></div>
+  <div class="card-body stack"><div id="verDocs"></div><div class="table-wrap"><table class="table"><thead><tr><th>Version</th><th>Why</th><th>Status</th><th>Lessons</th><th>Chunks</th><th>Retrieval check</th><th>When</th></tr></thead><tbody id="verList"></tbody></table></div></div>
+</section>
 <div class="grid grid-3" style="margin-top:18px">
   <section class="card"><div class="card-head"><h2>Structure</h2><span class="subtle" id="curTitle"></span></div>
     <div class="card-body" id="tree"><p class="subtle">Choose a curriculum above.</p></div></section>
@@ -50,6 +55,8 @@
   .pv-step mark{background:#fff1a8;color:inherit;border-radius:3px;padding:0 2px}
   .pv-kind{align-self:flex-start;font-size:12px;font-weight:700;padding:2px 9px;border-radius:99px;background:var(--brand-soft);color:var(--brand-ink)}
   .pv-kind.k-find{background:#fde9f3;color:#b0236b}.pv-kind.k-draw{background:#fff1d6;color:#9a5b00}
+  .doc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
+  .doc-row .progress{width:120px}.doc-row .grow{flex:1;min-width:200px}
 </style>
 {% endblock %}
 {% block scripts %}<script src="/console/pictures.js"></script><script>
@@ -61,19 +68,68 @@
     recap: '⭐ Remember', find: '🔍 Find it (tap)', draw: '🖍️ Draw it', done: '🎉 Well done' };
   const PERSONA_NOTE = { storyteller: 'tells it as a story', friendly: 'explains it simply and cheerfully', math: 'goes step by step with small numbers',
     science: 'connects it to things the child can see and try', language: 'models the right sentences', coding: 'uses puzzles and robot examples' };
-  const ST = { ready: 'good', failed: 'bad', processing: 'warn live', pending: 'warn' };
+  const ST = { ready: 'good', failed: 'bad', processing: 'warn live', pending: 'warn', empty: '' };
+  const STAGE = { queued: 'waiting', extracting: 'reading text', ocr: 'reading scans', structuring: 'finding chapters',
+    chunking: 'cutting into pieces', embedding: 'indexing', validating: 'checking search', done: 'done', failed: 'failed' };
+  const WHY = { upload: 'First upload', add_documents: 'Files added', reindex: 'Read again', retry: 'Retry', replace: 'File replaced', delete_document: 'File deleted' };
   const badge = (s) => `<span class="badge ${ST[s] || ''}"><span class="dot"></span>${esc(s)}</span>`;
 
   async function loadList() {
     const [curs] = await Promise.all([mc.api('/curricula'), mc.centers().then((c) => { centers = c; })]);
     $('#curList').innerHTML = curs.length ? curs.map((c) => `<tr class="expandable" data-cur="${c.id}">
       <td><b>${esc(c.title)}</b><div class="subtle">${esc(c.subject || 'subject ?')} · grade ${esc(c.grade || '?')} · ${esc(c.language)} · ${esc(mc.centerName(centers, c.center_id))}</div>
-        ${c.documents.map((d) => `<div class="subtle">${ui.icon('book', 'sm')} ${esc(d.filename)} · ${d.pages || 0} p. ${d.method ? '· ' + esc(d.method) : ''} ${badge(d.status)}${d.error ? ' <span style="color:var(--bad)">' + esc(d.error) + '</span>' : ''}</div>`).join('')}</td>
+        ${c.documents.map((d) => `<div class="subtle">${ui.icon('book', 'sm')} ${esc(d.filename)} · ${d.pages || 0} p. ${d.method ? '· ' + esc(d.method) : ''} ${badge(d.status)}${d.status === 'processing' ? ` ${esc(STAGE[d.stage] || d.stage || '')} ${d.progress || 0}%` : ''}${d.error ? ' <span style="color:var(--bad)">' + esc(d.error) + '</span>' : ''}</div>`).join('')}
+        ${c.version ? `<div class="subtle">version ${c.version}${c.board ? ' · ' + esc(c.board) : ''}</div>` : ''}</td>
       <td style="width:1%">${badge(c.status)}</td>
       <td style="width:1%;white-space:nowrap"><button class="btn ghost sm" data-add="${c.id}" title="Add documents">${ui.icon('plus', 'sm')}</button>
         <button class="btn ghost sm danger" data-del="${c.id}" title="Delete">${ui.icon('trash', 'sm')}</button></td></tr>`).join('')
       : `<tr><td>${ui.empty('book', 'No curricula yet', 'Upload a syllabus, textbook chapter, worksheet or scanned pages — Mab Cat learns from it.', '<button class="btn primary" onclick="document.getElementById(\'uploadBtn\').click()">Upload curriculum</button>')}</td></tr>`;
-    if (curs.some((c) => c.status === 'processing')) setTimeout(loadList, 2500);
+    if (curs.some((c) => c.status === 'processing' || c.busy)) setTimeout(loadList, 2500);
+    if (curId && curs.some((c) => c.id === curId)) loadVersions();
+  }
+
+  /* ---------- reading progress, files and versions of the open curriculum ---------- */
+  let verTimer = 0;
+  async function loadVersions() {
+    if (!curId) return;
+    const id = curId;
+    const [st, vs] = await Promise.all([mc.api(`/curricula/${id}/status`), mc.api(`/curricula/${id}/versions`)]);
+    if (id !== curId) return;
+    $('#verCard').classList.remove('hidden');
+    $('#verSub').textContent = `${st.chunks} pieces indexed${st.version ? ' · version ' + st.version : ''}`;
+    $('#reindexBtn').disabled = st.busy;
+    $('#verDocs').innerHTML = st.documents.map((d) => `<div class="doc-row">${ui.icon('book', 'sm')}
+      <div class="grow"><b>${esc(d.filename)}</b> <span class="subtle">${d.pages || 0} p.${d.method ? ' · ' + esc(d.method) : ''}${d.version ? ' · v' + d.version : ''}</span>
+        ${d.error ? `<div style="color:var(--bad)">${esc(d.error)}</div>` : ''}</div>
+      ${badge(d.status)}
+      ${['processing', 'pending'].includes(d.status) ? `<div class="progress"><i style="width:${d.progress || 0}%"></i></div><span class="subtle">${esc(STAGE[d.stage] || d.stage || '')}</span>` : ''}
+      ${d.status === 'failed' ? `<button class="btn sm" data-retry="${d.id}">${ui.icon('refresh', 'sm')} Retry</button>` : ''}
+      <button class="btn ghost sm" data-replace="${d.id}" title="Upload a new edition of this file">${ui.icon('upload', 'sm')} Replace</button>
+      <button class="btn ghost sm danger" data-deldoc="${d.id}" data-name="${esc(d.filename)}" title="Remove this file">${ui.icon('trash', 'sm')}</button></div>`).join('')
+      || '<p class="subtle">No files.</p>';
+    $('#verList').innerHTML = vs.map((v) => {
+      const s = v.stats || {}, val = v.validation || {};
+      const lessons = [s.nodes_added ? `+${s.nodes_added} new` : '', s.nodes_kept ? `${s.nodes_kept} kept` : '', s.archived ? `${s.archived} archived` : '', s.deleted ? `${s.deleted} removed` : ''].filter(Boolean).join(' · ') || '—';
+      const check = val.checked ? `<span class="badge ${val.hit_rate >= 0.8 ? 'good' : val.hit_rate >= 0.5 ? 'warn' : 'bad'}"><span class="dot"></span>${val.found}/${val.checked} lessons found</span>${(val.missed || []).length ? `<div class="subtle">not found: ${val.missed.map(esc).join(', ')}</div>` : ''}` : '<span class="subtle">—</span>';
+      return `<tr><td>v${v.version}</td><td>${esc(WHY[v.reason] || v.reason)}</td><td>${badge(v.status === 'building' ? 'processing' : v.status)}${v.error ? `<div class="subtle" style="color:var(--bad)">${esc(v.error.slice(0, 160))}</div>` : ''}</td>
+        <td>${lessons}</td><td>${s.chunks ?? '—'}</td><td>${check}</td><td class="subtle">${esc(String(v.created_at || '').replace('T', ' ').slice(0, 16))}</td></tr>`;
+    }).join('') || '<tr><td colspan="7" class="subtle">No versions yet.</td></tr>';
+    clearTimeout(verTimer);
+    if (st.busy || st.status === 'processing') verTimer = setTimeout(() => mc.guard(loadVersions), 2000);
+  }
+
+  function replaceDialog(docId) {
+    const m = ui.modal({ title: 'Replace file', body: `<div class="stack"><p class="subtle">The new edition is read as a new version. Lessons that are still in it keep their place, plans and students' progress; lessons that are gone are kept for students' history but no longer taught.</p>
+      <label class="dropzone" for="r-file" style="padding:22px"><b>Choose the new file</b><input type="file" id="r-file" class="sr-only" accept=".pdf,.docx,.pptx,.txt,.md,.json,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label><div id="r-name" class="subtle"></div></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="r-go">Replace & read</button>' });
+    $('#r-file', m.el).onchange = (e) => { $('#r-name', m.el).textContent = e.target.files[0] ? e.target.files[0].name : ''; };
+    $('#r-go', m.el).onclick = (e) => mc.guard(async () => {
+      const f = $('#r-file', m.el).files[0];
+      if (!f) throw new Error('Choose a file');
+      const fd = new FormData(); fd.append('file', f);
+      const r = await mc.api(`/curricula/${curId}/documents/${docId}`, { method: 'PUT', body: fd });
+      m.close(); ui.toast(r.unchanged ? 'That is the same file — nothing to read again' : 'Reading the new edition…'); loadList(); loadVersions();
+    }, e.currentTarget, 'Uploading…');
   }
 
   function uploadDialog(addTo) {
@@ -83,9 +139,10 @@
         <div class="field"><label for="u-subject">Subject</label><input type="text" id="u-subject" placeholder="auto-detect"></div>
         <div class="field"><label for="u-grade">Grade</label><input type="text" id="u-grade" placeholder="auto"></div>
         <div class="field"><label for="u-lang">Language</label><select id="u-lang"><option value="en">English</option><option value="ml">Malayalam</option><option value="hi">Hindi</option><option value="ta">Tamil</option><option value="kn">Kannada</option><option value="te">Telugu</option></select></div>
+        <div class="field"><label for="u-board">Board</label><input type="text" id="u-board" placeholder="CBSE, Kerala SCERT…"></div>
         <div class="field"><label for="u-center">Center</label><select id="u-center">${mc.opts(centers.map((c) => ({ id: c.id, label: c.name })), '', '(my center)')}</select></div></div>`}
-      <label class="dropzone" for="u-files" style="padding:22px"><b>Choose files</b><p class="subtle">PDF, DOCX, PPTX, TXT, images and scanned pages (OCR) · up to 20 files</p>
-        <input type="file" id="u-files" multiple class="sr-only" accept=".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label>
+      <label class="dropzone" for="u-files" style="padding:22px"><b>Choose files</b><p class="subtle">PDF, DOCX, PPTX, TXT, JSON, images and scanned pages (OCR, English and Malayalam) · up to 20 files</p>
+        <input type="file" id="u-files" multiple class="sr-only" accept=".pdf,.docx,.pptx,.txt,.md,.json,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label>
       <div id="u-list" class="subtle"></div></div>`,
       footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="u-go">Upload & analyse</button>' });
     $('#u-files', m.el).onchange = (e) => { $('#u-list', m.el).textContent = [...e.target.files].map((f) => f.name).join(', '); };
@@ -97,6 +154,7 @@
         if (!$('#u-title', m.el).value.trim()) throw new Error('Enter a title');
         fd.append('title', $('#u-title', m.el).value.trim()); fd.append('subject', $('#u-subject', m.el).value);
         fd.append('grade', $('#u-grade', m.el).value); fd.append('language', $('#u-lang', m.el).value);
+        fd.append('board', $('#u-board', m.el).value.trim());
         if ($('#u-center', m.el).value) fd.append('center_id', $('#u-center', m.el).value);
       }
       [...files].forEach((f) => fd.append('files', f));
@@ -107,6 +165,7 @@
 
   async function openCur(id) {
     curId = id; $('#searchQ').disabled = false;
+    loadVersions().catch((e) => ui.toast(e.message, 'bad'));
     const c = await mc.api('/curricula/' + id);
     $('#curTitle').textContent = c.title;
     const render = (nodes) => `<ul class="tree">${nodes.map((n) => `<li><span class="tn" data-node="${n.id}">${esc(n.title)}</span>
@@ -288,11 +347,28 @@
     const del = e.target.closest('[data-del]');
     if (del) { e.stopPropagation();
       if (await ui.confirmDialog({ title: 'Delete curriculum?', message: 'Its documents, structure, lesson plans and materials are removed.', confirmText: 'Delete', danger: true }))
-        mc.guard(async () => { await mc.api('/curricula/' + del.dataset.del, { method: 'DELETE' }); ui.toast('Curriculum deleted'); loadList(); });
+        mc.guard(async () => {
+          try { await mc.api('/curricula/' + del.dataset.del, { method: 'DELETE' }); }
+          catch (err) {
+            if (err.status !== 409 || !err.data || err.data.students_with_progress === undefined) throw err;
+            if (!await ui.confirmDialog({ title: 'Students are learning this', message: err.message + ' Delete it anyway?', confirmText: 'Delete with their progress', danger: true })) return;
+            await mc.api('/curricula/' + del.dataset.del + '?force=true', { method: 'DELETE' });
+          }
+          if (del.dataset.del === curId) { curId = null; $('#verCard').classList.add('hidden'); }
+          ui.toast('Curriculum deleted'); loadList();
+        });
       return; }
     const row = e.target.closest('[data-cur]'); if (row) mc.guard(() => openCur(row.dataset.cur));
   });
   $('#ovKid').onchange = () => mc.guard(loadOverview);
+  $('#reindexBtn').onclick = (e) => mc.guard(async () => { await mc.api(`/curricula/${curId}/index`, { method: 'POST' }); ui.toast('Reading every file again as a new version'); loadList(); loadVersions(); }, e.currentTarget, 'Starting…');
+  $('#verDocs').addEventListener('click', async (e) => {
+    const retry = e.target.closest('[data-retry]'), rep = e.target.closest('[data-replace]'), del = e.target.closest('[data-deldoc]');
+    if (retry) mc.guard(async () => { await mc.api(`/curricula/${curId}/index?document_id=${retry.dataset.retry}`, { method: 'POST' }); ui.toast('Reading it again'); loadList(); loadVersions(); }, retry, '…');
+    else if (rep) replaceDialog(rep.dataset.replace);
+    else if (del && await ui.confirmDialog({ title: 'Remove ' + del.dataset.name + '?', message: 'Its pieces leave the search. Lessons from it that students have learned (or that have plans) are kept for their history but no longer taught; the rest are removed.', confirmText: 'Remove file', danger: true }))
+      mc.guard(async () => { const r = await mc.api(`/curricula/${curId}/documents/${del.dataset.deldoc}`, { method: 'DELETE' }); ui.toast(`File removed · ${r.removed.archived} lesson(s) kept for history, ${r.removed.deleted} removed`); loadList(); openCur(curId); });
+  });
   $('#ovBody').addEventListener('click', (e) => {
     const b = e.target.closest('[data-preview]'); if (!b) return;
     document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on'));

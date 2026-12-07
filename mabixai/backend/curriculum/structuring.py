@@ -96,8 +96,8 @@ def merge_wrapped(text):
 
 
 def _new_section(level, title, page):
-    return {"level": level, "title": title[:290], "page": page, "lines": [], "objectives": [], "definitions": [],
-            "examples": [], "activities": [], "questions": [], "children": []}
+    return {"level": level, "title": title[:290], "page": page, "lines": [], "units": [], "objectives": [],
+            "definitions": [], "examples": [], "activities": [], "questions": [], "children": []}
 
 
 def structure(pages, title_hint=""):
@@ -141,28 +141,40 @@ def structure(pages, title_hint=""):
             key = next((k for k, rx in SECTION_KEYS.items() if rx.match(text)), None)
             if key and len(text.split()) <= 8 and not text.endswith("?"):
                 mode = key
-                rest = re.split(r"[:\-–]", text, maxsplit=1)
-                text = rest[1].strip() if len(rest) > 1 and key != "examples" else ""
+                if key == "examples":  # "Example 1: Find 23 + 45." is the example itself, not only a label
+                    keep = re.sub(r"^(examples?\s*\d*|for example|e\.g\.)\s*[:.\-–]?\s*", "", text, flags=re.I)
+                    text = text if keep and not re.fullmatch(r"\d+[:.]?", keep) else ""
+                else:
+                    rest = re.split(r"[:\-–]", text, maxsplit=1)
+                    text = rest[1].strip() if len(rest) > 1 else ""
                 if not text:
                     continue
             src = {"page": page}
             sec["lines"].append((page, line))
+            unit = {"page": page, "text": line, "kind": "text", "mode": mode}  # for the semantic chunker
+            sec["units"].append(unit)
             am = ANSWER_RE.match(text)
             if am and last_q is not None:
                 last_q["answer"] = am.group(2).strip()
+                unit["kind"] = "answer"
                 continue
             if text.endswith("?") and len(text) > 8:
                 last_q = {"question": text, "answer": "", **src}
                 sec["questions"].append(last_q)
+                unit["kind"] = "question"
                 continue
             if mode == "objectives":
                 sec["objectives"].append(text)
+                unit["kind"] = "objective"
             elif mode == "activities":
                 sec["activities"].append({"text": text, **src})
+                unit["kind"] = "activity"
             elif mode == "examples" or re.match(r"^(for example|example|e\.g\.)", text, re.I):
                 sec["examples"].append({"text": re.sub(r"^(for example|example\s*\d*|e\.g\.)\s*[:,.\-]?\s*", "", text, flags=re.I) or text, **src})
+                unit["kind"] = "example"
             elif mode == "definitions":
                 m = COLON_DEF_RE.match(text) or DEF_RE.match(text)
+                unit["kind"] = "definition"
                 if m:
                     sec["definitions"].append({"term": m.group(1).strip(), "meaning": m.group(2).strip(), **src})
             else:
@@ -194,4 +206,109 @@ def chunk_section(sec, words=120, overlap=30):
         out.append({"page": buf_page or sec["page"], "text": " ".join(buf)})
     if out:
         out[0]["text"] = f"{sec['title']}: {out[0]['text']}"
+    return out
+
+
+# ---------------------------------------------------------------- semantic chunks
+CHUNK_WORDS = 160          # explanation text is packed up to about this many words, at line/sentence ends
+EXAMPLE_MAX_WORDS = 480    # a worked example longer than this starts a new chunk at its next line
+CONTENT_TYPES = ("explanation", "definition", "example", "exercise", "question", "activity", "objective")
+FORMULA_RE = re.compile(r"[=±×÷√∑∫≤≥≠^]|\d\s*[-+*/]\s*\d|\b(?:sin|cos|tan|log)\b")
+NEW_EXAMPLE_RE = re.compile(r"^\W*(for example|example\b|e\.g\.|illustration\b|solved example)", re.I)
+HARD_Q_RE = re.compile(r"\b(prove|justify|analy[sz]e|evaluate|compare|differentiate|derive|calculate|solve)\b", re.I)
+MID_Q_RE = re.compile(r"\b(why|how|explain|describe|difference|find|give reasons?|what happens)\b", re.I)
+
+
+def script_language(text, default="en"):
+    """The language of a chunk by its letters (Malayalam, Hindi, Tamil, Kannada, Telugu script, else Latin)."""
+    from ..speech.language.code_switching import char_lang
+    counts = {}
+    for ch in text or "":
+        lang = char_lang(ch)
+        if lang:
+            counts[lang] = counts.get(lang, 0) + 1
+    if not counts:
+        return default
+    indic = max((l for l in counts if l != "en"), key=counts.get, default=None)
+    if indic and counts[indic] >= 0.25 * sum(counts.values()):  # an English term in a Malayalam book is still Malayalam
+        return indic
+    return max(counts, key=counts.get)
+
+
+def difficulty(content_type, text):
+    """1 easy · 2 medium · 3 hard — a rough guide for picking practice, not a grade."""
+    if content_type in ("objective", "definition"):
+        return 1
+    if content_type in ("question", "exercise"):
+        return 3 if HARD_Q_RE.search(text) else 2 if MID_Q_RE.search(text) else 1
+    if content_type in ("example", "activity"):
+        return 2
+    sents = [x for x in re.split(r"(?<=[.!?])\s+", text) if x.strip()]
+    avg = sum(len(x.split()) for x in sents) / max(len(sents), 1)
+    return 3 if avg > 22 else 2 if avg > 14 else 1
+
+
+def _split_long_line(line, limit):
+    """A very long line split only between sentences; a line with a formula is never split."""
+    if len(line.split()) <= limit or FORMULA_RE.search(line):
+        return [line]
+    out, cur = [], []
+    for sent in re.split(r"(?<=[.!?])\s+", line):
+        if cur and len(" ".join(cur + [sent]).split()) > limit:
+            out.append(" ".join(cur))
+            cur = []
+        cur.append(sent)
+    if cur:
+        out.append(" ".join(cur))
+    return out
+
+
+def semantic_chunks(sec, words=CHUNK_WORDS):
+    """Chunks that keep meaning together: a question with its answer, a worked example with its steps and
+    solution, a formula line whole, the objectives together, definitions and explanation text packed at line
+    or sentence ends. Each: {"page", "pages", "text", "content_type", "difficulty"}; the text starts with the
+    section title (so a chunk found on its own still says what it is about)."""
+    groups = []  # [kind, mode, [units]]
+
+    def add(kind, unit, mode=None):
+        groups.append([kind, mode, [unit]])
+
+    for u in sec.get("units") or [{"page": p, "text": l, "kind": "text", "mode": None} for p, l in sec["lines"]]:
+        kind = u["kind"]
+        last = groups[-1] if groups else None
+        n_last = sum(len(x["text"].split()) for x in last[2]) if last else 0
+        if kind == "answer" and last and last[0] == "question":
+            last[2].append(u)
+        elif kind == "question":
+            add("question", u, u.get("mode"))
+        elif kind == "example":
+            if last and last[0] == "example" and not NEW_EXAMPLE_RE.match(_strip_bullet(u["text"])) \
+                    and n_last < EXAMPLE_MAX_WORDS:
+                last[2].append(u)
+            else:
+                add("example", u)
+        elif kind == "objective" and last and last[0] == "objective":
+            last[2].append(u)
+        elif kind in ("definition", "activity", "text", "answer"):
+            kind = "text" if kind == "answer" else kind
+            n_u = len(u["text"].split())
+            if last and last[0] == kind and n_last + n_u <= words:
+                last[2].append(u)
+            elif n_u > words:
+                for part in _split_long_line(u["text"], words):
+                    add(kind, {**u, "text": part})
+            else:
+                add(kind, u)
+        else:
+            add(kind, u)
+    out = []
+    title = sec["title"]
+    for kind, mode, units in groups:
+        body = "\n".join(x["text"] for x in units).strip()
+        if not body:
+            continue
+        ctype = {"text": "explanation", "question": "exercise" if mode == "questions" else "question"}.get(kind, kind)
+        pages = sorted({x["page"] for x in units})
+        out.append({"page": units[0]["page"], "pages": pages, "text": f"{title}: {body}", "content_type": ctype,
+                    "difficulty": difficulty(ctype, body)})
     return out

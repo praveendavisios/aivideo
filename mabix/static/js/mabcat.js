@@ -12,7 +12,10 @@ window.mc = (() => {
     const data = ct.includes('json') ? await r.json() : await r.blob();
     if (!r.ok) {
       const d = data && data.detail;
-      throw new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map((x) => `${(x.loc || []).slice(-1)[0]}: ${x.msg}`).join('; ') : `Request failed (${r.status})`);
+      const err = new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map((x) => `${(x.loc || []).slice(-1)[0]}: ${x.msg}`).join('; ')
+        : d && d.message ? d.message : `Request failed (${r.status})`);
+      err.status = r.status; err.data = d;  // e.g. 409 with the numbers behind it
+      throw err;
     }
     return data;
   }

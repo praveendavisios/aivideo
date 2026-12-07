@@ -33,8 +33,8 @@ class Settings:
 
     # Uploads
     MAX_DOC_MB = _int("MABCAT_MAX_DOC_MB", 50)
-    DOC_EXT = {"pdf", "docx", "pptx", "txt", "md", "png", "jpg", "jpeg", "webp", "tif", "tiff"}
-    OCR_LANGS = (os.environ.get("MABCAT_OCR_LANGS") or "eng")  # e.g. "eng+mal+hin" when tesseract packs installed
+    DOC_EXT = {"pdf", "docx", "pptx", "txt", "md", "json", "png", "jpg", "jpeg", "webp", "tif", "tiff"}
+    OCR_LANGS = (os.environ.get("MABCAT_OCR_LANGS") or "eng")  # set: exactly these; unset: every installed pack of eng/mal/hin/tam/kan/tel
 
     # LLM reasoning: ollama | openai | gemini | none
     LLM_PROVIDER = (os.environ.get("MABCAT_LLM_PROVIDER") or "ollama")

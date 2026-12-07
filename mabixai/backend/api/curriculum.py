@@ -8,15 +8,15 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import languages
 from ..config import settings
 from ..curriculum import extraction, lesson_planner, materials, rag, service
 from ..db import get_db, utcnow
-from ..models import (Assignment, AuditLog, Curriculum, CurriculumNode, Document, LessonPlan, Material, Progress,
-                      Student, User)
+from ..models import (Assignment, AuditLog, Chunk, Curriculum, CurriculumNode, CurriculumVersion, Document, LessonPlan,
+                      Material, Progress, Student, User)
 from ..security import audit, current_user, get_student_for, require, visible_student_ids
 from ..teaching import lesson_board, llm, pictures, scenes
 from ..teaching.personas import PERSONAS, persona_for_subject
@@ -27,12 +27,29 @@ UPLOAD_DIR = os.path.join(settings.DATA_DIR, "documents")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
+def _doc_out(d):
+    return {"id": d.id, "filename": d.filename, "kind": d.kind, "pages": d.pages, "status": d.status,
+            "method": d.method, "error": d.error, "stage": d.stage, "progress": d.progress, "version": d.version,
+            "checksum": d.checksum}
+
+
 def _cur_out(c):
     return {"id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade, "language": c.language,
-            "status": c.status, "error": c.error, "created_at": c.created_at, "center_id": c.center_id,
-            "owner_id": c.owner_id,
-            "documents": [{"id": d.id, "filename": d.filename, "kind": d.kind, "pages": d.pages, "status": d.status,
-                           "method": d.method, "error": d.error} for d in c.documents]}
+            "board": c.board, "status": c.status, "error": c.error, "created_at": c.created_at, "center_id": c.center_id,
+            "owner_id": c.owner_id, "version": c.version, "busy": service.busy(c.id),
+            "documents": [_doc_out(d) for d in c.documents]}
+
+
+def _version_out(v):
+    return {"version": v.version, "reason": v.reason, "status": v.status, "created_at": v.created_at,
+            "finished_at": v.finished_at, "created_by": v.created_by, "stats": v.stats or {},
+            "validation": v.validation or {}, "error": v.error,
+            "documents": [{k: d.get(k) for k in ("id", "filename", "checksum", "status")} for d in v.documents or []]}
+
+
+def _not_busy(c):
+    if service.busy(c.id) or any(d.status == "processing" for d in c.documents):
+        raise HTTPException(409, "This curriculum is being read right now — try again when it is ready")
 
 
 def readable_curricula(db, user):
@@ -89,38 +106,145 @@ async def _save_upload(f: UploadFile, cur_id):
     return path, ext, safe
 
 
+def _remove_files(paths):
+    for p in set(paths):
+        if p and os.path.isfile(p) and os.path.realpath(p).startswith(os.path.realpath(UPLOAD_DIR) + os.sep):
+            os.remove(p)
+
+
+def _file_history(db, cid, doc_id=None):
+    """Every stored file of the curriculum (or one document), including earlier versions of replaced files."""
+    paths = []
+    for v in db.scalars(select(CurriculumVersion).where(CurriculumVersion.curriculum_id == cid)):
+        paths += [d.get("path") for d in v.documents or [] if doc_id is None or d.get("id") == doc_id]
+    return paths
+
+
 @router.post("/curricula", tags=["curriculum"])
 async def upload_curriculum(title: str = Form(...), subject: str = Form(""), grade: str = Form(""),
-                            language: str = Form("en"), center_id: str | None = Form(None), files: list[UploadFile] = File(...),
+                            language: str = Form("en"), center_id: str | None = Form(None), board: str = Form(""),
+                            files: list[UploadFile] = File(...),
                             db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
-    """Upload one or more documents (PDF, DOCX, PPTX, TXT, images). Processing runs in the background."""
+    """Upload one or more documents (PDF, DOCX, PPTX, TXT, MD, JSON, images). Processing runs in the background
+    as version 1; follow it with GET /curricula/{id}/status."""
+    if center_id and user.role != "admin" and center_id != user.center_id:
+        raise HTTPException(403, "You can only upload to your own center")
     c = Curriculum(owner_id=user.id, title=title[:200], subject=subject[:100], grade=grade[:20], language=language[:10],
-                   center_id=center_id or user.center_id)
+                   center_id=center_id or user.center_id, board=board[:60] or None)
     db.add(c)
     db.flush()
     for f in files[:20]:
         path, ext, name = await _save_upload(f, c.id)
-        db.add(Document(curriculum_id=c.id, filename=name, kind=ext, path=path))
+        db.add(Document(curriculum_id=c.id, filename=name, kind=ext, path=path, checksum=service.checksum(path),
+                        stage="queued", progress=0))
     audit(db, user.id, "curriculum.upload", c.id, files=len(files))
     db.commit()
-    service.process_async(c.id)
+    service.process_async(c.id, reason="upload", user_id=user.id)
     return _cur_out(c)
 
 
 @router.post("/curricula/{cid}/documents", tags=["curriculum"])
 async def add_documents(cid: str, files: list[UploadFile] = File(...), db: Session = Depends(get_db), user=Depends(current_user)):
     c = get_curriculum(db, user, cid, write=True)
+    _not_busy(c)
     ids = []
     for f in files[:20]:
         path, ext, name = await _save_upload(f, c.id)
-        d = Document(curriculum_id=c.id, filename=name, kind=ext, path=path)
+        d = Document(curriculum_id=c.id, filename=name, kind=ext, path=path, checksum=service.checksum(path),
+                     stage="queued", progress=0)
         db.add(d)
         db.flush()
         ids.append(d.id)
     c.status = "processing"
+    audit(db, user.id, "curriculum.add_documents", c.id, files=len(ids))
     db.commit()
-    service.process_async(c.id, ids)
+    service.process_async(c.id, ids, reason="add_documents", user_id=user.id)
     return _cur_out(c)
+
+
+@router.put("/curricula/{cid}/documents/{doc_id}", tags=["curriculum"])
+async def replace_document(cid: str, doc_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                           user=Depends(current_user)):
+    """A new edition of one file: read again as a new version. Lessons whose chapter/topic is still there keep
+    their ids (students' progress and approved plans stay); the earlier file is kept with the earlier version."""
+    c = get_curriculum(db, user, cid, write=True)
+    d = db.get(Document, doc_id)
+    if not d or d.curriculum_id != c.id:
+        raise HTTPException(404, "Document not found")
+    _not_busy(c)
+    path, ext, name = await _save_upload(file, c.id)
+    digest = service.checksum(path)
+    if digest == d.checksum and d.status == "ready":
+        os.remove(path)
+        return _cur_out(c) | {"unchanged": True}
+    d.filename, d.kind, d.path, d.checksum = name, ext, path, digest
+    d.status, d.stage, d.progress, d.error = "pending", "queued", 0, None
+    c.status = "processing"
+    audit(db, user.id, "curriculum.replace_document", c.id, document=d.id, filename=name)
+    db.commit()
+    service.process_async(c.id, [d.id], reason="replace", user_id=user.id, force=True)
+    return _cur_out(c)
+
+
+@router.delete("/curricula/{cid}/documents/{doc_id}", tags=["curriculum"])
+def delete_document(cid: str, doc_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Take one file out of the curriculum. Its lessons that students have progress on (or that have plans or
+    assignments) are archived — kept for their history, no longer taught — the rest are deleted."""
+    c = get_curriculum(db, user, cid, write=True)
+    d = db.get(Document, doc_id)
+    if not d or d.curriculum_id != c.id:
+        raise HTTPException(404, "Document not found")
+    _not_busy(c)
+    files = _file_history(db, c.id, d.id) + [d.path]
+    v = service.remove_document(db, c, d, user.id)
+    audit(db, user.id, "curriculum.delete_document", c.id, document=doc_id, version=v.version, **v.stats)
+    db.commit()
+    _remove_files(files)
+    db.refresh(c)
+    return _cur_out(c) | {"removed": v.stats}
+
+
+@router.post("/curricula/{cid}/index", tags=["curriculum"])
+def reindex(cid: str, document_id: str | None = None, failed_only: bool = False, db: Session = Depends(get_db),
+            user=Depends(current_user)):
+    """Read the curriculum's files again as a new version (all of them, one document, or only the ones that
+    failed: a retry). Lesson ids are kept wherever the chapter/topic is still there."""
+    c = get_curriculum(db, user, cid, write=True)
+    _not_busy(c)
+    docs = [d for d in c.documents if (document_id is None or d.id == document_id)
+            and (not failed_only or d.status == "failed")]
+    if document_id and not docs:
+        raise HTTPException(404, "Document not found")
+    if not docs:
+        raise HTTPException(400, "Nothing to read again" + (" — no file failed" if failed_only else ""))
+    for d in docs:
+        d.status, d.stage, d.progress = "pending", "queued", 0
+    c.status = "processing"
+    audit(db, user.id, "curriculum.reindex", c.id, documents=len(docs), retry=failed_only)
+    db.commit()
+    service.process_async(c.id, [d.id for d in docs], reason="retry" if failed_only else "reindex", user_id=user.id,
+                          force=True)
+    return _cur_out(c)
+
+
+@router.get("/curricula/{cid}/status", tags=["curriculum"])
+def curriculum_status(cid: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Reading progress: each file's stage (queued, extracting, structuring, chunking, embedding, done or
+    failed) and percent, errors, and the latest version with its retrieval check."""
+    c = get_curriculum(db, user, cid)
+    last = db.scalar(select(CurriculumVersion).where(CurriculumVersion.curriculum_id == c.id)
+                     .order_by(CurriculumVersion.version.desc()))
+    chunks = db.scalar(select(func.count()).select_from(Chunk).where(Chunk.curriculum_id == c.id))
+    return {"id": c.id, "status": c.status, "error": c.error, "busy": service.busy(c.id), "version": c.version,
+            "chunks": chunks, "documents": [_doc_out(d) for d in c.documents],
+            "latest": _version_out(last) if last else None}
+
+
+@router.get("/curricula/{cid}/versions", tags=["curriculum"])
+def curriculum_versions(cid: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    c = get_curriculum(db, user, cid)
+    return [_version_out(v) for v in db.scalars(select(CurriculumVersion).where(CurriculumVersion.curriculum_id == c.id)
+                                                .order_by(CurriculumVersion.version.desc()))]
 
 
 @router.get("/curricula", tags=["curriculum"])
@@ -137,14 +261,25 @@ def curriculum_detail(cid: str, db: Session = Depends(get_db), user=Depends(curr
 
 
 @router.delete("/curricula/{cid}", tags=["curriculum"])
-def delete_curriculum(cid: str, db: Session = Depends(get_db), user=Depends(current_user)):
+def delete_curriculum(cid: str, force: bool = False, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Delete a curriculum, its files and its lessons. When students are learning it (assigned, or with
+    progress on its lessons) this answers 409 with the numbers, and needs force=true: their progress on it is
+    deleted too."""
     c = get_curriculum(db, user, cid, write=True)
-    for d in c.documents:
-        if os.path.exists(d.path):
-            os.remove(d.path)
+    _not_busy(c)
+    node_ids = select(CurriculumNode.id).where(CurriculumNode.curriculum_id == c.id)
+    learners = db.scalar(select(func.count(func.distinct(Progress.student_id))).where(Progress.node_id.in_(node_ids))) or 0
+    assigned = db.scalar(select(func.count()).select_from(Assignment).where(Assignment.curriculum_id == c.id, in_force())) or 0
+    if (learners or assigned) and not force:
+        raise HTTPException(409, {"message": f"{learners} student(s) have progress on this curriculum and it is "
+                                             f"assigned {assigned} time(s). Deleting it deletes their progress on it.",
+                                  "students_with_progress": learners, "assignments": assigned})
+    files = _file_history(db, c.id) + [d.path for d in c.documents]
     db.delete(c)
-    audit(db, user.id, "curriculum.delete", cid)
+    audit(db, user.id, "curriculum.delete", cid, students_with_progress=learners, assignments=assigned, forced=force)
     db.commit()
+    _remove_files(files)
+    service.rag.invalidate(cid)
     return {"ok": True}
 
 

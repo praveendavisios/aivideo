@@ -10,9 +10,11 @@ numpy>=1.26
 scipy>=1.11
 # documents
 pypdf>=4.0
+pypdfium2>=4.30          # renders scanned PDF pages for OCR (pages with no text layer)
 python-docx>=1.1
 python-pptx>=0.6.23
-pytesseract>=0.3.10        # + apt install tesseract-ocr tesseract-ocr-mal tesseract-ocr-hin tesseract-ocr-tam tesseract-ocr-kan
+pytesseract>=0.3.10        # + apt install tesseract-ocr tesseract-ocr-mal tesseract-ocr-hin tesseract-ocr-tam tesseract-ocr-kan tesseract-ocr-tel
+                           # OCR languages: MABCAT_OCR_LANGS (default: every installed pack among eng+mal+hin+tam+kan+tel)
 # speech
 webrtcvad-wheels>=2.0.14
 faster-whisper>=1.1        # STT (CTranslate2)

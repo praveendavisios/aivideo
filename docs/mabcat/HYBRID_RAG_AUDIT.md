@@ -373,3 +373,52 @@ migration steps, test results, regressions).
    vs BGE-M3 in-process with `sentence-transformers`. Your GPU already runs out of memory with Whisper large-v3 +
    Parler, so the recommendation is Ollama `bge-m3` on CPU, reranker off by default.
 3. **Publish gate for existing curricula**: grandfather them as published (recommended) or require review.
+
+**Answers (given by the owner):** Qdrant in embedded local mode, with an optional `QDRANT_URL` server; `bge-m3`
+through Ollama on the CPU (`MABCAT_EMBEDDINGS`), reranker off by default; existing curricula are grandfathered as
+published, and the review/publish gate applies only to new uploads (Phase 5).
+
+---
+
+## 9. Progress
+
+### Phase 2 — Curriculum ingestion: done
+
+What was built (backend `mabixai/backend`, admin page `mabix/templates/mabcat/curriculum.html`):
+
+- **Formats.** JSON curricula (chapters/units/topics/questions/examples/activities, or any JSON with text
+  fields). Scanned PDF pages (under 40 characters of text) are rendered with `pypdfium2` and read with
+  tesseract in every installed language pack among eng/mal/hin/tam/kan/tel (`MABCAT_OCR_LANGS` overrides).
+  DOCX page breaks give page numbers, and tables are read in place, in document order.
+- **Semantic chunks.** One question with its answer per chunk; one worked example per chunk (up to 480 words);
+  a formula line is never split; long text is split only between sentences (about 160 words). Each chunk is
+  stored with `title: body`, so it is found by its lesson's name.
+- **Chunk metadata** (new nullable columns, added automatically at start-up): `tenant_id`, `grade`, `board`,
+  `subject`, `chapter_id/name`, `topic_id/name`, `learning_objective`, `language` (detected per chunk: an Indic
+  script that is at least a quarter of the letters), `content_type` (explanation, definition, example,
+  exercise, question, activity, objective), `difficulty_level` (1-3), `pages`, `version`.
+- **Versions.** Each reading is a row in the new `curriculum_versions` table: why (upload, add files, replace,
+  delete, read again, retry), status, lessons new/kept/archived/deleted, chunks, and a **retrieval check**
+  (each lesson's own title and first objective must find that lesson in the top 5 results).
+- **Safe re-reading.** Lessons are matched by their path of titles (chapter → topic → subtopic) in that file,
+  so replacing or re-reading a file keeps lesson ids and every child's progress, plans and assignments.
+  A lesson that disappeared is **archived** when anything refers to it (progress, plans, assignments,
+  materials, attempts, sessions) and deleted otherwise. Archived lessons are hidden from the tree and the
+  teaching order.
+- **Per-file operations.** Replace, delete, retry failed files, read again; the same file again is a no-op.
+- **Progress and recovery.** Each file shows its stage and percentage while it is read; stages are committed,
+  so a failure rolls back only the unfinished stage. Files left half-read by a restart are read again at
+  start-up. Changing a curriculum while it is being read answers 409.
+- **Safety.** A teacher can upload only into their own centre; deleting a curriculum that children are
+  learning needs a second confirmation (`?force=true`); stored files are removed only inside the upload folder;
+  error messages show the uploaded file name, not the stored one.
+
+Not in this phase: the publish gate (Phase 5); a stored `path_key` column (the path is computed from titles each
+time); the busy lock is per process, so run the backend as one worker (as today).
+
+Migration: none by hand. On start-up the new table and columns are created. Existing chunks have empty metadata
+until their curriculum is read again (admin page → *Reading & versions* → **Read again**, or
+`POST /api/v1/curricula/{id}/index`); lesson ids and progress are kept. `pip install pypdfium2` and, for
+Malayalam/Telugu scans, `sudo apt install tesseract-ocr-mal tesseract-ocr-tel`.
+
+Tests: `mabixai/tests/test_ingestion.py` (19 tests + 1 that needs a Malayalam font to make a scan).

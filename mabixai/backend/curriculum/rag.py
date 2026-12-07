@@ -85,6 +85,13 @@ def _index(db, curriculum_ids):
     return entry
 
 
+def invalidate(curriculum_id=None):
+    """Forget cached indexes holding this curriculum (all with None): its chunks changed."""
+    with _lock:
+        for key in [k for k in _cache if curriculum_id is None or curriculum_id in k]:
+            _cache.pop(key, None)
+
+
 def embed(texts):
     """Return embeddings or None when no embedding backend is configured/reachable."""
     if not EMBEDDINGS:

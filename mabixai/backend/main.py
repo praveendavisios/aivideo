@@ -20,6 +20,7 @@ from . import db
 from .api import accounts, audio, curriculum, developer, school, stt, teaching, websocket
 from .config import settings
 from .curriculum import materials
+from .curriculum import service as curriculum_service
 from .models import ApiRequestLog
 from .security import bootstrap_admin
 from .speech.audio import recorder
@@ -82,6 +83,10 @@ def create_app(mount_studio=True, database_url=None):
                             await c.send(msg)
             asyncio.run_coroutine_threadsafe(go(), loop)
         materials.notify_student = notify_student
+        try:  # documents left half-read when the server stopped are read again
+            curriculum_service.resume_interrupted()
+        except Exception as exc:  # never block start-up
+            log.warning("could not resume curriculum reading: %s", exc)
 
         async def housekeeping():
             while True:

@@ -1,7 +1,8 @@
 """Database schema.
 
 Curriculum tree:  Curriculum → CurriculumNode (subject → grade → chapter → topic → subtopic)
-                  + Document → Chunk (RAG, with page/source references)
+                  + Document → Chunk (RAG, with page/source references and teaching metadata)
+                  + CurriculumVersion (every ingest / re-index / replace / delete, with its retrieval check)
 Teaching:         LessonPlan (per node), Question, TeachingSession, Turn
 Learning:         Student, Progress (mastery per node), Attempt
 Platform:         User (admin/teacher/parent), Device, ClassGroup, Assignment, AuditLog, ApiToken, UsageCost
@@ -114,6 +115,8 @@ class Curriculum(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="processing")  # processing|ready|failed
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    board: Mapped[str | None] = mapped_column(String(60), nullable=True)      # CBSE, Kerala SCERT, ICSE…
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)       # the latest finished version
     documents = relationship("Document", cascade="all, delete-orphan", back_populates="curriculum")
 
 
@@ -128,6 +131,10 @@ class Document(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     method: Mapped[str] = mapped_column(String(40), default="")  # text | ocr | mixed
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checksum: Mapped[str | None] = mapped_column(String(64), nullable=True)   # sha256 of the file
+    stage: Mapped[str | None] = mapped_column(String(20), nullable=True)      # queued|extracting|ocr|structuring|chunking|embedding|validating|done
+    progress: Mapped[int | None] = mapped_column(Integer, nullable=True)      # 0-100 while it is read
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)       # the curriculum version that read it last
     curriculum = relationship("Curriculum", back_populates="documents")
 
 
@@ -146,6 +153,9 @@ class CurriculumNode(TimestampMixin, Base):
     questions: Mapped[list] = mapped_column(JSON, default=list)      # [{question, answer, source}]
     prerequisites: Mapped[list] = mapped_column(JSON, default=list)  # node ids or free text
     sources: Mapped[list] = mapped_column(JSON, default=list)        # [{document_id, filename, page}]
+    # gone from the document after a re-index or delete, but kept because students have progress, plans or
+    # assignments on it: not taught, not shown in the tree
+    archived: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class Chunk(Base):
@@ -157,6 +167,39 @@ class Chunk(Base):
     page: Mapped[int] = mapped_column(Integer, default=1)
     text: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # metadata for filtered retrieval (filled at ingest; empty on chunks made before it existed until re-index)
+    tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)  # the center, else "owner:<user>"
+    grade: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    board: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    chapter_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    chapter_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    topic_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    learning_objective: Mapped[str | None] = mapped_column(Text, nullable=True)
+    language: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(20), nullable=True)  # explanation|definition|example|exercise|question|activity|objective
+    difficulty_level: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1 easy … 3 hard
+    pages: Mapped[list | None] = mapped_column(JSON, nullable=True)               # every page the chunk spans
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class CurriculumVersion(Base):
+    """One run of reading a curriculum's files: the first upload, more files, a re-index, a replaced or a
+    deleted file. Keeps what was read, the files as they were, and how well retrieval found each lesson."""
+    __tablename__ = "curriculum_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    curriculum_id: Mapped[str] = mapped_column(ForeignKey("curricula.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(30))   # upload|add_documents|reindex|retry|replace|delete_document
+    status: Mapped[str] = mapped_column(String(20), default="building")  # building|ready|failed
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    documents: Mapped[list] = mapped_column(JSON, default=list)   # [{id, filename, path, checksum}] as they were
+    stats: Mapped[dict] = mapped_column(JSON, default=dict)       # nodes added/kept/archived/deleted, chunks
+    validation: Mapped[dict] = mapped_column(JSON, default=dict)  # retrieval check: lessons checked, found, hit rate
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
 
 
 class LessonPlan(TimestampMixin, Base):
