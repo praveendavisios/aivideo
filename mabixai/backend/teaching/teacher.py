@@ -638,14 +638,19 @@ class TeacherEngine:
     SCAFFOLD = ("hint", "example", "explain", "guided", "together")
     FUN_HELP = ("hint", "guided", "together")
 
-    def _pick_help(self, q):
+    def _pick_help(self, q, dont_know=False):
         """The next help for this question: (kind, rough sheet or None). Skips a rough sheet when the curriculum
-        has no example for it, and "finish it together" when there is nothing to leave for the child."""
+        has no example for it, and "finish it together" when there is nothing to leave for the child. "I don't
+        know" on a sum skips the hint: straight to the paper."""
+        from ..board import math_practice
         order = self.FUN_HELP if q.get("fun") else self.SCAFFOLD
         i = self.state.get("help_i", 0)
+        skip_hint = dont_know and not q.get("fun") and math_practice.parse_problem(q.get("question", ""))
         while i < len(order):
             kind, ex = order[i], None
             i += 1
+            if kind == "hint" and skip_hint:
+                continue
             if kind == "example":
                 ex = self._rough_example(q)
                 if not ex:
@@ -740,7 +745,8 @@ class TeacherEngine:
             if self.state["attempts"] >= len(self.SCAFFOLD):  # a try (score 0): the lesson shows as started, not mastered
                 student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
                                               text, q.get("expected_answer", ""), 0.0, False, "dont_know")
-            return self._scaffold(q, {}, self._p("dont_know"))
+            kind, ex = self._pick_help(q, dont_know=True)
+            return self._scaffold(q, {}, self._p("dont_know"), kind=kind, ex=ex)
         persona, engine = self._persona(), "offline"
         ev = None
         if llm.available():

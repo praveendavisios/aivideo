@@ -181,3 +181,89 @@ def blanks(answer):
         return " ".join(words[:keep]) + " ___"
     from .fun import _first_letter
     return _first_letter(answer) + "___"
+
+
+# ------------------------------------------------------------------ step by step together (the child's own sum)
+CHUNK = 5  # numbers on one line of the paper
+
+
+def _count_lines(start, seq, hide_last=True, chunk=CHUNK):
+    """"7: 8, 9, ?" — counted numbers, five to a line, with "?" for the one the child says next."""
+    shown = [str(x) for x in seq] + (["?"] if hide_last else [])
+    rows = [shown[i:i + chunk] for i in range(0, len(shown), chunk)] or [[]]
+    out = [(f"{start}: " if start is not None else "") + ", ".join(rows[0])]
+    out += [", ".join(r) for r in rows[1:]]
+    return out
+
+
+def walk(op, a, b, lang="en"):
+    """The child's own sum worked out together, one small question at a time, on Mab Cat's paper. The child
+    answers every step (says it or writes it); the last step is the whole sum. Returns {"intro", "steps"} or
+    None when it would take too many steps. Each step: {"q": what Mab Cat asks, "want": the number, "lines":
+    the paper while she asks, "turn": the small sum to show ("8 + 1 = ?")}; "done": the paper at the end."""
+    from ..board import math_practice
+    if op == "div" and (not b or a % b):
+        return None
+    c = _answer(op, a, b)
+    p = lambda key, **kw: phrases.text(lang, key, **kw)  # noqa: E731
+    ask = lambda o, x, y: math_practice._say(lang, o, a=x, b=y)  # noqa: E731  "What is 8 plus 4?"
+    head, sym = expression(op, a, b), SYMBOL[op]
+    steps = []
+    if op in ("add", "sub") and (min(a, b) if op == "add" else b) < 10:  # count on / back, one by one
+        big, small = (max(a, b), min(a, b)) if op == "add" else (a, b)
+        if small < 1:
+            return None
+        d = 1 if op == "add" else -1
+        seq = []
+        for k in range(1, small + 1):
+            prev = big + d * (k - 1)
+            steps.append({"q": p("walk_after" if d > 0 else "walk_before", n=prev), "want": prev + d,
+                          "lines": [head] + _count_lines(big, seq), "turn": f"{prev} {sym} 1 = ?"})
+            seq.append(prev + d)
+        intro = p("walk_start_on" if d > 0 else "walk_start_back", a=big, b=small)
+        work = _count_lines(big, seq, hide_last=False)
+    elif op in ("add", "sub"):  # tens first, then the ones
+        big, small = (max(a, b), min(a, b)) if op == "add" else (a, b)
+        t, u = small - small % 10, small % 10
+        d = 1 if op == "add" else -1
+        if not u:  # 23 + 20: ten at a time
+            if t // 10 > MAX_SEQ:
+                return None
+            work = []
+            for k in range(1, t // 10 + 1):
+                prev = big + d * 10 * (k - 1)
+                steps.append({"q": ask(op, prev, 10), "want": prev + d * 10, "lines": [head] + work[-2:] + [f"{prev} {sym} 10 = ?"],
+                              "turn": f"{prev} {sym} 10 = ?"})
+                work.append(f"{prev} {sym} 10 = {prev + d * 10}")
+            work = work[-2:]
+            intro = p("walk_start_tens", a=big, b=small)
+        else:
+            mid = big + d * t
+            steps.append({"q": ask(op, big, t), "want": mid, "lines": [head, f"{big} {sym} {t} = ?"], "turn": f"{big} {sym} {t} = ?"})
+            steps.append({"q": ask(op, mid, u), "want": mid + d * u, "lines": [head, f"{big} {sym} {t} = {mid}", f"{mid} {sym} {u} = ?"],
+                          "turn": f"{mid} {sym} {u} = ?"})
+            intro = p("walk_start_split", a=big, t=t, u=u)
+            work = [f"{big} {sym} {t} = {mid}", f"{mid} {sym} {u} = {mid + d * u}"]
+    elif op in ("mul", "div"):  # add the same number again and again
+        if op == "mul":
+            n, g = (a, b) if a <= b else (b, a)
+            intro = p("walk_start_mul", n=n, g=g)
+        else:
+            n, g = c, b
+            intro = p("walk_start_div", a=a, b=b)
+        if n < 1 or n > MAX_SEQ:
+            return None
+        seq = [g]
+        for k in range(2, n + 1):
+            prev = g * (k - 1)
+            steps.append({"q": ask("add", prev, g), "want": prev + g, "lines": [head] + _count_lines(None, seq, chunk=6),
+                          "turn": f"{prev} + {g} = ?"})
+            seq.append(prev + g)
+        work = _count_lines(None, seq, hide_last=False, chunk=6)
+    else:
+        return None
+    last = p("walk_how_many", a=a, b=b) if op == "div" else f"{p('walk_so')} {ask(op, a, b)}"
+    steps.append({"q": last, "want": c, "lines": [head] + work, "turn": head})
+    for s in steps:
+        s["lines"] = s["lines"][:MAX_LINES]
+    return {"intro": intro, "steps": steps, "done": ([expression(op, a, b, c)] + work)[:MAX_LINES]}

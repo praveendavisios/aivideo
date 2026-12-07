@@ -319,9 +319,10 @@ const Lesson = (() => {
   /** Help under the question (quiz_help): a hint, the lesson's own step with its picture, or the answer
       worked out together. The question and its answers stay. */
   /** Mab Cat's rough sheet: a small example from the curriculum, written one line after another. */
-  function roughSheet(title, lines, turn, start = 0.5, gap = 1.4) {
-    const rows = (lines || []).map((l, i) => `<div class="rough-line" style="animation-delay:${(start + i * gap).toFixed(1)}s">${esc(l)}</div>`);
-    if (turn) rows.push(`<div class="rough-line rough-turn" style="animation-delay:${(start + rows.length * gap).toFixed(1)}s">✏️ ${esc(turn)}</div>`);
+  function roughSheet(title, lines, turn, start = 0.5, gap = 1.4, keep = 0) {  // keep: lines already written stay still
+    const at = (i) => i < keep ? 'animation:none;opacity:1' : `animation-delay:${(start + (i - keep) * gap).toFixed(1)}s`;
+    const rows = (lines || []).map((l, i) => `<div class="rough-line" style="${at(i)}">${esc(l)}</div>`);
+    if (turn) rows.push(`<div class="rough-line rough-turn" style="${at(Math.max(rows.length, keep))}">✏️ ${esc(turn)}</div>`);
     return `<div class="rough"><div class="rough-title">📝 ${esc(title || 'Rough sheet')}</div>${rows.join('')}</div>`;
   }
   const blanks = (l) => esc(l).replace(/___/g, '<span class="blank">?</span>');

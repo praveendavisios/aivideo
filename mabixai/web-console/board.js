@@ -127,7 +127,7 @@ const Board = (() => {
   function result(m) {
     if (!show || m.board_id !== show.board_id) return;
     busy = false; note('');
-    if (m.support !== 'rough') $b('#bRough').classList.add('hidden');
+    if (m.support !== 'rough' && m.support !== 'walk') $b('#bRough').classList.add('hidden');  // working it out together: the paper stays
     if (m.status === 'confirm') {
       busy = true; $b('#bAskText').textContent = `Did you write ${m.read}?`; $b('#bAsk').classList.remove('hidden'); return;
     }
@@ -150,10 +150,14 @@ const Board = (() => {
   }
   function hint(m) { if (show && m.board_id === show.board_id) { $b('#bRough').classList.add('hidden'); addSteps(m.steps); } }
   /** board_rough: a smaller sum from the curriculum worked step by step, then the child's own sum to do. It
-      stays until "My turn", an answer, or the next help (the answer box beside it stays free to write in). */
+      stays until "My turn", an answer, or the next help (the answer box beside it stays free to write in).
+      walk: the child's own sum worked out together, one small step per answer; lines before new_from stay. */
   function rough(m) {
     if (!show || m.board_id !== show.board_id) return;
-    $b('#bRoughSheet').innerHTML = Lesson.roughSheet(m.title, m.lines, m.your_turn, 0.4, 1.6);
+    const open = !$b('#bRough').classList.contains('hidden');
+    const keep = m.walk && open ? (m.new_from || 0) : 0;
+    $b('#bRoughSheet').innerHTML = Lesson.roughSheet(m.title, m.lines, m.your_turn, keep ? 0.15 : 0.4, m.walk ? 0.6 : 1.6, keep);
+    $b('#bMyTurn').classList.toggle('hidden', !!m.walk);
     $b('#bRough').classList.remove('hidden');
   }
   function close(m) {

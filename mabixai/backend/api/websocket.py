@@ -818,13 +818,15 @@ async def _board_from_teacher(conn, out):
     said[-1]["text"] += " " + conn.board.say("your_turn")
 
 
-async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="board"):
+async def _board_send_outcome(conn, status, read=None, reading=None, evaluator="board", dont_know=False):
     b = conn.board
     p = b.problem
-    msgs, text, emotion = b.outcome(status, read, reading)
-    if status in ("correct", "wrong", "mirrored"):
+    walking = p.walk is not None  # a small step of working it out together, not an answer to the whole sum
+    msgs, text, emotion = b.outcome(status, read, reading, dont_know=dont_know)
+    if status in ("correct", "wrong", "mirrored") and (not walking or p.solved):
+        # worked out together step by step: saved as practised, not as answered alone
         await asyncio.to_thread(_record_board_attempt, conn.session_id, p.expression, read, p.answer,
-                                status == "correct", evaluator)
+                                status == "correct" and not walking, "board-walk" if walking else evaluator)
     for m in msgs:
         await conn.send(m)
     if status in ("correct", "wrong", "mirrored"):
@@ -933,10 +935,10 @@ async def _board_text(conn, text, input_kind="text", language=None, allow_start=
         reply = math_practice.read_reply(text)
         if reply["answer"] is None and DONT_KNOW.search(text):  # stuck: the next help, never the answer straight away
             b.problem.pending_confirm = None
-            await _board_send_outcome(conn, "wrong", "", None, f"board-{input_kind}")
+            await _board_send_outcome(conn, "wrong", "", None, f"board-{input_kind}", dont_know=True)
             return True
         if reply["answer"] is None and reply["problem"]:
-            if b.single and asked and asked != (b.problem.op, b.problem.a, b.problem.b):
+            if b.single and asked and asked != (b.problem.op, b.problem.a, b.problem.b) and not b.problem.walk:
                 await _board_problem(conn, *asked, language=_reply_language(conn, text, language))  # that one now
             return True  # reading the problem aloud: wait for the answer
         if reply["answer"] is not None:

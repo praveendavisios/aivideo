@@ -133,11 +133,15 @@ def test_outcomes_hint_then_answer_and_score():
     msgs, text, emotion = game.outcome("wrong", "1")
     assert msgs[0]["status"] == "wrong" and msgs[0]["clear"] and msgs[1]["type"] == "board_hint"
     assert "count" in text.lower() or "start at" in text.lower()
-    msgs, text, _ = game.outcome("wrong", "1")  # second miss: explained on the board, no answer yet
-    assert not msgs[0].get("next") and msgs[0]["support"] == "explain" and not p.solved
-    assert msgs[1]["type"] == "board_hint" and "expected" not in msgs[0]
-    assert str(p.answer) not in text.replace(str(p.a), "").replace(str(p.b), "") or p.answer in (p.a, p.b)
-    msgs, text, _ = game.outcome("wrong", "1")  # third: solved together
+    msgs, text, _ = game.outcome("wrong", "1")  # second miss: their own sum on the paper, one small step at a time
+    assert not msgs[0].get("next") and msgs[0]["support"] == "walk" and not p.solved
+    assert msgs[1]["type"] == "board_rough" and msgs[1]["walk"] and "expected" not in msgs[0]
+    assert "step by step" in text and msgs[1]["lines"][-1].endswith("?")
+    for _ in range(40):  # stuck on every small step: Mab Cat writes each one; the whole sum is said together last
+        msgs, text, _ = game.outcome("wrong", "1")
+        if msgs[0].get("next"):
+            break
+        assert msgs[0]["support"] == "walk" and "expected" not in msgs[0]
     assert msgs[0]["next"] and msgs[0]["expected"] == p.answer and str(p.answer) in text and p.solved
     assert "together" in text.lower() and msgs[0]["support"] == "together"
     game.next_problem()
@@ -445,14 +449,36 @@ def test_stuck_on_a_sum_gets_a_rough_sheet_from_the_curriculum_never_the_answer_
         assert sheet["title"] == "Rough sheet" and "12" not in " ".join(sheet["lines"])
         said = " ".join(g.get("text", "") for g in recv_spoken(ws)[0])
         assert "rough sheet" in said and "Now you try yours" in said and "12" not in said
-        send(ws, type="student_message", text="13")
-        got, _ = recv_until(ws, {"board_hint"})
-        assert any(g["type"] == "board_result" and g.get("support") == "explain" for g in got)
-        assert "12" not in " ".join(g.get("text", "") for g in recv_spoken(ws)[0])
-        send(ws, type="student_message", text="I don't know")
-        got, _ = recv_until(ws, {"board_result"})
-        assert got[-1]["support"] == "together" and got[-1]["expected"] == 12
-        recv_spoken(ws)
+        send(ws, type="student_message", text="I don't know")  # still stuck: their own sum, together, step by step
+        got, _ = recv_until(ws, {"board_rough"})
+        paper = got[-1]
+        assert paper["walk"] and paper["lines"] == ["7 + 5 = ?", "7: ?"] and paper["your_turn"] == "7 + 1 = ?"
+        said = " ".join(g.get("text", "") for g in recv_spoken(ws)[0])
+        assert "What comes after 7?" in said and "12" not in said
+
+        def step(text):
+            send(ws, type="student_message", text=text)
+            got, _ = recv_until(ws, {"board_result"})
+            result = got[-1]
+            more, _ = recv_spoken(ws)
+            return result, [g for g in got + more if g["type"] == "board_rough"], " ".join(g.get("text", "") for g in got + more)
+
+        result, papers, said = step("8")
+        assert result["correct"] and not result.get("next") and "What comes after 8?" in said
+        assert papers[-1]["lines"] == ["7 + 5 = ?", "7: 8, ?"] and papers[-1]["new_from"] == 1
+        send(ws, type="student_message", text="hmm")  # thinking aloud: no try, the paper stays
+        got, _ = recv_spoken(ws)
+        assert not any(g["type"] in ("board_result", "board_rough") for g in got)
+        result, papers, said = step("I don't know")
+        assert not result["correct"] and "Think again" in said and not papers
+        result, papers, said = step("I don't know")  # stuck twice on one small step: Mab Cat writes it
+        assert "It's 9" in said and papers[-1]["lines"][-1] == "7: 8, 9, ?"
+        for n in ("10", "11", "12"):
+            result, papers, said = step(n)
+        assert "Now the whole sum" in said and papers[-1]["your_turn"] == "7 + 5 = ?"
+        result, papers, said = step("12")  # the whole sum: the child's own answer
+        assert result["next"] and result["support"] == "walk" and "worked it out yourself" in said
+        assert papers[-1]["lines"][0] == "7 + 5 = 12"
         send(ws, type="session_end")
 
 
@@ -466,12 +492,45 @@ def test_rough_sheets_are_never_made_up():
     # the fun corner's made-up sums never get a made-up example
     practice = mp.MathPractice(None, "en", level=2, seed=3)
     p = practice.next_problem()
-    assert [practice.next_help(p)[0] for _ in range(3)] == ["hint", "explain", "together"]
+    assert [practice.next_help(p)[0] for _ in range(3)] == ["hint", "walk", "together"]  # their own sum, not an example
     for op, a, b in [("add", 38, 25), ("sub", 61, 17), ("add", 9, 8), ("sub", 10, 10), ("mul", 7, 8), ("div", 56, 8)]:
         lines, _ = rough.worked(op, a, b, "en")
         assert lines[-1] == f"{a} {mp.SYMBOL[op]} {b} = {rough._answer(op, a, b)}"
         hidden, _ = rough.worked(op, a, b, "en", hide=True)
         assert hidden[-1].split("=")[1].strip() == "?"  # the last step is the child's
+
+
+def test_i_dont_know_goes_straight_to_the_paper():
+    """"I don't know" on a sum: no hint first; Mab Cat's paper at once, then the child works it out with her, one
+    small step at a time (says or writes each). Worked out with help: practised, not counted as answered alone."""
+    from mabixai.backend.teaching import rough
+    game = mp.MathPractice(None, "en", total=1, problems=[("add", 7, 5)])  # no other sum to use as an example
+    p = game.next_problem()
+    msgs, text, _ = game.outcome("wrong", "", dont_know=True)
+    assert msgs[0]["support"] == "walk" and msgs[1]["type"] == "board_rough" and "count" not in msgs[0]
+    assert "okay" in text.lower() or "no problem" in text.lower()
+    wants = [s["want"] for s in p.walk["steps"]]
+    assert wants == [8, 9, 10, 11, 12, 12]
+    for n in wants[:-1]:
+        msgs, text, _ = game.outcome(game.judge_value(n), str(n))
+        assert msgs[0]["correct"] and not msgs[0].get("next") and not p.solved
+    msgs, text, _ = game.outcome(game.judge_value(12), "12")
+    assert msgs[0]["next"] and p.solved and game.correct == 0 and "yourself" in text
+    # with a curriculum example: the example first, then their own sum step by step
+    game = mp.MathPractice(None, "en", total=1, problems=[("add", 7, 5), ("add", 2, 3)])
+    p = game.next_problem()
+    assert game.outcome("wrong", "", dont_know=True)[0][0]["support"] == "rough"
+    assert game.outcome("wrong", "", dont_know=True)[0][0]["support"] == "walk"
+    for op, a, b in [("add", 7, 5), ("sub", 12, 4), ("add", 23, 14), ("sub", 45, 20), ("mul", 3, 4), ("div", 12, 3),
+                     ("add", 17, 10), ("add", 3, 8)]:
+        w = rough.walk(op, a, b, "en")
+        assert w["steps"][-1]["want"] == rough._answer(op, a, b) and len(w["steps"]) <= 10
+        assert all(len(s["lines"]) <= rough.MAX_LINES and s["lines"][0].endswith("= ?") for s in w["steps"])
+        assert str(rough._answer(op, a, b)) not in " ".join(w["steps"][0]["lines"]).replace(f"{a}", "").replace(f"{b}", "") \
+            or rough._answer(op, a, b) in (a, b)
+        for lang in ("ml", "hi", "ta", "kn", "te"):
+            assert rough.walk(op, a, b, lang)["intro"]
+    assert rough.walk("mul", 20, 30, "en") is None  # too many steps: their own sum split into a step instead
 
 
 def test_patience_while_a_question_waits():

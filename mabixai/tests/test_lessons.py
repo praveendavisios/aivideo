@@ -779,3 +779,22 @@ def test_thinking_aloud_is_not_an_answer_in_any_language():
         assert intents.thinking(t), t
     for t in ("it is 12", "sunlight and water", "let me think, it is 7", "wait I know the leaves make food using sunlight"):
         assert not intents.thinking(t), t
+
+
+def test_i_dont_know_on_a_worksheet_sum_skips_the_hint():
+    """A sum in a lesson or worksheet: "I don't know" goes straight to the paper (the curriculum's example, or
+    the sum finished together), not a hint first. Other questions still start with a hint."""
+    from types import SimpleNamespace
+    from mabixai.backend.teaching.teacher import TeacherEngine
+
+    def stub(example):
+        t = SimpleNamespace(SCAFFOLD=TeacherEngine.SCAFFOLD, FUN_HELP=TeacherEngine.FUN_HELP, state={},
+                            _rough_example=lambda q: example, _guided_lines=lambda q: (["7 + 5 = ?"], "…"))
+        return lambda q, **kw: TeacherEngine._pick_help(t, q, **kw)
+
+    pick = stub({"lines": ["2 + 3 = 5"]})
+    assert pick({"question": "What is 7 + 5?"}, dont_know=True)[0] == "example"
+    pick = stub(None)
+    assert pick({"question": "What is 7 + 5?"}, dont_know=True)[0] == "explain"
+    assert stub(None)({"question": "What do plants need?"}, dont_know=True)[0] == "hint"
+    assert stub(None)({"question": "What is 7 + 5?"})[0] == "hint"  # a wrong answer: a hint first

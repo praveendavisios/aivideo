@@ -202,19 +202,28 @@ to draw under the problem. Steps may be empty when the numbers are too big for d
 
 **Help when the child is stuck** — one per miss, never the answer first (`support` in `board_result`):
 
-1. `hint` — counting dots (`board_hint`) and "Take your time";
+1. `hint` — counting dots (`board_hint`) and "Take your time". **"I don't know" skips it**: straight to the paper;
 2. `rough` — Mab Cat's **rough sheet**: a smaller sum *from the child's curriculum* of the same kind, worked out
    step by step, then "Your turn". Sent only when the curriculum has such a sum (made-up sums — the fun corner —
    never become examples; this step is skipped);
-3. `explain` — the child's own sum split into a step they can do (dots, or tens first), no answer;
-4. `together` — the answer in green, said together, then the next sum.
+3. `walk` — **working it out together**: the child's own sum on Mab Cat's paper, one small question at a time
+   ("We start at 7 and count 5 more. What comes after 7?" → "8" → "What comes after 8?" … → "Now the whole sum.
+   What is 7 plus 5?"). Count on / back for small sums, tens then ones, adding the same number again for × and ÷.
+   The child says or writes each step (the answer box is read against the step). A wrong step: "Think again";
+   wrong twice: Mab Cat writes that step and asks the next. The whole sum is always the child's to say; done
+   that way it is saved as practised with help (`board-walk`), not as answered alone;
+4. `explain` — only when the walk would take too many steps: the sum split into a step they can do, no answer;
+5. `together` — the answer in green, said together, then the next sum.
 
 `board_rough` — over the left of the board; hide it on the next `board_result`, `board_hint`, `board_show` or close:
 ```json
 {"type":"board_rough","board_id":"brd_…","title":"Rough sheet","lines":["2 + 3 = ?","3: 4, 5","2 + 3 = 5"],
  "your_turn":"7 + 5 = ?","note":"Now you try yours. Take your time!","example":["add",2,3]}
 ```
-`lines` (at most 4) appear one by one as Mab Cat says them; sums use digits and `+ - × ÷` (the robot writes × as x
+With `"walk": true` the same message updates the paper after every step: lines before `new_from` are already
+written (keep them still), the rest are new; `your_turn` is the small step ("8 + 1 = ?"), absent at the end.
+No My turn button then, and a `board_result` with `support: "walk"` (✓ or ✗ for a step, ink cleared) keeps the
+paper up. `lines` (at most 4) appear one by one as Mab Cat says them; sums use digits and `+ - × ÷` (the robot writes × as x
 and ÷ as /). `title` and `note` are in the child's language. The robot shows a **My turn** button that puts the
 sheet away (nothing is sent). "Let me think" / "umm" on the board is not an answer: Mab Cat says "Take your time,
 I'm listening" and waits; "I don't know" counts as a miss and brings the next help.
@@ -300,7 +309,8 @@ a tap only pokes the part (no label — it could give the answer away; nothing i
 When the child gets it wrong (or says "I don't know"), Mab Cat does not tell the answer. She helps step by step,
 one level per try:
 
-1. **hint** — a hint for this question, and "Take your time — tell me what you think";
+1. **hint** — a hint for this question, and "Take your time — tell me what you think" ("I don't know" on a sum
+   skips it: straight to the paper);
 2. **example** — a small worked example on her **rough sheet**, *from the curriculum only*: another sum from the
    child's curricula worked out step by step (for a sum), else the lesson's own worked example from the uploaded
    book, else another book question with the book's answer. Never one that holds this question's answer; no

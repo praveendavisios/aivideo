@@ -454,6 +454,14 @@ class Problem:
         self.pending_confirm = None
         self.solved = False  # finished: answered correctly, or worked out together after every help
         self.help_i = 0      # the next help in MathPractice.HELP
+        self.walk = None     # working it out together step by step: {"steps", "i", "miss", "shown"}
+
+    @property
+    def expected(self):
+        """The number the child should say or write now: this step's while working it out together."""
+        if self.walk:
+            return self.walk["steps"][self.walk["i"]]["want"]
+        return self.answer
 
     @property
     def tokens(self):
@@ -565,10 +573,10 @@ class MathPractice:
     def judge_strokes(self, strokes):
         """Handwriting -> (status, reading). status: correct | wrong | confirm | unreadable | mirrored."""
         p = self.problem
-        reading = handwriting.read_number(strokes, max_digits=len(str(p.answer)) + 1)
+        reading = handwriting.read_number(strokes, max_digits=len(str(p.expected)) + 1)
         if reading["text"] is None:
             return "unreadable", reading
-        expected = str(p.answer)
+        expected = str(p.expected)
         if handwriting.prob_of(reading, expected) >= 0.5:
             return "correct", reading
         if handwriting.mirrored(reading, expected):
@@ -580,10 +588,11 @@ class MathPractice:
         return "unreadable", reading
 
     def judge_value(self, value):
-        return "correct" if value == self.problem.answer else "wrong"
+        return "correct" if value == self.problem.expected else "wrong"
 
-    def outcome(self, status, read=None, reading=None):
-        """Board messages + what Mab Cat says for one answer. Updates the score."""
+    def outcome(self, status, read=None, reading=None, dont_know=False):
+        """Board messages + what Mab Cat says for one answer. Updates the score. dont_know: the child said "I
+        don't know" (counts as a miss; Mab Cat goes straight to her paper, no hint first)."""
         p = self.problem
         base = {"type": "board_result", "board_id": p.id, "status": status, "read": read,
                 "confidence": round(reading["confidence"], 3) if reading else None, "attempt": p.attempts + 1}
@@ -592,6 +601,8 @@ class MathPractice:
             return [base | {"clear": False}], self.say("confirm", n=read), "thinking"
         if status == "unreadable":
             return [base | {"clear": True}], self.say("unreadable"), "concerned"
+        if p.walk and status in ("correct", "wrong"):
+            return self._walk_answer(p, base, status == "correct")
         p.attempts += 1
         if status == "correct":
             p.solved = True
@@ -599,10 +610,13 @@ class MathPractice:
             return ([base | {"correct": True, "next": True, "steps": []}],
                     self.say("correct", a=p.a, b=p.b, c=p.answer, op_name=p.op), "happy")
         if status == "mirrored":
-            d = handwriting.mirrored(reading, str(p.answer))[0]
+            d = handwriting.mirrored(reading, str(p.expected))[0]
             return [base | {"correct": False, "clear": True, "mirrored": d, "steps": p.model_digit_steps(d)}], \
                 self.say("mirrored", d=d), "concerned"
-        kind, ex = self.next_help(p)
+        kind, ex = self.next_help(p, dont_know)
+        lead = self.say("dont_know") if dont_know else ""
+        if kind == "walk":
+            return self._walk_start(p, base, lead)
         if kind == "hint":  # first miss: a hint, then try again (taking their time)
             p.hinted = True
             small = p.countable
@@ -619,7 +633,7 @@ class MathPractice:
             return [base | {"correct": False, "clear": True, "support": "rough"},
                     {"type": "board_rough", "board_id": p.id, "title": self.say("rough_title"), "lines": ex["lines"],
                      "your_turn": ex["your_turn"], "note": self.say("rough_your_turn"), "example": list(ex["example"])}], \
-                ex["say"], "encouraging"
+                f"{lead} {ex['say']}".strip(), "encouraging"
         if kind == "explain":  # the child's own sum, split into a step they can do (no answer yet)
             text, dots = self.explain(p)
             return [base | {"correct": False, "clear": True, "support": "explain"},
@@ -630,15 +644,28 @@ class MathPractice:
                         "support": "together"}], \
             self.say("together") + " " + self.say("solution", c=p.answer), "neutral"
 
-    HELP = ("hint", "rough", "explain", "together")
+    HELP = ("hint", "rough", "walk", "explain", "together")
 
-    def next_help(self, p):
-        """(kind, rough sheet): one help per miss, in HELP order; no rough sheet when the curriculum has no sum
-        of this kind (made-up sums never become examples)."""
+    def next_help(self, p, dont_know=False):
+        """(kind, rough sheet): one help per miss, in HELP order. "I don't know" skips the hint: straight to the
+        paper. No rough sheet when the curriculum has no other sum of this kind (made-up sums never become
+        examples); then (and after it) the child's own sum, worked out together step by step ("walk"). explain
+        only when that would take too many steps."""
         from ..teaching import rough
         while p.help_i < len(self.HELP):
             kind = self.HELP[p.help_i]
             p.help_i += 1
+            if kind == "hint" and dont_know:
+                continue
+            if kind == "walk":
+                w = rough.walk(p.op, p.a, p.b, self.language)
+                if w:
+                    p.walk = {"steps": w["steps"], "done": w["done"], "intro": w["intro"], "i": 0, "miss": 0, "shown": []}
+                    p.help_i = self.HELP.index("together")  # after working it out together: only "together" is left
+                    return kind, None
+                continue
+            if kind == "explain" and p.walk is not None:
+                continue
             if kind == "rough":
                 ex = rough.math_example((p.op, p.a, p.b), self.examples, self.language)
                 if ex:
@@ -646,6 +673,59 @@ class MathPractice:
                 continue
             return kind, None
         return "together", None
+
+    # -------------------------------------------------------------- working it out together, step by step
+    def _paper(self, p, lines, turn=None):
+        """board_rough with the walk's paper: lines already shown stay, new ones are written in."""
+        shown = p.walk["shown"]
+        new_from = next((i for i, (x, y) in enumerate(zip(lines, shown)) if x != y), min(len(lines), len(shown)))
+        p.walk["shown"] = list(lines)
+        msg = {"type": "board_rough", "board_id": p.id, "title": self.say("walk_title"), "lines": list(lines),
+               "walk": True, "new_from": new_from}
+        if turn:
+            msg["your_turn"] = turn
+        return msg
+
+    def _walk_start(self, p, base, lead=""):
+        step = p.walk["steps"][0]
+        text = " ".join(x for x in (lead, p.walk["intro"], step["q"]) if x)
+        return [base | {"correct": False, "clear": True, "support": "walk"},
+                self._paper(p, step["lines"], step["turn"])], text, "encouraging"
+
+    def _walk_answer(self, p, base, right):
+        """One answer while working it out together: right -> the next small step; wrong -> think again; wrong
+        twice -> Mab Cat writes that step and asks the next. The whole sum (the last step) is the child's."""
+        w = p.walk
+        step = w["steps"][w["i"]]
+        last = w["i"] == len(w["steps"]) - 1
+        if right:
+            if last:  # the child said the answer: worked out with help (shown as practised, not mastered)
+                p.solved = True
+                p.attempts += 1
+                self._finish(False)
+                msgs = [base | {"correct": True, "next": True, "steps": [], "support": "walk"},
+                        self._paper(p, w["done"])]
+                return msgs, f"{self.say('walk_yes', n=step['want'])} {self.say('walk_done')}", "happy"
+            lead = self.say("walk_yes", n=step["want"])
+        else:
+            w["miss"] += 1
+            if w["miss"] < 2:  # think again: the same small step
+                return [base | {"correct": False, "clear": True, "support": "walk"}], \
+                    f"{self.say('walk_try')} {step['q']}", "encouraging"
+            if last:  # every small step done and still stuck: say it together
+                p.walk = None
+                p.attempts += 1
+                p.solved = True
+                self._finish(False)
+                return [base | {"correct": False, "next": True, "steps": p.solution_steps(), "expected": p.answer,
+                                "support": "together"}], \
+                    self.say("together") + " " + self.say("solution", c=p.answer), "neutral"
+            lead = self.say("walk_tell", n=step["want"])
+        w["i"] += 1
+        w["miss"] = 0
+        nxt = w["steps"][w["i"]]
+        return [base | {"correct": right, "clear": True, "support": "walk"}, self._paper(p, nxt["lines"], nxt["turn"])], \
+            f"{lead} {nxt['q']}", "happy" if right else "encouraging"
 
     def explain(self, p):
         """(what to say, dots for the board) for the second try: count the dots, or split the sum into a
