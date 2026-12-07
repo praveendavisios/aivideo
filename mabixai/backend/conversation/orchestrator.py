@@ -224,6 +224,11 @@ class ConversationOrchestrator:
                     return self.worksheet()
                 self.st.pop("after", None)
                 return self.e.start_lesson(offer["node_id"])
+        if self.st.get("phase") == "awaiting_answer" and self._in_lesson() and intents.thinking(text):
+            self._log_student(text, language, meta, "thinking")  # thinking aloud: not a try, Mab Cat waits
+            self.say(self._p("thinking_ok"), "happy", support="wait")
+            self.e.out.append(expression("listening"))
+            return self._done()
         it = intents.classify(text, in_lesson=self._in_lesson(), phase=self.st.get("phase"), offer=bool(offer),
                               paused=bool(self.conv.get("paused")))
         name = it["intent"]

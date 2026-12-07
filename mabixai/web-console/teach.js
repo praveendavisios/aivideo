@@ -250,6 +250,7 @@
       case 'board_show': Board.open(m); break;
       case 'board_result': Board.result(m); if (m.read != null && m.status !== 'unavailable') bubble('student', `✍️ ${esc(m.read)}`, `<span>handwriting ${Math.round((m.confidence || 0) * 100)}%</span>`); break;
       case 'board_hint': Board.hint(m); break;
+      case 'board_rough': Board.rough(m); break;
       case 'board_close': Board.close(m); break;
       case 'robot_expression': Board.setExpression(m.expression); Lesson.setExpression(m.expression); Robot.set(m.expression, m.ear_left, m.ear_right); $('#earL').value = m.ear_left ?? $('#earL').value; $('#earR').value = m.ear_right ?? $('#earR').value; break;
       case 'tts_audio_start': dropStream = null; player.start(m.sample_rate); Lesson.speech('start'); break;

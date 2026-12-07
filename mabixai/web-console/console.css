@@ -208,3 +208,21 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
   .lesson-title{font-size:20px}.lesson-lines{font-size:17px;line-height:29px}
   .lesson-top .board-mic{display:none}}
 .lib-head b{flex:1;min-width:0}
+
+/* Mab Cat's rough sheet: a small example from the curriculum, line by line, then the child's turn */
+.rough{position:relative;width:100%;height:100%;box-sizing:border-box;border-radius:14px;padding:8px 12px;overflow:hidden;text-align:left;
+  background:repeating-linear-gradient(#fffdf3 0 27px,#cfe0f5 27px 28px) 0 8px;border-left:3px solid #f3b4b4;
+  font:600 17px/28px "Comic Neue","Comic Sans MS",cursive,sans-serif;color:#1d2b53}
+.rough-card{padding:0;max-width:300px}.lesson.big .rough-card{max-width:420px}
+.rough-title{font-weight:800;color:#9a5b00}
+.rough-line{opacity:0;animation:roughIn .5s ease forwards}
+.rough-turn{color:#c2410c;font-weight:800;margin-top:2px}
+.rough-note{font-weight:700;color:#0f8a5c}
+.rough-line.guided{font-size:22px;font-weight:700}
+.blank{display:inline-block;min-width:54px;margin:0 3px;border-bottom:3px dashed #c2410c;color:#c2410c;text-align:center}
+@keyframes roughIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+.lesson-kind.k-example{background:#fff1d6;color:#9a5b00}.lesson-kind.k-guided{background:#ffeadb;color:#c2410c}
+.board-rough{position:absolute;left:2%;top:4%;width:64%;height:88%;display:flex;flex-direction:column;gap:6px;
+  background:#fffdf3;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.18);padding:6px}
+.board-rough.hidden{display:none}.board-rough #bRoughSheet{flex:1;min-height:0}.board-rough button{align-self:flex-end}
+@media (prefers-reduced-motion:reduce){.rough-line{animation:none;opacity:1}}

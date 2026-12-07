@@ -318,14 +318,34 @@ const Lesson = (() => {
   }
   /** Help under the question (quiz_help): a hint, the lesson's own step with its picture, or the answer
       worked out together. The question and its answers stay. */
+  /** Mab Cat's rough sheet: a small example from the curriculum, written one line after another. */
+  function roughSheet(title, lines, turn, start = 0.5, gap = 1.4) {
+    const rows = (lines || []).map((l, i) => `<div class="rough-line" style="animation-delay:${(start + i * gap).toFixed(1)}s">${esc(l)}</div>`);
+    if (turn) rows.push(`<div class="rough-line rough-turn" style="animation-delay:${(start + rows.length * gap).toFixed(1)}s">✏️ ${esc(turn)}</div>`);
+    return `<div class="rough"><div class="rough-title">📝 ${esc(title || 'Rough sheet')}</div>${rows.join('')}</div>`;
+  }
+  const blanks = (l) => esc(l).replace(/___/g, '<span class="blank">?</span>');
+  /** Help under the question (quiz_help): a hint, a small example from the curriculum on the rough sheet,
+      the lesson's own step with its picture, the answer to finish together, or said together. The question
+      and its answers stay; nothing here gives the answer before "together". */
   function help(m) {
     if (!quiz || (m.question_index && m.question_index !== quiz.question_index)) return;
-    const icon = { hint: '💡', explain: '🧑‍🏫', together: '🤝' }[m.kind] || '💡';
+    const icon = { hint: '💡', example: '📝', explain: '🧑‍🏫', guided: '✏️', together: '🤝' }[m.kind] || '💡';
     $l('#lKind').innerHTML = `${icon} ${esc(m.title || '')}`;
     $l('#lKind').className = `lesson-kind k-help k-${esc(m.kind)}`;
-    $l('#lLines').innerHTML = words(m.lines, m.highlight, 0.2).html;
+    if (m.kind === 'example') {  // the rough sheet takes the picture's place; their own question to do below
+      shownPic = null; ink = [];
+      $l('#lPic').innerHTML = `<div class="lesson-card rough-card">${roughSheet(m.title, m.lines, m.your_turn)}</div>`;
+      const after = (0.5 + ((m.lines || []).length + 1) * 1.4).toFixed(1);
+      $l('#lLines').innerHTML = `<div class="rough-line rough-note" style="animation-delay:${after}s">${esc(m.note || 'Now you try yours!')}</div>`;
+    } else if (m.kind === 'guided') {
+      $l('#lLines').innerHTML = (m.lines || []).map((l, i) => `<div class="rough-line guided" style="animation-delay:${(0.3 + i * 1.2).toFixed(1)}s">${blanks(l)}</div>`).join('');
+    } else {
+      $l('#lLines').innerHTML = words(m.lines, m.highlight, 0.2).html;
+    }
     if (m.picture && m.picture.shapes && m.picture.shapes.length) { ink = []; shownPic = m.picture; card(Pictures.svg(m.picture)); }
-    $l('#lHint').textContent = m.kind === 'together' ? 'Say it with Mab Cat 🎤' : 'Have another go 🎤';
+    $l('#lHint').textContent = m.kind === 'together' ? 'Say it with Mab Cat 🎤' : m.kind === 'guided' ? 'Finish it — tell Mab Cat 🎤'
+      : 'Take your time — tell Mab Cat what you think 🎤';
   }
   function evaluated(ev) {
     if (!quiz) return;
@@ -378,6 +398,6 @@ const Lesson = (() => {
     $l('#lMic').classList.toggle('off', rms == null);
     $l('#lLevel').style.width = rms == null ? '0' : Math.min(100, rms * 400) + '%';
   }
-  return { mount, show, ask, help, evaluated, close, speech, setExpression, setLevel, held, mark,
+  return { mount, show, ask, help, roughSheet, evaluated, close, speech, setExpression, setLevel, held, mark,
     get active() { return !!cur; }, get quizOn() { return !!quiz; } };
 })();

@@ -1,6 +1,6 @@
 /* Mab Cat's board in the console: the same screen the robot shows in board mode.
    Mab Cat writes the problem stroke by stroke; the child writes the answer in the box with a mouse,
-   finger or pen. Messages: board_show / board_result / board_hint / board_close in,
+   finger or pen. Messages: board_show / board_result / board_hint / board_rough / board_close in,
    board_answer / board_confirm / board_next / board_close out (docs/mabcat/WEBSOCKET_PROTOCOL.md). */
 const Board = (() => {
   const W = 800, H = 380, AUTO_SEND_MS = 2500;
@@ -22,7 +22,8 @@ const Board = (() => {
       <div class="board-area"><canvas width="800" height="380" aria-label="Mab Cat's board: write your answer in the box"></canvas>
         <div class="board-btns"><button id="bClear">🧽 Clear</button><button class="primary" id="bDone">✅ Done</button></div>
         <div class="board-ask hidden" id="bAsk"><span id="bAskText"></span><button class="primary" id="bYes">Yes</button><button id="bNo">No</button></div>
-        <div class="board-note hidden" id="bNote"></div></div>`;
+        <div class="board-note hidden" id="bNote"></div>
+        <div class="board-rough hidden" id="bRough"><div id="bRoughSheet"></div><button class="primary" id="bMyTurn">✏️ My turn</button></div></div>`;
     container.appendChild(root);
     canvas = root.querySelector('canvas'); ctx = canvas.getContext('2d');
     canvas.addEventListener('pointerdown', down); canvas.addEventListener('pointermove', move);
@@ -32,6 +33,7 @@ const Board = (() => {
     root.querySelector('#bClose').onclick = () => send({ type: 'board_close' });
     root.querySelector('#bYes').onclick = () => confirm(true);
     root.querySelector('#bNo').onclick = () => confirm(false);
+    root.querySelector('#bMyTurn').onclick = () => $b('#bRough').classList.add('hidden');
   }
 
   const $b = (s) => root.querySelector(s);
@@ -114,6 +116,7 @@ const Board = (() => {
   function open(m) {
     clearInterval(nextTimer); pendingNext = 0; closing++;
     show = m; queue = []; progress = 0; ink = []; mark = null; busy = false;
+    $b('#bRough').classList.add('hidden');
     $b('#bTitle').textContent = m.expression; $b('#bItem').textContent = `${m.item} / ${m.total}`;
     $b('#bItem').classList.toggle('hidden', m.total <= 1);  // one asked problem: no "1 / 1"
     $b('#bAsk').classList.add('hidden'); note('');
@@ -124,6 +127,7 @@ const Board = (() => {
   function result(m) {
     if (!show || m.board_id !== show.board_id) return;
     busy = false; note('');
+    if (m.support !== 'rough') $b('#bRough').classList.add('hidden');
     if (m.status === 'confirm') {
       busy = true; $b('#bAskText').textContent = `Did you write ${m.read}?`; $b('#bAsk').classList.remove('hidden'); return;
     }
@@ -144,7 +148,14 @@ const Board = (() => {
       }, 300);
     }
   }
-  function hint(m) { if (show && m.board_id === show.board_id) addSteps(m.steps); }
+  function hint(m) { if (show && m.board_id === show.board_id) { $b('#bRough').classList.add('hidden'); addSteps(m.steps); } }
+  /** board_rough: a smaller sum from the curriculum worked step by step, then the child's own sum to do. It
+      stays until "My turn", an answer, or the next help (the answer box beside it stays free to write in). */
+  function rough(m) {
+    if (!show || m.board_id !== show.board_id) return;
+    $b('#bRoughSheet').innerHTML = Lesson.roughSheet(m.title, m.lines, m.your_turn, 0.4, 1.6);
+    $b('#bRough').classList.remove('hidden');
+  }
   function close(m) {
     clearInterval(nextTimer); clearTimeout(idle);
     const s = m && m.summary;
@@ -161,5 +172,5 @@ const Board = (() => {
     $b('#bMic').classList.toggle('off', rms == null);
     $b('#bLevel').style.width = rms == null ? '0' : Math.min(100, rms * 400) + '%';
   }
-  return { mount, open, result, hint, close, setExpression, setLevel, get active() { return !!show; } };
+  return { mount, open, result, hint, rough, close, setExpression, setLevel, get active() { return !!show; } };
 })();

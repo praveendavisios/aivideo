@@ -281,13 +281,13 @@ class VoiceSession:
         self.worker = None
         self.runner_task = None
         self.tasks = set()
+        self.patient = False        # a question waits: longer pauses allowed (set_patience)
+        self.vad_analyzer = None
 
     # ------------------------------------------------------------ lifecycle
     async def start(self):
-        vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=settings.VAD_STOP_SECS,
-                                                                                confidence=settings.VAD_CONFIDENCE,
-                                                                                min_volume=settings.VAD_MIN_VOLUME)),
-                           audio_idle_timeout=1.0)
+        self.vad_analyzer = SileroVADAnalyzer(params=self._vad_params())
+        vad = VADProcessor(vad_analyzer=self.vad_analyzer, audio_idle_timeout=1.0)
         self.tts = MabCatTTS(self)
         pipeline = Pipeline([vad, MabCatSTT(self), TeacherBridge(self), self.tts, ClientAudioOut(self)])
         self.worker = PipelineWorker(
@@ -305,6 +305,22 @@ class VoiceSession:
         self.runner_task = asyncio.create_task(runner.run())
         await asyncio.wait_for(started.wait(), timeout=20)
         return self
+
+    def _vad_params(self):
+        return VADParams(stop_secs=self.stop_secs, confidence=settings.VAD_CONFIDENCE, min_volume=settings.VAD_MIN_VOLUME)
+
+    @property
+    def stop_secs(self):
+        return settings.VAD_THINK_SECS if getattr(self, "patient", False) else settings.VAD_STOP_SECS
+
+    def set_patience(self, on):
+        """A question is waiting: give the child time to think mid-sentence ("seven... and then... eight")."""
+        on = bool(on)
+        if on == getattr(self, "patient", False):
+            return
+        self.patient = on
+        if getattr(self, "vad_analyzer", None) is not None:
+            self.vad_analyzer.set_params(self._vad_params())
 
     async def stop(self):
         for t in list(self.tasks):
@@ -353,7 +369,7 @@ class VoiceSession:
         """The client says the child finished (push-to-talk released): close the turn now."""
         if self.worker:
             silence = bytes(int(16000 * 0.1) * 2)
-            for _ in range(int(settings.VAD_STOP_SECS * 10) + 2):
+            for _ in range(int(self.stop_secs * 10) + 2):
                 await self.worker.queue_frame(InputAudioRawFrame(audio=silence, sample_rate=16000, num_channels=1))
 
     def set_language(self, language):

@@ -421,6 +421,9 @@ def make_problem(level, rng):
 
 
 def _say(lang, key, **kw):
+    if key not in PHRASES["en"]:  # the rough sheet and "take your time" (conversation/phrases.py, every language)
+        from ..conversation import phrases
+        return phrases.text(lang, key, **kw)
     table = PHRASES.get(languages.base(lang) or "en", PHRASES["en"])
     val = table.get(key, PHRASES["en"][key])
     if isinstance(val, list):
@@ -449,7 +452,8 @@ class Problem:
         self.attempts = 0
         self.hinted = False
         self.pending_confirm = None
-        self.solved = False  # finished: answered correctly, or shown the answer after two tries
+        self.solved = False  # finished: answered correctly, or worked out together after every help
+        self.help_i = 0      # the next help in MathPractice.HELP
 
     @property
     def tokens(self):
@@ -519,6 +523,7 @@ class MathPractice:
         self.language = languages.base(language) or "en"
         self.level = level or level_for(student)
         self.problems = list(problems or [])  # (op, a, b) from the curriculum, in order; empty: made up by level
+        self.examples = list(self.problems)   # the curriculum's sums, for rough sheet examples (never made up)
         self.total = min(total, len(self.problems)) if self.problems else total
         self.rng = random.Random(seed)
         self.correct = 0
@@ -597,7 +602,8 @@ class MathPractice:
             d = handwriting.mirrored(reading, str(p.answer))[0]
             return [base | {"correct": False, "clear": True, "mirrored": d, "steps": p.model_digit_steps(d)}], \
                 self.say("mirrored", d=d), "concerned"
-        if p.attempts == 1:  # first miss: a hint, then try again
+        kind, ex = self.next_help(p)
+        if kind == "hint":  # first miss: a hint, then try again (taking their time)
             p.hinted = True
             small = p.countable
             hint = p.counting_dots() if small and p.level > 1 else []
@@ -607,17 +613,39 @@ class MathPractice:
                 text = self.say("wrong") + " " + self.say("hint_" + p.op)
             else:
                 text = self.say("wrong_big") + " " + self.say("hint_big", a=p.a, b=p.b, op_name=p.op)
-            return [base | {"correct": False, "clear": True},
-                    {"type": "board_hint", "board_id": p.id, "steps": hint}], text, "concerned"
-        if p.attempts == 2:  # second miss: worked on the board, a smaller step, then try again (no answer yet)
+            return [base | {"correct": False, "clear": True, "support": "hint"},
+                    {"type": "board_hint", "board_id": p.id, "steps": hint}], text + " " + self.say("take_time"), "concerned"
+        if kind == "rough":  # a smaller sum from the curriculum, worked step by step on the rough sheet
+            return [base | {"correct": False, "clear": True, "support": "rough"},
+                    {"type": "board_rough", "board_id": p.id, "title": self.say("rough_title"), "lines": ex["lines"],
+                     "your_turn": ex["your_turn"], "note": self.say("rough_your_turn"), "example": list(ex["example"])}], \
+                ex["say"], "encouraging"
+        if kind == "explain":  # the child's own sum, split into a step they can do (no answer yet)
             text, dots = self.explain(p)
             return [base | {"correct": False, "clear": True, "support": "explain"},
                     {"type": "board_hint", "board_id": p.id, "steps": dots}], text, "concerned"
-        p.solved = True  # third miss: solved together, the answer in green, then the next one
+        p.solved = True  # every help tried: solved together, the answer in green, then the next one
         self._finish(False)
         return [base | {"correct": False, "next": True, "steps": p.solution_steps(), "expected": p.answer,
                         "support": "together"}], \
             self.say("together") + " " + self.say("solution", c=p.answer), "neutral"
+
+    HELP = ("hint", "rough", "explain", "together")
+
+    def next_help(self, p):
+        """(kind, rough sheet): one help per miss, in HELP order; no rough sheet when the curriculum has no sum
+        of this kind (made-up sums never become examples)."""
+        from ..teaching import rough
+        while p.help_i < len(self.HELP):
+            kind = self.HELP[p.help_i]
+            p.help_i += 1
+            if kind == "rough":
+                ex = rough.math_example((p.op, p.a, p.b), self.examples, self.language)
+                if ex:
+                    return kind, ex
+                continue
+            return kind, None
+        return "together", None
 
     def explain(self, p):
         """(what to say, dots for the board) for the second try: count the dots, or split the sum into a

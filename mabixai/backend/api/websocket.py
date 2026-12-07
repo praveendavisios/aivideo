@@ -30,7 +30,7 @@ from .. import languages
 from ..board import handwriting, math_practice
 from ..speech.language import code_switching
 from ..teaching import student_engine
-from ..teaching.teacher import TeacherEngine, expression
+from ..teaching.teacher import DONT_KNOW, TeacherEngine, expression
 from ..conversation import intents as conv_intents
 from ..conversation.language import LanguageManager, describe as describe_language
 from ..conversation.orchestrator import ConversationOrchestrator
@@ -206,8 +206,30 @@ def _run_teacher(session_id, method, *args):
 SPOKEN = ("teacher_response", "quiz_question")
 
 
+WAIT_FOR_ANSWER = {"quiz_question", "quiz_help", "board_show", "board_hint", "board_rough"}
+DONE_WAITING = {"teach_show", "teach_close", "board_close", "session_ended"}
+
+
+def _patience(conn, messages):
+    """While a question waits for the child, Mab Cat lets them pause to think mid-sentence before she decides
+    they have finished (VAD_THINK_SECS instead of VAD_STOP_SECS)."""
+    v = getattr(conn, "voice", None)
+    if not v or not hasattr(v, "set_patience"):
+        return
+    wait = None
+    for m in messages:
+        t = m.get("type")
+        if t in WAIT_FOR_ANSWER or (t == "teacher_response" and m.get("support")):
+            wait = True
+        elif t in DONE_WAITING or (t == "board_result" and m.get("next")):
+            wait = False
+    if wait is not None:
+        v.set_patience(wait)
+
+
 async def deliver(conn, messages, language="en"):
     """Send teacher messages, then stream TTS for the spoken ones (cancellable)."""
+    _patience(conn, messages)
     spoken = []
     for m in messages:
         if str(m.get("type", "")).startswith("_"):
@@ -772,6 +794,7 @@ async def _board_problem(conn, op, a, b, speak=True, language=None):
     if not (conn.board and conn.board.single):
         st = await asyncio.to_thread(_load_student, conn)
         conn.board = math_practice.MathPractice(st, language, total=1)
+        conn.board.examples = (await asyncio.to_thread(_curriculum_problems, conn))[0]  # rough sheet examples
     conn.board.language = languages.base(language) or "en"
     p = conn.board.set_problem(op, a, b)
     await conn.send(p.show())
@@ -900,7 +923,18 @@ async def _board_text(conn, text, input_kind="text", language=None, allow_start=
         if math_practice.wants_stop(text):
             await _board_close(conn, "stopped")
             return True
+        lang = _reply_language(conn, text, language)
+        if conv_intents.thinking(text):  # "let me think", "umm": not an answer; Mab Cat waits and listens
+            from ..conversation import phrases
+            say = phrases.text(lang, "thinking_ok")
+            await asyncio.to_thread(_board_turns, conn.session_id, [("student", text), ("teacher", say)])
+            await deliver(conn, _board_say(conn, say, "happy") + [expression("listening")], lang)
+            return True
         reply = math_practice.read_reply(text)
+        if reply["answer"] is None and DONT_KNOW.search(text):  # stuck: the next help, never the answer straight away
+            b.problem.pending_confirm = None
+            await _board_send_outcome(conn, "wrong", "", None, f"board-{input_kind}")
+            return True
         if reply["answer"] is None and reply["problem"]:
             if b.single and asked and asked != (b.problem.op, b.problem.a, b.problem.b):
                 await _board_problem(conn, *asked, language=_reply_language(conn, text, language))  # that one now

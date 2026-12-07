@@ -293,17 +293,33 @@ def test_ws_consent_required_then_full_lesson_loop(client, world):
         assert ev["correct"] is True and ev["evaluator"] == "keyword-overlap"
         assert next(g for g in got if g["type"] == "quiz_question")["question_index"] == 2
 
-        # "I don't know" → a hint; again → explained another way and asked again (no answer yet);
-        # a third time → solved together, the child says it back, then the next question
+        # Mab Cat never tells the answer straight away: "let me think" is not a try; "I don't know" → a hint
+        # (take your time); again → a small example from the book on her rough sheet (not this answer); again →
+        # explained another way and asked again; again → finish it together (the end left for the child);
+        # only then solved together, the child says it back, then the next question
+        ws.send_text(json.dumps({"type": "student_answer", "text": "hmm let me think"}))
+        got, _ = recv_spoken(ws)
+        said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        assert "take your time" in said.lower() and not any(g["type"] == "answer_evaluation" for g in got)
         ws.send_text(json.dumps({"type": "student_answer", "text": "I don't know"}))
         got, _ = recv_spoken(ws)
         said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
         assert ("not to know" in said or "think about it together" in said) and "green pigment" not in said
+        assert "Take your time" in said
         ws.send_text(json.dumps({"type": "student_answer", "text": "i dont know"}))
+        got, _ = recv_spoken(ws)
+        said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        assert "Your lesson asks: What do plants need to make food?" in said and "Now you try yours" in said
+        assert "green pigment" not in said  # an example from the book, never this question's answer
+        ws.send_text(json.dumps({"type": "student_answer", "text": "I don't know"}))
         got, _ = recv_spoken(ws)
         said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
         assert "another way" in said and "green pigment" not in said and "question" in said
         assert not any(g["type"] == "quiz_question" and not g.get("repeat") for g in got)
+        ws.send_text(json.dumps({"type": "student_answer", "text": "I don't know"}))
+        got, _ = recv_spoken(ws)
+        said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")
+        assert "finish this" in said and "…" in said and not any(g.get("say_back") for g in got)
         ws.send_text(json.dumps({"type": "student_answer", "text": "I don't know"}))
         got, _ = recv_spoken(ws)
         said = " ".join(g["text"] for g in got if g["type"] == "teacher_response")

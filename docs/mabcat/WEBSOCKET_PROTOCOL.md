@@ -81,7 +81,7 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 | `media_ready` | `kind` (`illustration`), `material_id`, `url` (GET with the user token; robots fetch via their owner's API) |
 | `usage_limit_reached` | daily limit hit |
 | `session_ended` | `summary` (answers, correct, accuracy, level, strengths, needs_practice, next) |
-| `board_show`, `board_result`, `board_hint`, `board_close` | see §7 |
+| `board_show`, `board_result`, `board_hint`, `board_rough`, `board_close` | see §7 |
 | `teach_show`, `teach_close` | see §8 |
 | `language_changed`, `teach_held`, `lesson_paused`, `lesson_resumed`, `interrupt_ack`, `speech_resumed`, `standby`, `standby_ignored`, `wake` | see §9 |
 | `curriculum_changed` | `student_id`, `curriculum_id`, `action` (`assigned`/`revoked`): a curriculum was given to or taken from the student — reload the lesson library |
@@ -190,8 +190,8 @@ draw it (dashed outline) and accept ink only inside it (a 10-unit margin is fine
 | status | meaning | client does |
 |---|---|---|
 | `correct` | right answer | show ✓, keep the ink; `next: true` |
-| `wrong` | first miss | show ✗; `clear: true` → wipe the ink after ~1 s; a `board_hint` follows |
-| `wrong` (second miss) | answer shown | `next: true`, `steps` write the answer in green in the box, `expected` is the answer |
+| `wrong` | a miss (or "I don't know") | show ✗; `clear: true` → wipe the ink after ~1 s; `support` says which help follows (below) |
+| `wrong` (every help tried) | solved together | `next: true`, `support: "together"`, `steps` write the answer in green in the box, `expected` is the answer |
 | `mirrored` | a digit written back to front (Ɛ for 3) | `clear: true`, `mirrored: 3`, `steps` write a model digit to copy |
 | `confirm` | unsure reading | show "Did you write `read`?" with Yes / No → `board_confirm` (the child may also say yes/no) |
 | `unreadable` | could not read it | `clear: true`; ask the child to write again |
@@ -199,6 +199,25 @@ draw it (dashed outline) and accept ink only inside it (a 10-unit margin is fine
 
 `board_hint` — `{"type":"board_hint","board_id":"…","steps":[…]}`: counting dots (crossed out for take-away)
 to draw under the problem. Steps may be empty when the numbers are too big for dots (then the hint is spoken).
+
+**Help when the child is stuck** — one per miss, never the answer first (`support` in `board_result`):
+
+1. `hint` — counting dots (`board_hint`) and "Take your time";
+2. `rough` — Mab Cat's **rough sheet**: a smaller sum *from the child's curriculum* of the same kind, worked out
+   step by step, then "Your turn". Sent only when the curriculum has such a sum (made-up sums — the fun corner —
+   never become examples; this step is skipped);
+3. `explain` — the child's own sum split into a step they can do (dots, or tens first), no answer;
+4. `together` — the answer in green, said together, then the next sum.
+
+`board_rough` — over the left of the board; hide it on the next `board_result`, `board_hint`, `board_show` or close:
+```json
+{"type":"board_rough","board_id":"brd_…","title":"Rough sheet","lines":["2 + 3 = ?","3: 4, 5","2 + 3 = 5"],
+ "your_turn":"7 + 5 = ?","note":"Now you try yours. Take your time!","example":["add",2,3]}
+```
+`lines` (at most 4) appear one by one as Mab Cat says them; sums use digits and `+ - × ÷` (the robot writes × as x
+and ÷ as /). `title` and `note` are in the child's language. The robot shows a **My turn** button that puts the
+sheet away (nothing is sent). "Let me think" / "umm" on the board is not an answer: Mab Cat says "Take your time,
+I'm listening" and waits; "I don't know" counts as a miss and brings the next help.
 
 `board_close` — `{"type":"board_close","reason":"finished|stopped|closed","summary":{"correct":4,"total":5,"level":3}}`:
 show the stars briefly, then go back to the face.
@@ -278,19 +297,38 @@ to tap) and `answer_evaluation` (tick / cross). With `"teach"` the question also
 step's): a drawing the question names, else the lesson's own picture — never the answer's words. Show it moving;
 a tap only pokes the part (no label — it could give the answer away; nothing is sent).
 
-When the child gets it wrong (or says "I don't know"), Mab Cat teaches it step by step, one level per try:
+When the child gets it wrong (or says "I don't know"), Mab Cat does not tell the answer. She helps step by step,
+one level per try:
 
-1. **hint** — a hint for this question;
-2. **explain** — the lesson step that teaches it again (with that step's picture), then an easier question;
-3. **together** — she works the answer out with the child and asks them to say it back.
+1. **hint** — a hint for this question, and "Take your time — tell me what you think";
+2. **example** — a small worked example on her **rough sheet**, *from the curriculum only*: another sum from the
+   child's curricula worked out step by step (for a sum), else the lesson's own worked example from the uploaded
+   book, else another book question with the book's answer. Never one that holds this question's answer; no
+   such example → this level is skipped. It ends with "Your turn" and the child's own question;
+3. **explain** — the lesson step that teaches it again (with that step's picture), then an easier question;
+4. **guided** — the child's own answer with its end left for them ("7: 8, 9, 10, 11, ?", "Sunlight, water and ___");
+5. **together** — only now she works the answer out with the child and asks them to say it back.
+
+Thinking aloud is not a try: "let me think", "hmm", "wait, I know" (six languages, at most six words, no
+numbers) gets "Take your time, I'm listening" (`teacher_response` `support: "wait"`), and the try count stays.
 
 With `"teach"` each level also comes as `quiz_help`; the question and its answers stay on the board:
 ```json
 {"type":"quiz_help","session_id":"ses_…","question_index":2,"kind":"explain","title":"Let's learn it again",
  "lines":["Roots take in water from the soil."],"highlight":["water","soil"],"text":"…","picture":{…}}
 ```
-`kind` is `hint`, `explain` or `together`; `title` is in the lesson's language; `picture` comes only with
-`explain` (keep the current picture otherwise). Ignore it when `question_index` is not the question shown.
+`kind` is `hint`, `example`, `explain`, `guided` or `together`; `title` is in the lesson's language; `picture`
+comes only with `explain` (keep the current picture otherwise). Ignore it when `question_index` is not the
+question shown.
+
+`example` — the rough sheet; show `lines` one by one over the picture card, then "Your turn: `your_turn`":
+```json
+{"type":"quiz_help","kind":"example","title":"My rough sheet","lines":["2 + 3 = ?","3: 4, 5","2 + 3 = 5"],
+ "your_turn":"7 + 5 = ?","note":"Now you try yours. Take your time!","highlight":[],"text":"…","question_index":1}
+```
+Keep the sheet up for `guided` and `together` (the child can look back at it); hide it on the next question, step,
+close or a help with a `picture`. Lines in a script the robot's font cannot draw are read out (the robot shows
+"(Mab Cat is reading it)"). `guided` — `lines` with `___` or `?` where the child finishes it.
 
 ### Worksheet
 
@@ -394,6 +432,13 @@ language model when one is configured, else kept and only Mab Cat's words change
   few seconds, in the same order (`conversation/self_echo.py`), is dropped with
   `{"type":"processing_status","status":"own_voice_ignored"}`, and if it had stopped her she goes on
   (`speech_resumed`). A child answering with some of her words ("seven plus five is twelve") is not dropped.
+
+### Room to talk
+
+While a question waits for an answer (after `quiz_question`, `quiz_help`, `board_show`, `board_hint`,
+`board_rough` or a spoken help), the server's end-of-turn silence grows from `MABCAT_VAD_STOP_SECS` (1.2 s) to
+`MABCAT_VAD_THINK_SECS` (2.2 s), so a child who stops to think is not cut off. It goes back on the next lesson
+step (`teach_show`), a `board_result` with `next`, `board_close`, `teach_close` or the end of the session. Thinking aloud ("hmm, let me think") is never marked wrong.
 
 ### The lesson waits
 

@@ -188,6 +188,7 @@ Flash, then watch the log:
 | `MABCAT_LID_MIN` | 0.75 | audio language-ID confidence needed for automatic switching |
 | `MABCAT_VOICE_LID` | 1 | run audio language ID on robot utterances |
 | `MABCAT_VAD_STOP_SECS` | 1.2 | silence that ends the child's turn (0.8 cut children off while thinking) |
+| `MABCAT_VAD_THINK_SECS` | 2.2 | the same while a question waits for the child's answer (thinking time) |
 | `MABCAT_VAD_MIN_VOLUME` | 0.6 | loudness that counts as speech; lower (0.4) if a quiet child's words are lost |
 | `MABCAT_TIMEZONE` | Asia/Kolkata | for "good morning / afternoon / evening" |
 | `MABCAT_RESUME_HOURS` | 12 | how long a dropped lesson is offered again |

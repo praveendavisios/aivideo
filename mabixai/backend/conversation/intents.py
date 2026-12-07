@@ -63,6 +63,19 @@ SUMS = re.compile(r"\b(sums?|maths?|mathematics|numbers?|add|addition|plus|minus
                   r"|കണക്ക്|കൂട്ട|गणित|गिनती|जोड़|घटा|கணக்கு|கூட்ட|ಲೆಕ್ಕ|ಕೂಡಿ|లెక్క|కూడిక", re.I)
 
 
+THINKING = re.compile(r"^\W*(let me think|let me see|i'?m (still )?thinking|thinking|h+m+|u+m+|u+h+|wait|hold on|"
+                      r"one (minute|second|sec)|just a (minute|second|sec)|give me (a )?(minute|second|time))\b"
+                      r"|ആലോചിക്കട്ടെ|ആലോചിക്കുന്നു|ഒരു മിനിറ്റ്|നിൽക്കൂ|सोचने दो|सोच रहा|सोच रही|रुको|एक मिनट|"
+                      r"யோசிக்க|யோசிக்கிறேன்|ஒரு நிமிடம்|ಯೋಚಿಸುತ್ತಿದ್ದೇನೆ|ಯೋಚಿಸ್ತೀನಿ|ಒಂದು ನಿಮಿಷ|ఆలోచిస్తున్నా|"
+                      r"ఆలోచించనివ్వు|ఒక్క నిమిషం", re.I)
+
+
+def thinking(text):
+    """ "Let me think", "umm", "wait", "ആലോചിക്കട്ടെ": the child is thinking aloud, not answering."""
+    t = text or ""
+    return bool(THINKING.search(t)) and _short(t, 6) and not re.search(r"\d", t)
+
+
 def wants_play(text):
     """ "Let's play a game", "can we play?", "കളിക്കാം" (not a question about something)."""
     t = text or ""

@@ -95,6 +95,7 @@ class Settings:
     # Silence that ends the child's turn. Children pause to think mid-sentence ("the answer is... seven"):
     # 0.8 s cut them off on the robot, so 1.2 s.
     VAD_STOP_SECS = float(os.environ.get("MABCAT_VAD_STOP_SECS", "1.2"))
+    VAD_THINK_SECS = float(os.environ.get("MABCAT_VAD_THINK_SECS", "2.2"))  # while a question waits: time to think
     VAD_CONFIDENCE = float(os.environ.get("MABCAT_VAD_CONFIDENCE", "0.7"))  # Silero speech probability
     VAD_MIN_VOLUME = float(os.environ.get("MABCAT_VAD_MIN_VOLUME", "0.6"))  # lower it for a quiet child
 

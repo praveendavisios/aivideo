@@ -62,6 +62,30 @@ def _first_letter(word):
     return out
 
 
+VIRAMA = "\u094d\u0d4d\u0ccd\u0c4d"  # Hindi, Malayalam, Kannada, Telugu (Tamil's pulli stays visible)
+
+
+def _graphemes(word):
+    out = []
+    for ch in word or "":
+        if out and (unicodedata.category(ch).startswith("M") or ch == "\u200d" or out[-1].endswith("\u200d")
+                    or out[-1][-1] in VIRAMA):  # a conjunct ("ച്ച") is one letter to a child
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+
+def pattern(word):
+    """The first letter and a gap for each other letter: "c _ _" for cat."""
+    words = [[x for x in _graphemes(w)] for w in (word or "").split()]
+    if not words or not words[0]:
+        return None
+    first, *rest = words
+    out = [" ".join([first[0]] + ["_"] * (len(first) - 1))] + [" ".join(["_"] * len(w)) for w in rest]
+    return "   ".join(out)
+
+
 def hint(q, lang):
     return phrases.text(lang, "fun_hint", letter=_first_letter(q.get("expected_answer")))
 

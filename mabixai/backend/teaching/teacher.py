@@ -25,7 +25,7 @@ from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress,
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import fun, lesson_board, llm, scenes, student_engine
+from . import fun, lesson_board, llm, rough, scenes, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -526,7 +526,7 @@ class TeacherEngine:
         st = {"kind": "quiz", "title": text, "lines": [], "say": "", "picture": None if named else self._lesson_picture(node)}
         return scenes.for_step(st, lang)
 
-    def _help(self, kind, lines, highlight=(), picture=None):
+    def _help(self, kind, lines, highlight=(), picture=None, your_turn=None):
         """Help under the question on the board (quiz_help): a hint, the lesson's own step with its picture,
         or the answer worked out together. The question stays the same."""
         if not self.state.get("teach") or self.state.get("phase") != "awaiting_answer":
@@ -534,10 +534,13 @@ class TeacherEngine:
         q = self.state["questions"][self.state["q_index"]]
         lang = self.state.get("lang", "en")
         msg = {"type": "quiz_help", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
-               "kind": kind, "title": phrases.text(lang, "help_" + kind), "lines": [x for x in lines if x][:3],
+               "kind": kind, "title": phrases.text(lang, "help_" + kind), "lines": [x for x in lines if x][:rough.MAX_LINES],
                "highlight": list(highlight), "text": self._question_text(q)}
         if picture:
             msg["picture"] = picture
+        if your_turn:  # the rough sheet ends with the child's own question, theirs to do
+            msg["your_turn"] = your_turn
+            msg["note"] = phrases.text(lang, "rough_your_turn")
         self.out.append(msg)
 
     def _teaching_step(self, q):
@@ -565,6 +568,7 @@ class TeacherEngine:
         self.state["attempts"] = 0
         self.state.pop("hints", None)
         self.state.pop("say_back", None)
+        self.state.pop("help_i", None)
         if self.state["q_index"] < len(self.state["questions"]):
             self._ask()
             return
@@ -628,11 +632,105 @@ class TeacherEngine:
             return self._p("hint_starts", start=" ".join(words[:n]) + "…")
         return self._p("hint_default")
 
-    # -- answers: hint, explain another way, an easier question, then solve it together (never straight away)
-    SCAFFOLD = ("hint", "explain", "together")
+    # -- answers: Mab Cat does not tell the answer. One help per try, the child taking their time:
+    # a hint; a small example from the curriculum worked on her rough sheet; the lesson's own step again and an
+    # easier question; finishing it together (the child does the last step); only then the answer, said together.
+    SCAFFOLD = ("hint", "example", "explain", "guided", "together")
+    FUN_HELP = ("hint", "guided", "together")
+
+    def _pick_help(self, q):
+        """The next help for this question: (kind, rough sheet or None). Skips a rough sheet when the curriculum
+        has no example for it, and "finish it together" when there is nothing to leave for the child."""
+        order = self.FUN_HELP if q.get("fun") else self.SCAFFOLD
+        i = self.state.get("help_i", 0)
+        while i < len(order):
+            kind, ex = order[i], None
+            i += 1
+            if kind == "example":
+                ex = self._rough_example(q)
+                if not ex:
+                    continue
+            if kind == "guided" and not self._guided_lines(q):
+                continue
+            self.state["help_i"] = i
+            return kind, ex
+        self.state["help_i"] = len(order)
+        return "together", None
+
+    def _sums_in_curricula(self):
+        """The sums in the student's assigned curricula, this lesson's curriculum first."""
+        from ..board import math_practice
+        cids = self._curricula()
+        if self.session.curriculum_id in cids:
+            cids = [self.session.curriculum_id] + [c for c in cids if c != self.session.curriculum_id]
+        return math_practice.curriculum_problems([n for cid in cids for n in service.leaf_nodes_in_order(self.db, cid)])
+
+    def _rough_example(self, q):
+        """A small example from the curriculum for the rough sheet (rough.py), in the child's language."""
+        from ..board import math_practice
+        if q.get("fun"):
+            return None
+        lang = self.state.get("lang") or self.reply_language()
+        prob = math_practice.parse_problem(q.get("question", ""))
+        if prob:
+            return rough.math_example(prob, self._sums_in_curricula(), lang)
+        node = self.db.get(CurriculumNode, self.state["node_id"]) if self.state.get("node_id") else None
+        ex = rough.book_example(node, q, lang) if node else None
+        if ex:
+            lines = [self._translated(x) for x in ex["lines"]]
+            if lines != ex["lines"]:
+                ex.update(lines=lines, say=f"{phrases.text(lang, 'rough_lesson')} {' '.join(lines)} "
+                                           f"{phrases.text(lang, 'rough_your_turn')}")
+            ex["your_turn"] = self._question_text(q)
+        return ex
+
+    def _translated(self, text):
+        """Curriculum text in the conversation language (the model translates it once; kept), else as written."""
+        lang = self.state.get("lang") or self.reply_language()
+        cur = self.db.get(Curriculum, self.session.curriculum_id) if self.session.curriculum_id else None
+        if not self.conv.get("language_set") or not cur or languages.base(cur.language) == languages.base(lang) \
+                or not llm.available():
+            return text
+        cache = self.state.setdefault("tr_cache", {})
+        key = f"{lang}:{text}"
+        if key not in cache:
+            try:
+                name = (languages.LANGUAGES.get(lang) or {}).get("name", "English")
+                data = llm.chat_json([{"role": "user", "content": f"Translate this for a child into {name}. Keep its "
+                                       f"meaning exactly. Return JSON {{\"text\": str}}\n{text}"}])
+                cache[key] = str(data.get("text") or "").strip() or text
+            except llm.LLMUnavailable:
+                return text
+        return cache[key]
+
+    def _guided_lines(self, q):
+        """(lines, what to finish) for doing it together: the child's own sum worked up to its last step, or
+        the answer with its end left blank ("Sunlight, water and ___")."""
+        from ..board import math_practice
+        lang = self.state.get("lang") or self.reply_language()
+        if q.get("fun"):
+            pat = fun.pattern(q.get("expected_answer"))
+            return ([pat], pat) if pat else None
+        prob = math_practice.parse_problem(q.get("question", ""))
+        if prob:
+            w = rough.worked(*prob, lang, hide=True)
+            return (w[0], w[0][-1].replace("?", "…")) if w else None
+        b = rough.blanks(q.get("expected_answer"))
+        return ([b], b.replace("___", "…")) if b else None
+
+    def _guided(self, q, lead):
+        lines, start = self._guided_lines(q)
+        self.say(f"{lead} {self._p('guided_say', start=start)}", "encouraging", support="guided")
+        self._help("guided", lines)
+        self.out.append(expression("listening"))
 
     def answer(self, text, language=None):
         q = self.state["questions"][self.state["q_index"]]
+        from ..conversation import intents
+        if intents.thinking(text):  # "let me think", "umm" (typed or said): not a try; Mab Cat waits
+            self.say(self._p("thinking_ok"), "happy", support="wait")
+            self.out.append(expression("listening"))
+            return
         if self.state.get("say_back"):  # the child says the answer we worked out together
             return self._said_back(q, text)
         if q.get("fun"):
@@ -656,10 +754,10 @@ class TeacherEngine:
         self.state["attempts"] += 1
         student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"], text,
                                       q.get("expected_answer", ""), ev["score"], ev["correct"], ev["evaluator"])
+        kind, ex = (None, None) if ev["correct"] else self._pick_help(q)
         self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
                          "score": ev["score"], "correct": ev["correct"], "evaluator": ev["evaluator"],
-                         "attempt": self.state["attempts"],
-                         "support": None if ev["correct"] else self.SCAFFOLD[min(self.state["attempts"], 3) - 1]})
+                         "attempt": self.state["attempts"], "support": kind})
         if ev["correct"]:
             self.state["correct"] += 1
             fb = ev.get("feedback") or self._p("praise") + (
@@ -667,43 +765,45 @@ class TeacherEngine:
             self.say(fb, "happy", engine)
             self._next_question()
             return
-        self._scaffold(q, ev, ev.get("feedback") or self._p("try_again"), engine)
+        self._scaffold(q, ev, ev.get("feedback") or self._p("try_again"), engine, kind, ex)
 
     def _fun_answer(self, q, text):
         """A fun corner answer: the picture's name in any launch language. Stuck: a clue, then together."""
         lang = self.state.get("lang", "en")
         ok = not DONT_KNOW.search(text) and fun.correct(text, q)
         self.state["attempts"] += 1
+        kind, ex = (None, None) if ok else self._pick_help(q)
         self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
                          "score": 1.0 if ok else 0.0, "correct": ok, "evaluator": "fun", "attempt": self.state["attempts"],
-                         "support": None if ok else ("hint" if self.state["attempts"] == 1 else "together")})
+                         "support": kind})
         if ok:
             self.state["correct"] += 1
             self.say(phrases.text(lang, "fun_right", x=q["expected_answer"]), "happy", mode="fun", in_curriculum=False)
             self._next_question()
             return
         lead = self._p("dont_know") if DONT_KNOW.search(text) else self._p("try_again")
-        self._scaffold(q, {}, lead)
+        self._scaffold(q, {}, lead, kind=kind, ex=ex)
 
-    def _scaffold(self, q, ev, lead, engine="offline"):
-        """Help after a wrong answer or "I don't know", one level per try:
-        1. a hint; 2. explain it another way (the board / the curriculum's example) and ask an easier question;
-        3. solve it together, then the child says the answer back."""
-        level = min(self.state["attempts"], len(self.SCAFFOLD))
-        if q.get("fun") and level >= 2:  # a picture's name: nothing to re-teach, say it together
-            level = 3
-        if level <= 1:
+    def _scaffold(self, q, ev, lead, engine="offline", kind=None, ex=None):
+        """The next help after a wrong answer or "I don't know" (_pick_help), then Mab Cat listens."""
+        if kind is None:
+            kind, ex = self._pick_help(q)
+        if kind == "hint":
             hint = self._hint(q, ev)
-            self.say(f"{lead} {hint}", "encouraging", engine, support="hint")
+            self.say(f"{lead} {hint} {self._p('take_time')}", "encouraging", engine, support="hint")
             self._help("hint", [hint])
-            self.out.append(expression("listening"))
-        elif level == 2:
+        elif kind == "example":  # a small example from the curriculum, step by step on the rough sheet
+            self.say(f"{lead} {ex['say']}", "encouraging", engine, support="example")
+            self._help("example", ex["lines"], your_turn=ex.get("your_turn"))
+        elif kind == "explain":
             self.say(f"{lead} {self._p('explain_again')}", "encouraging", engine, support="explain")
             self._reteach(q, ev)
             self._easier_question(q)
-            self.out.append(expression("listening"))
+        elif kind == "guided":
+            return self._guided(q, lead)
         else:
-            self._together(q)
+            return self._together(q)
+        self.out.append(expression("listening"))
 
     def _easier_question(self, q):
         """The same question asked more simply (the model, from the question and its answer only), else

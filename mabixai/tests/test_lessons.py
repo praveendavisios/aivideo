@@ -81,13 +81,18 @@ def until(ws, pred, limit=400):
 
 
 def solve_together(ws):
-    """After a hint: "I don't know" -> explained another way and asked again; again -> solved together;
-    the child says it back. The answer is never given before the third step."""
-    send(ws, type="student_answer", text="I don't know")
-    got = until(ws, lambda m: m.get("support") in ("again", "easier"))
-    assert not any(m.get("support") == "together" for m in got)
-    send(ws, type="student_answer", text="I don't know")
-    until(ws, lambda m: m.get("support") == "together")
+    """After a hint: "I don't know" again and again -> a rough sheet example from the curriculum (when there is
+    one), explained another way and asked again, finish it together, and only then solved together; the child
+    says it back. The answer is never given before every other help."""
+    seen = []
+    for _ in range(6):
+        send(ws, type="student_answer", text="I don't know")
+        got = until(ws, lambda m: m.get("support") in ("example", "again", "easier", "guided", "together"))
+        seen.append(got[-1]["support"])
+        if seen[-1] == "together":
+            break
+    assert seen[-1] == "together" and seen.count("together") == 1, seen
+    assert seen.index("guided") < seen.index("together") and any(k in seen for k in ("again", "easier")), seen
     send(ws, type="student_answer", text="okay")  # says it back
 
 
@@ -642,11 +647,24 @@ def test_greeting_offers_a_lesson_or_a_worksheet_and_the_worksheet_helps_step_by
         assert got[-1]["kind"] == "hint" and got[-1]["lines"] and got[-1]["question_index"] == 1
         send(ws, type="student_answer", text="I don't know")
         got, _ = recv_until(ws, {"quiz_help"})
+        sheet = got[-1]  # a small example from the book on the rough sheet, then the child's own question
+        assert sheet["kind"] == "example" and sheet["title"] == "Rough sheet" and sheet["lines"]
+        assert sheet["your_turn"] == q["text"] and sheet["note"] == "Now you try yours. Take your time!"
+        assert expected[0].lower() not in " ".join(sheet["lines"]).lower()
+        from_book = " ".join(t for _, t in fixtures.CHAPTER)  # the uploaded book: nothing made up
+        assert all(line.lstrip("→ ").rstrip("…")[:30].lower() in from_book.lower() for line in sheet["lines"]), sheet["lines"]
+        assert any("example from your lesson" in g.get("text", "") for g in got)
+        send(ws, type="student_answer", text="I don't know")
+        got, _ = recv_until(ws, {"quiz_help"})
         help2 = got[-1]
         assert help2["kind"] == "explain" and help2["lines"] and help2["picture"]["shapes"]
         assert help2["title"] == "Let's learn it again"
         assert not any(g["type"] == "quiz_question" for g in got)  # the same question stays
         recv_until(ws, {"teacher_response"})
+        send(ws, type="student_answer", text="I don't know")
+        got, _ = recv_until(ws, {"quiz_help"})
+        assert got[-1]["kind"] == "guided" and got[-1]["lines"][0].endswith("___")  # the end is the child's
+        assert got[-1]["lines"][0][:-4] in expected[0]
         send(ws, type="student_answer", text="I don't know")
         got, _ = recv_until(ws, {"quiz_help"})
         assert got[-1]["kind"] == "together" and got[-1]["lines"] == [expected[0]]
@@ -693,6 +711,9 @@ def test_fun_corner_when_no_curriculum_is_assigned(client, home):
         send(ws, type="student_answer", text=wrong)
         got, _ = recv_until(ws, {"quiz_help"})
         assert got[-1]["kind"] == "hint" and f"starts with {label[0]}" in got[-1]["lines"][0]
+        send(ws, type="student_answer", text="I don't know")
+        got, _ = recv_until(ws, {"quiz_help"})
+        assert got[-1]["kind"] == "guided" and got[-1]["lines"] == [fun.pattern(label)]  # "c _ _"
         send(ws, type="student_answer", text="I don't know")
         got, _ = recv_until(ws, {"quiz_help"})
         assert got[-1]["kind"] == "together" and got[-1]["lines"] == [label]
@@ -749,3 +770,12 @@ def test_fun_corner_answers_in_every_language():
     assert intents.classify("let's play a game")["intent"] == "play_game"
     assert intents.classify("can we play?")["intent"] == "play_game"
     assert intents.classify("let's play a maths game")["intent"] == "select_subject"
+
+
+def test_thinking_aloud_is_not_an_answer_in_any_language():
+    from mabixai.backend.conversation import intents
+    for t in ("let me think", "Umm", "hmm", "wait", "one minute", "I'm thinking", "ആലോചിക്കട്ടെ", "सोचने दो",
+              "யோசிக்கிறேன்", "ಒಂದು ನಿಮಿಷ", "ఆలోచిస్తున్నా"):
+        assert intents.thinking(t), t
+    for t in ("it is 12", "sunlight and water", "let me think, it is 7", "wait I know the leaves make food using sunlight"):
+        assert not intents.thinking(t), t

@@ -416,3 +416,82 @@ def test_curriculum_problems_are_read_from_questions_and_examples():
     p = mp.MathPractice(None, "en", level=1, total=5, problems=[("add", 7, 5), ("sub", 9, 3)])
     p.next_problem()
     assert p.total == 2 and (p.problem.op, p.problem.a, p.problem.b) == ("add", 7, 5)
+
+
+# ---------------------------------------------------------------- stuck: a rough sheet from the curriculum
+def test_stuck_on_a_sum_gets_a_rough_sheet_from_the_curriculum_never_the_answer_first(client, home):
+    """"Let me think" is not a try; then a hint (take your time); then a smaller sum FROM THE CURRICULUM worked
+    step by step on the rough sheet, with the child's own sum to do; then their own sum split into a step;
+    only after all that is the answer worked out together."""
+    curriculum = {("add", 7, 5), ("sub", 9, 3), ("add", 4, 4), ("sub", 12, 5), ("add", 3, 6), ("sub", 8, 2), ("add", 2, 3)}
+    with client.websocket_connect("/ws/mabcat/mabcat-board") as ws:
+        open_session(ws, home)
+        send(ws, type="student_message", text="What is 7 + 5?")
+        show = recv_until(ws, {"board_show"})[0][-1]
+        recv_spoken(ws)
+        send(ws, type="student_message", text="hmm let me think")
+        got, _ = recv_spoken(ws)
+        assert "take your time" in " ".join(g.get("text", "") for g in got).lower()
+        assert not any(g["type"] == "board_result" for g in got)  # thinking aloud is not a try
+        send(ws, type="student_message", text="it's 11")
+        got, _ = recv_until(ws, {"board_hint"})
+        assert any(g["type"] == "board_result" and g.get("support") == "hint" for g in got)
+        assert "Take your time" in " ".join(g.get("text", "") for g in recv_spoken(ws)[0])
+        send(ws, type="student_message", text="I don't know")
+        got, _ = recv_until(ws, {"board_rough"})
+        sheet = got[-1]
+        assert tuple(sheet["example"]) in curriculum and tuple(sheet["example"]) != ("add", 7, 5)  # from the curriculum
+        assert sheet["lines"] == ["2 + 3 = ?", "3: 4, 5", "2 + 3 = 5"] and sheet["your_turn"] == "7 + 5 = ?"
+        assert sheet["title"] == "Rough sheet" and "12" not in " ".join(sheet["lines"])
+        said = " ".join(g.get("text", "") for g in recv_spoken(ws)[0])
+        assert "rough sheet" in said and "Now you try yours" in said and "12" not in said
+        send(ws, type="student_message", text="13")
+        got, _ = recv_until(ws, {"board_hint"})
+        assert any(g["type"] == "board_result" and g.get("support") == "explain" for g in got)
+        assert "12" not in " ".join(g.get("text", "") for g in recv_spoken(ws)[0])
+        send(ws, type="student_message", text="I don't know")
+        got, _ = recv_until(ws, {"board_result"})
+        assert got[-1]["support"] == "together" and got[-1]["expected"] == 12
+        recv_spoken(ws)
+        send(ws, type="session_end")
+
+
+def test_rough_sheets_are_never_made_up():
+    from mabixai.backend.teaching import rough
+    assert rough.math_example(("add", 7, 5), [], "en") is None  # no curriculum sums: no rough sheet
+    assert rough.math_example(("add", 7, 5), [("sub", 9, 3), ("add", 7, 5)], "en") is None  # none of this kind
+    assert rough.math_example(("add", 7, 5), [("add", 6, 6)], "en") is None  # its answer would be the child's
+    ex = rough.math_example(("mul", 6, 7), [("mul", 3, 4)], "hi")
+    assert ex["lines"] == ["3 × 4 = ?", "4, 8, 12", "3 × 4 = 12"] and "समूह" in ex["say"]
+    # the fun corner's made-up sums never get a made-up example
+    practice = mp.MathPractice(None, "en", level=2, seed=3)
+    p = practice.next_problem()
+    assert [practice.next_help(p)[0] for _ in range(3)] == ["hint", "explain", "together"]
+    for op, a, b in [("add", 38, 25), ("sub", 61, 17), ("add", 9, 8), ("sub", 10, 10), ("mul", 7, 8), ("div", 56, 8)]:
+        lines, _ = rough.worked(op, a, b, "en")
+        assert lines[-1] == f"{a} {mp.SYMBOL[op]} {b} = {rough._answer(op, a, b)}"
+        hidden, _ = rough.worked(op, a, b, "en", hide=True)
+        assert hidden[-1].split("=")[1].strip() == "?"  # the last step is the child's
+
+
+def test_patience_while_a_question_waits():
+    from mabixai.backend.api import websocket as wsm
+
+    class Voice:
+        patient = None
+
+        def set_patience(self, on):
+            self.patient = on
+
+    class Conn:
+        voice = Voice()
+
+    c = Conn()
+    wsm._patience(c, [{"type": "quiz_question"}])
+    assert c.voice.patient is True
+    wsm._patience(c, [{"type": "teacher_response", "text": "hi"}])
+    assert c.voice.patient is True  # unchanged
+    wsm._patience(c, [{"type": "board_result", "next": True}, {"type": "board_show"}])
+    assert c.voice.patient is True  # the next problem waits too
+    wsm._patience(c, [{"type": "board_close"}])
+    assert c.voice.patient is False
