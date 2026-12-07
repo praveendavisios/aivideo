@@ -185,6 +185,10 @@ class ConversationOrchestrator:
             self.say(f"{hello} {self._p('resume_offer', title=node.title)}", "happy")
             return self._done()
         nxt = student_engine.next_node(self.db, self.student)
+        if not nxt and self.fun_ok():
+            self._offer({"kind": "fun"})
+            self.say(f"{hello} {self._p('fun_offer')}", "happy", offer="fun", mode="fun", in_curriculum=False)
+            return self._done()
         if not nxt:
             self.say(f"{hello} {self._p('ready')}", "happy")
             return self._done()
@@ -203,6 +207,12 @@ class ConversationOrchestrator:
             return self.e.out
         ctx = ctx or {}
         offer = self._live_offer()
+        if offer and offer.get("kind") == "fun" and not intents.NO.search(text):
+            picked = intents.fun_choice(text)
+            if picked:
+                self.conv.pop("offer", None)
+                self._log_student(text, language, meta, "fun_" + picked)
+                return self.fun_game(sums=picked == "sums")
         if offer and offer.get("kind") == "choice" and not intents.NO.search(text):
             picked = intents.choice(text)
             if picked == "lesson" and self.e._lesson_named(text) is not None:
@@ -258,8 +268,35 @@ class ConversationOrchestrator:
         if kind == "math":
             self._do("math_practice")
             return self._done()
+        if kind == "fun":  # "yes" to "sums, or What is this?": the picture game
+            return self.fun_game()
         self.say(self._p("declined"), "happy")
         return self._done()
+
+    # ---------------------------------------------------------------- the fun corner (teaching/fun.py)
+    def fun_ok(self):
+        """Games only while no curriculum is assigned: with one, Mab Cat teaches strictly from it."""
+        return not self.e._curricula()
+
+    def nothing_assigned(self, **extra):
+        """No lesson to teach: the fun corner when nothing is assigned, else say so."""
+        if self.fun_ok():
+            self._offer({"kind": "fun"})
+            self.say(self._p("fun_offer"), "happy", offer="fun", mode="fun", in_curriculum=False)
+        else:
+            self.say(self._p("nothing_assigned"), "thinking", **extra)
+        return self._done()
+
+    def fun_game(self, sums=False):
+        """Sums on the maths board (made up for the child's age: websocket._board_start), or "What is this?"
+        on the lesson board (a client without it gets the sums)."""
+        if not self.fun_ok():
+            return self.worksheet()  # a curriculum is assigned: its own practice
+        if sums or not self.st.get("teach"):
+            self._do("math_practice")
+            return self._done()
+        self.st.pop("after", None)
+        return self.e.start_fun(self.lang)
 
     # ---------------------------------------------------------------- worksheets
     def practice_node(self):
@@ -277,8 +314,7 @@ class ConversationOrchestrator:
         nxt = student_engine.next_node(self.db, self.student)
         if not node:
             if not nxt:
-                self.say(self._p("nothing_assigned"), "thinking")
-                return self._done()
+                return self.nothing_assigned()
             self.say(self._p("worksheet_learn_first", title=nxt["title"]), "happy")
             return self.e.start_lesson(nxt["node_id"])
         out = self.e.start_worksheet(node.id, lead=self._p("worksheet_go", title=node.title))
@@ -296,6 +332,12 @@ class ConversationOrchestrator:
         return self._done()
 
     # ---------------------------------------------------------------- intents
+    def _i_play_game(self, text, language, meta, it, ctx):
+        self._log_student(text, language, meta, "play_game")
+        if self.fun_ok():
+            return self.fun_game(sums=bool(intents.SUMS.search(text)))
+        return self.worksheet()  # "let's play" with a curriculum: a worksheet from it
+
     def _i_start_worksheet(self, text, language, meta, it, ctx):
         self._log_student(text, language, meta, "start_worksheet")
         return self.worksheet()
@@ -326,7 +368,7 @@ class ConversationOrchestrator:
                 self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
                 self.say(self._p("topic_not_assigned", next=nxt["title"]), "thinking", in_curriculum=False)
             else:
-                self.say(self._p("nothing_assigned"), "thinking", in_curriculum=False)
+                return self.nothing_assigned(in_curriculum=False)
             return self._done()
         res = self.resumable()
         if res:
@@ -335,8 +377,7 @@ class ConversationOrchestrator:
             self.say(self._p("resume_offer", title=node.title), "happy")
             return self._done()
         if not nxt:
-            self.say(self._p("nothing_assigned"), "thinking")
-            return self._done()
+            return self.nothing_assigned()
         self._offer({"kind": "lesson", "node_id": nxt["node_id"], "title": nxt["title"]})
         last = self.last_learned()
         self.say(self._p("subject_offer", last=last, next=nxt["title"]) if last and last != nxt["title"] else
@@ -380,7 +421,7 @@ class ConversationOrchestrator:
                 self.say(self._p("subject_none", subject=SUBJECT_NAMES.get(subject, subject), list=", ".join(titles)),
                          "thinking", in_curriculum=False)
             else:
-                self.say(self._p("nothing_assigned"), "thinking", in_curriculum=False)
+                return self.nothing_assigned(in_curriculum=False)
             return self._done()
         self._log_student(text, language, meta, "select_subject")
         node, all_done = self._next_in(cids)

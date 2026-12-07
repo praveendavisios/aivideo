@@ -146,7 +146,7 @@ Starting (the board opens whenever a problem is being solved):
   round. Its sums come **from the student's assigned curricula**: the lesson questions and worked examples
   ("What is 7 + 5?", "Find 9 - 3.", "2 + 3 = 5"), the current session's curriculum first, in order. If the
   curricula hold no sums, Mab Cat says so and goes on with the lesson; made-up sums by grade only when a
-  parent or teacher has turned on curiosity mode. With a maths curriculum, "let's do maths" offers its next
+  parent or teacher has turned on curiosity mode, or in the fun corner (no curriculum assigned yet, §9). With a maths curriculum, "let's do maths" offers its next
   lesson rather than practice.
 
 While a problem is open, a spoken or typed number is judged as the answer ("seven", "7", "൭", "4 plus 3 is 7";
@@ -427,7 +427,22 @@ otherwise `standby_ignored`. `standby` with `on:false` (or a tap, or any reply s
 
 Greeting by name with the time of day and the last lesson, then "Shall we start a lesson, or do a worksheet?
 Today's lesson is …" — "yes" / "lesson" starts the lesson, "worksheet" starts a worksheet (§8), a named lesson
-("teach me about leaves") starts that one. Offers answered by "okay" / "no", subject
+("teach me about leaves") starts that one.
+
+**Fun corner.** A child with no curriculum assigned yet is not taught made-up lessons. The greeting (and
+"let's learn", "worksheet", a subject) says "Your teacher hasn't given me lessons yet, so let's play! Shall we
+do some sums, or play What is this?" (`offer: "fun"`, `mode: "fun"`, `in_curriculum: false`). "Sums" /
+"addition" / "കണക്ക്" opens the maths board with sums made up for the child's age; "yes", "What is this",
+"let's play", "കളിക്കാം" (every launch language) starts the picture game on the lesson board:
+
+- a `teach_show` with `kind: "fun"` (`total` 1, `auto_next` true, title "Fun corner", a star — not one of the
+  answers), then 5 `quiz_question`s: "What is this?" in the child's language, a `picture` of one drawing and
+  three names in `options`. Right: any launch language's name ("cat", "പൂച്ച", "അത് പൂച്ചയാണ്"), or a tap;
+- stuck: a clue (`quiz_help` `hint`: "it starts with c"), then the name said together (`together`);
+- the done screen has `fun: true`, the stars, and "Shall we do some sums, or play What is this?" (offer again).
+
+A client without `"teach"` gets the sums. The answers are the drawings' own names, not curriculum facts.
+Assigning a curriculum turns the fun corner off: "let's play" then starts a worksheet from it. Offers answered by "okay" / "no", subject
 choice ("can we start mathematics?"), hints ("give me a hint"), "explain again", "bye" (ends the session):
 all arrive as ordinary `teacher_response` / `teach_show` / `board_show` messages. Replies made by the
 conversation layer have `engine: "conversation"`. Curiosity mode (off by default; `PUT

@@ -180,7 +180,7 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
 .lesson-pen.on{box-shadow:0 0 0 3px #3355e0;transform:scale(1.12)}
 .lesson-opt-plain{font-size:15px}
 .lesson-kind.k-find{background:#fde9f3;color:#b0236b}.lesson-kind.k-draw{background:#fff1d6;color:#9a5b00}
-.lesson-kind.k-worksheet{background:#efe6ff;color:#6d2fd6}.lesson-kind.k-help{background:#fff1d6;color:#9a5b00}.lesson-kind.k-together{background:#e2f6ed;color:#0f8a5c}
+.lesson-kind.k-worksheet{background:#efe6ff;color:#6d2fd6}.lesson-kind.k-fun{background:#ffeadb;color:#c2410c}.lesson-kind.k-help{background:#fff1d6;color:#9a5b00}.lesson-kind.k-together{background:#e2f6ed;color:#0f8a5c}
 @keyframes picDraw{to{stroke-dashoffset:0}}@keyframes picFill{to{fill-opacity:1}}
 @media (prefers-reduced-motion:reduce){.hw,.hw.hl,.lesson-opt,.lesson-stars .star,.pic .pic-s,.lesson-card,.lesson-paper.in,.lesson-badge,.lesson-big-emoji.wobble,.pic-part,.lesson-drawhint{animation:none;opacity:1;transform:none;stroke-dashoffset:0;fill-opacity:1;background-size:100% 100%}}
 @media(max-width:560px){.lesson-paper{grid-template-columns:1fr}.lesson-card{max-width:160px}}

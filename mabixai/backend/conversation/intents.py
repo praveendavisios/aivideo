@@ -12,7 +12,7 @@ from .language import requested_language
 
 INTENTS = ("greeting", "start_learning", "select_subject", "select_lesson", "ask_question", "request_explanation",
            "request_hint", "repeat_explanation", "next_step", "previous_step", "pause_learning", "resume_learning",
-           "change_language", "stop_learning", "end_session", "start_worksheet", "yes", "no", "statement")
+           "change_language", "stop_learning", "end_session", "start_worksheet", "play_game", "yes", "no", "statement")
 
 WAKE = re.compile(r"\b(?:hey|hi|hello|ok|okay)?[\s,]*m[ae]b+[\s-]*(?:c|k)at+\b|mabcat|\bmab\s*kat\b"
                   r"|മാബ്\s*ക്യാറ്റ്|മാബ്\s*കാറ്റ്|मैब\s*कैट|माब\s*कैट|மேப்\s*கேட்|மாப்\s*கேட்|ಮ್ಯಾಬ್\s*ಕ್ಯಾಟ್|ಮಾಬ್\s*ಕ್ಯಾಟ್"
@@ -56,6 +56,30 @@ def wants_worksheet(text):
     return bool(WORKSHEET.search(t)) and not math_practice.wants_math(t)
 
 
+PLAY = re.compile(r"\b(play|game|games|guess(ing)?)\b|കളി|खेल|விளையாட|ಆಟ|ఆట|ఆడదా|ఆడుకు", re.I)
+WHAT_IS_THIS = re.compile(r"\bwhat\s*is\s*this\b|\bpictures?\b|ഇത്\s*എന്താ|ചിത്ര|यह\s*क्या|तस्वीर|चित्र|இது\s*என்ன|படம்|படங்க"
+                          r"|ಇದು\s*ಏನು|ಚಿತ್ರ|ఇది\s*ఏమిటి|బొమ్మ", re.I)
+SUMS = re.compile(r"\b(sums?|maths?|mathematics|numbers?|add|addition|plus|minus|subtract(ion)?|count(ing)?)\b"
+                  r"|കണക്ക്|കൂട്ട|गणित|गिनती|जोड़|घटा|கணக்கு|கூட்ட|ಲೆಕ್ಕ|ಕೂಡಿ|లెక్క|కూడిక", re.I)
+
+
+def wants_play(text):
+    """ "Let's play a game", "can we play?", "കളിക്കാം" (not a question about something)."""
+    t = text or ""
+    return bool(PLAY.search(t)) and _short(t, 10) and not re.search(r"\b(why|how)\b", t, re.I)
+
+
+def fun_choice(text):
+    """The answer to "sums, or What is this?": "sums", "pictures" or None."""
+    if not _short(text, 10):
+        return None
+    if SUMS.search(text or ""):
+        return "sums"
+    if WHAT_IS_THIS.search(text or "") or PLAY.search(text or ""):
+        return "pictures"
+    return None
+
+
 def choice(text):
     """The answer to "a lesson or a worksheet?": "worksheet", "lesson" or None."""
     if not _short(text, 10):
@@ -68,7 +92,7 @@ def choice(text):
 
 
 SUBJECTS = {
-    "math": r"\b(math|maths|mathematics|arithmetic|numbers|sums)\b|കണക്ക്|ഗണിത|गणित|हिसाब|கணக்கு|கணித|ಗಣಿತ|ಲೆಕ್ಕ|గణిత|లెక్కలు",
+    "math": r"\b(math|maths|mathematics|arithmetic|numbers|sums|addition|subtraction)\b|കൂട്ടൽ|जोड़ना|கூட்டல்|കണക്ക്|ഗണിത|गणित|हिसाब|கணக்கு|கணித|ಗಣಿತ|ಲೆಕ್ಕ|గణిత|లెక్కలు",
     "science": r"\b(science|evs|environmental studies|biology|physics|chemistry)\b|ശാസ്ത്ര|विज्ञान|அறிவியல்|ವಿಜ್ಞಾನ|సైన్స్|విజ్ఞాన",
     "english": r"\benglish\b|ഇംഗ്ലീഷ്|अंग्रेज़ी|अंग्रेजी|ஆங்கில|ಇಂಗ್ಲಿಷ್|ఇంగ్లీష్",
     "malayalam": r"\bmalayalam\b|മലയാള",
@@ -126,6 +150,8 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
         return {"intent": "end_session"}
     if not in_lesson and not question and _short(t, 10) and wants_worksheet(t):
         return {"intent": "start_worksheet"}
+    if not in_lesson and wants_play(t) and not subject_of(t):
+        return {"intent": "play_game"}
     if (in_lesson or paused) and RESUME.search(t) and not question and _short(t, 7):
         return {"intent": "resume_learning"}
     if PAUSE.search(t) and not question and _short(t, 6):

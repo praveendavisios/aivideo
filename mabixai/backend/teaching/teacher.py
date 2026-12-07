@@ -16,6 +16,7 @@ import logging
 import random
 import re
 import time
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -24,7 +25,7 @@ from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress,
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import lesson_board, llm, scenes, student_engine
+from . import fun, lesson_board, llm, scenes, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -301,9 +302,39 @@ class TeacherEngine:
         self._save()
         return self.out
 
+    # -- the fun corner (fun.py): "What is this?" for a child with no curriculum assigned yet
+    def _node(self):
+        """The lesson being taught; for a fun corner game, a stand-in with its title."""
+        if self.state.get("fun"):
+            return SimpleNamespace(id=None, title=phrases.text(self.state.get("lang", "en"), "fun_title"),
+                                   curriculum_id=None, objectives=[])
+        return self.db.get(CurriculumNode, self.state["node_id"])
+
+    def _fun_step(self, lang):
+        return {"kind": "fun", "title": phrases.text(lang, "fun_title"), "lines": [phrases.text(lang, "fun_line")],
+                "say": phrases.text(lang, "fun_go"), "picture": "star", "scene": ["star"], "highlight": []}  # not the answers
+
+    def start_fun(self, lang=None, seed=None):
+        """The picture game on the board: GAME_QS pictures, "What is this?", three names to tap or say. Only
+        for a child with no curriculum (the orchestrator checks) and a client with the lesson board."""
+        lang = languages.base(lang or self.reply_language()) or "en"
+        for k in ("offer", "paused", "interrupted"):
+            self.conv.pop(k, None)
+        keep = {k: self.state[k] for k in self.KEEP if k in self.state}
+        self.state = {"mode": "lesson", "phase": "teaching", "node_id": None, "fun": True, "lang": lang,
+                      "q_index": 0, "attempts": 0, "questions": fun.questions(seed), "correct": 0, "difficulty": 1,
+                      **keep}
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": None,
+                         "title": phrases.text(lang, "fun_title"), "questions": len(self.state["questions"]),
+                         "fun": True, "step": "fun"})
+        self.state.update(steps=[self._fun_step(lang)], step=0, steps_by="fun", greeted_step=True, image=None)
+        self._show_step()
+        self._save()
+        return self.out
+
     def _show_step(self):
         i, steps = self.state["step"], self.state["steps"]
-        node = self.db.get(CurriculumNode, self.state["node_id"])
+        node = self._node()
         lang = self.state.get("lang", "en")
         self.out.append(lesson_board.show_message(self.session.id, node, steps, i, lang, self.state.get("image")))
         st = steps[i]
@@ -450,7 +481,7 @@ class TeacherEngine:
         lang = self.state.get("lang", "en")
         if self.state.get("questions"):
             self.state["phase"] = "awaiting_answer"
-            if not self.state.get("worksheet"):
+            if not (self.state.get("worksheet") or self.state.get("fun")):
                 self.say(lesson_board.phrase(lang, "quiz_say"), "excited")
             self._ask()
         else:
@@ -483,14 +514,14 @@ class TeacherEngine:
         msg = {"type": "quiz_question", "session_id": self.session.id, "question_index": n, "total": total,
                "text": text, "input": "voice_or_touch", "options": q.get("options") or None}
         if self.state.get("teach"):
-            msg["picture"] = self._question_picture(text)
+            msg["picture"] = fun.picture(q, self.state.get("lang", "en")) if q.get("fun") else self._question_picture(text)
         return msg
 
     def _question_picture(self, text):
         """A moving picture for the question: the drawings its words name, else the lesson's own. Never the
         answer's words (the picture would give it away)."""
         lang = self.state.get("lang", "en")
-        node = self.db.get(CurriculumNode, self.state["node_id"])
+        node = self._node()
         named = scenes._named(text)
         st = {"kind": "quiz", "title": text, "lines": [], "say": "", "picture": None if named else self._lesson_picture(node)}
         return scenes.for_step(st, lang)
@@ -540,7 +571,24 @@ class TeacherEngine:
         self.state["phase"] = "done"
         self._finish_lesson()
 
+    def _finish_fun(self):
+        lang = self.state.get("lang", "en")
+        total, right = len(self.state["questions"]), self.state["correct"]
+        node = self._node()
+        if self.state.get("teach"):
+            done = lesson_board.done_message(self.session.id, node, len(self.state.get("steps") or [1]), right, total, lang)
+            done["lines"][-1] = phrases.text(lang, "fun_which")  # not "you finished all the lessons"
+            self.out.append({**done, "fun": True})
+        self.state = {"mode": "chat", **{k: self.state[k] for k in self.KEEP if k in self.state}}
+        self.conv["offer"] = {"kind": "fun", "at": time.time()}  # "again, or some sums?"
+        self.say(phrases.text(lang, "fun_done", right=right, total=total), "excited", kind="teacher_response",
+                 lesson_complete=True, offer="fun", mode="fun", in_curriculum=False)
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": None, "step": "completed",
+                         "fun": True, "score": f"{right}/{total}"})
+
     def _finish_lesson(self):
+        if self.state.get("fun"):
+            return self._finish_fun()
         self.state["mode"] = "chat"
         total, right = len(self.state["questions"]), self.state["correct"]
         node = self.db.get(CurriculumNode, self.state["node_id"])
@@ -569,6 +617,8 @@ class TeacherEngine:
                          "revision": student_engine.revision_list(self.db, self.student)})
 
     def _hint(self, q, evaluation, more=False):
+        if q.get("fun"):
+            return fun.hint(q, self.state.get("lang", "en"))
         if evaluation.get("hint"):
             return evaluation["hint"]
         exp = q.get("expected_answer", "")
@@ -585,6 +635,8 @@ class TeacherEngine:
         q = self.state["questions"][self.state["q_index"]]
         if self.state.get("say_back"):  # the child says the answer we worked out together
             return self._said_back(q, text)
+        if q.get("fun"):
+            return self._fun_answer(q, text)
         if DONT_KNOW.search(text):
             self.state["attempts"] += 1
             if self.state["attempts"] >= len(self.SCAFFOLD):  # a try (score 0): the lesson shows as started, not mastered
@@ -617,11 +669,29 @@ class TeacherEngine:
             return
         self._scaffold(q, ev, ev.get("feedback") or self._p("try_again"), engine)
 
+    def _fun_answer(self, q, text):
+        """A fun corner answer: the picture's name in any launch language. Stuck: a clue, then together."""
+        lang = self.state.get("lang", "en")
+        ok = not DONT_KNOW.search(text) and fun.correct(text, q)
+        self.state["attempts"] += 1
+        self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
+                         "score": 1.0 if ok else 0.0, "correct": ok, "evaluator": "fun", "attempt": self.state["attempts"],
+                         "support": None if ok else ("hint" if self.state["attempts"] == 1 else "together")})
+        if ok:
+            self.state["correct"] += 1
+            self.say(phrases.text(lang, "fun_right", x=q["expected_answer"]), "happy", mode="fun", in_curriculum=False)
+            self._next_question()
+            return
+        lead = self._p("dont_know") if DONT_KNOW.search(text) else self._p("try_again")
+        self._scaffold(q, {}, lead)
+
     def _scaffold(self, q, ev, lead, engine="offline"):
         """Help after a wrong answer or "I don't know", one level per try:
         1. a hint; 2. explain it another way (the board / the curriculum's example) and ask an easier question;
         3. solve it together, then the child says the answer back."""
         level = min(self.state["attempts"], len(self.SCAFFOLD))
+        if q.get("fun") and level >= 2:  # a picture's name: nothing to re-teach, say it together
+            level = 3
         if level <= 1:
             hint = self._hint(q, ev)
             self.say(f"{lead} {hint}", "encouraging", engine, support="hint")
@@ -669,7 +739,7 @@ class TeacherEngine:
 
     def _said_back(self, q, text):
         self.state.pop("say_back", None)
-        ok = evaluate_offline(text, q.get("expected_answer", ""), q["question"])["correct"]
+        ok = fun.correct(text, q) if q.get("fun") else evaluate_offline(text, q.get("expected_answer", ""), q["question"])["correct"]
         self.say(self._p("said_back_ok") if ok else self._p("said_back_try"), "happy")
         self._next_question()
 
@@ -726,6 +796,8 @@ class TeacherEngine:
     def _question_text(self, q):
         """The quiz question in the conversation language (translated by the model once and kept), else as written."""
         lang = self.state.get("lang") or self.reply_language()
+        if q.get("fun"):
+            return fun.localize(q, lang)["question"]
         cur = self.db.get(Curriculum, self.session.curriculum_id) if self.session.curriculum_id else None
         if not self.conv.get("language_set") or not cur or languages.base(cur.language) == languages.base(lang):
             return q["question"]
@@ -753,7 +825,10 @@ class TeacherEngine:
             self._save()
             return self.out
         st = self.state
-        if st.get("mode") == "lesson" and st.get("phase") == "teaching" and st.get("steps"):
+        if st.get("fun") and st.get("mode") == "lesson" and st.get("phase") == "teaching":
+            st.update(lang=lang, steps=[self._fun_step(lang)], step=0)
+            self._show_step()
+        elif st.get("mode") == "lesson" and st.get("phase") == "teaching" and st.get("steps"):
             node = self.db.get(CurriculumNode, st["node_id"])
             plan = self.db.get(LessonPlan, st.get("plan_id")) if st.get("plan_id") else None
             if node and plan:
@@ -778,6 +853,9 @@ class TeacherEngine:
     def _reteach(self, q, ev):
         """Explain again differently: the lesson's own step on the board (picture and words), said again from
         the curriculum, or explained another way by the model from the curriculum."""
+        if q.get("fun"):
+            self._help("hint", [fun.hint(q, self.state.get("lang", "en"))])
+            return
         node = self.db.get(CurriculumNode, self.state["node_id"])
         step = self._teaching_step(q) if self.state.get("teach") else None
         if step:

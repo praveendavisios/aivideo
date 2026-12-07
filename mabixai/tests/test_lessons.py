@@ -658,3 +658,94 @@ def test_greeting_offers_a_lesson_or_a_worksheet_and_the_worksheet_helps_step_by
             send(ws, type="student_answer", text=expected[got[-1]["question_index"] - 1])
         done = next(g for g in got if g["type"] == "teach_show")
         assert done["kind"] == "done" and any("worksheet" in g.get("text", "") for g in got)
+
+
+def test_fun_corner_when_no_curriculum_is_assigned(client, home):
+    """No curriculum yet: Mab Cat offers sums or "What is this?" instead of lessons. The picture game asks in
+    the child's language, gives a clue, then says it together; the sums are made up for the child's age.
+    With a curriculum the games are its own worksheets (strict policy)."""
+    from mabixai.backend.teaching import fun, scenes
+    kid = client.post("/api/v1/students", headers=home["parent"], json={"display_name": "Mia", "grade": "1", "age": 6,
+                                                                        "preferred_language": "en"}).json()
+    client.put(f"/api/v1/students/{kid['id']}/consent", headers=home["parent"], json={"learning": True, "audio": True})
+    dev = client.post("/api/v1/devices", headers=home["parent"], json={"device_id": "mabcat-fun", "student_id": kid["id"]}).json()
+
+    with client.websocket_connect("/ws/mabcat/mabcat-fun") as ws:
+        assert ws_auth(ws, dev["device_token"])["type"] == "connected"
+        send(ws, type="session_start", student_id=kid["id"], tts=False, features=["board", "teach"])
+        recv_until(ws, {"session_started"})
+        hello = recv_until(ws, {"teacher_response"})[0][-1]
+        assert hello["offer"] == "fun" and "sums" in hello["text"] and "What is this" in hello["text"]
+        assert hello["in_curriculum"] is False
+
+        send(ws, type="student_message", text="What is this game", input="voice")
+        got, _ = recv_until(ws, {"teacher_response"})
+        intro = next(g for g in got if g["type"] == "teach_show")
+        assert intro["kind"] == "fun" and intro["title"] == "Fun corner" and intro["auto_next"]
+        assert [p["name"] for p in intro["picture"]["parts"]] == ["star"]  # not one of the answers
+        send(ws, type="teach_next", step=1, auto=True)
+        q = recv_until(ws, {"quiz_question"})[0][-1]
+        assert q["text"] == "What is this?" and len(q["options"]) == 3 and q["total"] == fun.GAME_QS
+        right = q["picture"]["parts"][0]["name"]
+        label = scenes.name(right, "en")
+        assert label in q["options"]
+        wrong = next(o for o in q["options"] if o != label)
+        send(ws, type="student_answer", text=wrong)
+        got, _ = recv_until(ws, {"quiz_help"})
+        assert got[-1]["kind"] == "hint" and f"starts with {label[0]}" in got[-1]["lines"][0]
+        send(ws, type="student_answer", text="I don't know")
+        got, _ = recv_until(ws, {"quiz_help"})
+        assert got[-1]["kind"] == "together" and got[-1]["lines"] == [label]
+        send(ws, type="student_answer", text=label)  # says it back
+        for _ in range(fun.GAME_QS):
+            got, _ = recv_until(ws, {"quiz_question", "lesson_update"})
+            if got[-1]["type"] == "lesson_update":
+                break
+            q = got[-1]
+            name = q["picture"]["parts"][0]["name"]
+            send(ws, type="student_answer", option_index=q["options"].index(scenes.name(name, "en")), options=q["options"],
+                 input="touch")
+        done = next(g for g in got if g["type"] == "teach_show")
+        assert done["kind"] == "done" and done["stars"] == fun.GAME_QS - 1 and done["out_of"] == fun.GAME_QS
+        assert done["fun"] and done["next_lesson"] is None and "What is this" in done["lines"][-1]
+        end_text = recv_until(ws, {"teacher_response"})[0] if not any(g["type"] == "teacher_response" and "You got" in g["text"]
+                                                                      for g in got) else got
+        assert any(g.get("offer") == "fun" for g in end_text if g["type"] == "teacher_response")
+
+        send(ws, type="student_message", text="some sums please", input="voice")  # made up for a 6-year-old
+        got, _ = recv_until(ws, {"board_show"})
+        assert got[-1]["type"] == "board_show"
+        send(ws, type="session_end")
+
+    # the same words with a curriculum: no made-up games
+    sid = home["student"]["id"]  # Plants is assigned
+    dev2 = client.post("/api/v1/devices", headers=home["parent"], json={"device_id": "mabcat-strict", "student_id": sid}).json()
+    with client.websocket_connect("/ws/mabcat/mabcat-strict") as ws:
+        assert ws_auth(ws, dev2["device_token"])["type"] == "connected"
+        send(ws, type="session_start", student_id=sid, tts=False, features=["board", "teach"])
+        recv_until(ws, {"session_started"})
+        hello = recv_until(ws, {"teacher_response"})[0][-1]
+        assert hello.get("offer") != "fun"
+        send(ws, type="student_message", text="Let's play a game", input="voice")
+        got, _ = recv_until(ws, {"teacher_response"})
+        assert not any(g.get("kind") == "fun" or g.get("fun") for g in got)
+        assert not any("What is this" in g.get("text", "") for g in got)
+
+
+def test_fun_corner_answers_in_every_language():
+    from mabixai.backend.conversation import intents
+    from mabixai.backend.teaching import fun
+    cat = {"fun": "cat"}
+    for said in ("cat", "It's a cat!", "പൂച്ച", "അത് പൂച്ചയാണ്", "बिल्ली", "பூனை", "ಬೆಕ್ಕು", "పిల్లి"):
+        assert fun.correct(said, cat), said
+    assert not fun.correct("dog", cat) and not fun.correct("", cat)
+    assert fun._first_letter("പൂച്ച") == "പൂ" and fun._first_letter("cat") == "c"
+    q = fun.localize(dict(fun.questions(seed=1)[0]), "ml")
+    assert q["question"] == "ഇത് എന്താണ്?" and q["expected_answer"] in q["options"]
+    assert len({x["fun"] for x in fun.questions(seed=2)}) == fun.GAME_QS
+    for t, want in (("sums", "sums"), ("let's add numbers", "sums"), ("What is this", "pictures"), ("കണക്ക്", "sums"),
+                    ("ഇത് എന്താണ് കളി", "pictures"), ("खेल", "pictures"), ("ಲೆಕ್ಕ", "sums"), ("ఆట ఆడదాం", "pictures")):
+        assert intents.fun_choice(t) == want, t
+    assert intents.classify("let's play a game")["intent"] == "play_game"
+    assert intents.classify("can we play?")["intent"] == "play_game"
+    assert intents.classify("let's play a maths game")["intent"] == "select_subject"

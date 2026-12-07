@@ -726,28 +726,30 @@ def _record_board_attempt(session_id, question, answer, expected, correct, evalu
 
 
 def _curriculum_problems(conn):
-    """Sums from the student's assigned curricula, the current session's curriculum first."""
+    """(sums from the student's assigned curricula, the current session's curriculum first; whether any
+    curriculum is assigned)."""
     from ..curriculum import service
     with session_scope() as db:
         st = db.get(Student, conn.student_id) if conn.student_id else None
         if not st:
-            return []
+            return [], True
         cids = student_engine.curricula_for(db, st)
         s = db.get(TeachingSession, conn.session_id) if conn.session_id else None
         if s and s.curriculum_id in cids:
             cids = [s.curriculum_id] + [c for c in cids if c != s.curriculum_id]
         nodes = [n for cid in cids for n in service.leaf_nodes_in_order(db, cid)]
-        return math_practice.curriculum_problems(nodes)
+        return math_practice.curriculum_problems(nodes), bool(cids)
 
 
 async def _board_start(conn, msg=None, language=None):
     """A practice round ("let's do maths", or the Math button), with sums from the student's curriculum.
-    Made-up sums only in curiosity mode (turned on by a parent or teacher)."""
+    Made-up sums for the child's age only in curiosity mode (turned on by a parent or teacher) or in the fun
+    corner (no curriculum assigned yet: teaching/fun.py)."""
     msg = msg or {}
     st = await asyncio.to_thread(_load_student, conn)
-    problems = await asyncio.to_thread(_curriculum_problems, conn)
+    problems, assigned = await asyncio.to_thread(_curriculum_problems, conn)
     lang = languages.base(language or getattr(conn, "language", "en")) or "en"
-    if not problems and not getattr(st, "curiosity_mode", False):
+    if not problems and assigned and not getattr(st, "curiosity_mode", False):
         text = math_practice._say(lang, "none")
         await asyncio.to_thread(_board_turns, conn.session_id, [("teacher", text)])
         await deliver(conn, _board_say(conn, text, "thinking"), lang)

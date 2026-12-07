@@ -15,7 +15,7 @@ const Lesson = (() => {
   const KIND = {
     title: ['📖', 'Today'], explain: ['🧑‍🏫', "Let's learn"], words: ['🔤', 'New words'], example: ['💡', 'Example'],
     activity: ['✋', 'Try it'], recap: ['⭐', 'Remember'], quiz: ['❓', 'Question'], done: ['🎉', 'Well done'],
-    scene: ['👀', 'Look'], find: ['🔍', 'Find it'], draw: ['🖍️', 'Draw it'], worksheet: ['📝', 'Worksheet'],
+    scene: ['👀', 'Look'], find: ['🔍', 'Find it'], draw: ['🖍️', 'Draw it'], worksheet: ['📝', 'Worksheet'], fun: ['🎈', 'Fun corner'],
   };
   const PENS = ['#1d2b53', '#16a34a', '#dc2626', '#f59e0b', '#2563eb'];
   const INK_STROKES = 60, INK_PTS = 1500, TAP_SLOP = 3;  // the robot's limits; slop in the 100 x 100 box

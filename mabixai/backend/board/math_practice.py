@@ -2,7 +2,8 @@
 
 The sums come from the student's assigned curricula (their lesson questions and worked examples, the
 current lesson's first): Mab Cat teaches strictly from the curriculum. Made-up sums by level only when a
-parent or teacher has turned on curiosity mode (see curriculum_problems() and websocket._board_start).
+parent or teacher has turned on curiosity mode, or in the fun corner while no curriculum is assigned
+(teaching/fun.py; see curriculum_problems() and websocket._board_start).
 
 The correct answer is always computed here in Python, never by the language model.
 Board coordinates: 800 x 380 (the robot's screen below its 100 px top bar); clients scale them.
