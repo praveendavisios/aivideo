@@ -49,6 +49,9 @@ Everything marked "robot" below is built and host-tested, and needs the hardware
   /api/v1/students/{id}/curiosity`, audited); its answers say so and are kept out of the lesson context.
 * **Interruptions**: what was not heard is kept (from the robot's `played_ms`); a false interruption (no
   words within 2.5 s) makes her say it again; a real one holds the lesson until "continue".
+* **Her own voice**: a transcript that is mostly her own recent words (her echo sent back after a false
+  barge-in) is not answered (`conversation/self_echo.py`); she goes on where she stopped. Voice barge-in is
+  off by default on the robot until it is tuned with the robot's `barge-in:` log numbers.
 * **Memory**: the last lesson per subject, and a lesson dropped by a disconnect (not ended by "bye") in the
   last 12 hours is offered again with its step.
 * **Robot**: echo canceller and barge-in (`firmware/main/mc_aec.c`, `mc_audio.c`), standby with the wake

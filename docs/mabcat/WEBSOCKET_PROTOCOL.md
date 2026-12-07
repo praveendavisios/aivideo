@@ -317,7 +317,12 @@ language model when one is configured, else kept and only Mab Cat's words change
 * Nothing understandable within `MABCAT_FALSE_INTERRUPT_S` (2.5 s) — a cough, a door, her own echo — and she
   says the unheard sentences again (`speech_resumed`).
 * The robot detects the child talking over her with its echo canceller (firmware `main/mc_aec.c`); the
-  microphone stream itself stays off while she speaks.
+  microphone stream itself stays off while she speaks. Voice barge-in is **off by default** on the robot
+  (`bargein on` in its console turns it on); tapping her always interrupts.
+* Her own voice is never answered: a transcript of 3 or more words that is mostly what she said in the last
+  few seconds, in the same order (`conversation/self_echo.py`), is dropped with
+  `{"type":"processing_status","status":"own_voice_ignored"}`, and if it had stopped her she goes on
+  (`speech_resumed`). A child answering with some of her words ("seven plus five is twelve") is not dropped.
 
 ### The lesson waits
 

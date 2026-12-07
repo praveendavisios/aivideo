@@ -34,6 +34,7 @@ from ..teaching.teacher import TeacherEngine, expression
 from ..conversation import intents as conv_intents
 from ..conversation.language import LanguageManager, describe as describe_language
 from ..conversation.orchestrator import ConversationOrchestrator
+from ..conversation.self_echo import SelfEcho
 from . import protocol
 
 try:  # the Pipecat voice pipeline (MABCAT_VOICE_PIPELINE=pipecat, the default) when Pipecat is installed
@@ -109,6 +110,7 @@ class Conn:
         self.is_robot = False      # signed in with the device token (the robot itself, not a console)
         self.langs = None          # conversation LanguageManager (the language Mab Cat listens and speaks in)
         self.interrupt_info = None # what Mab Cat had not said yet when the child talked over her
+        self.self_echo = SelfEcho()  # what she just said, so her own voice is not taken for the child
         self.last_activity = time.time()
         self.closed = False
 
@@ -217,6 +219,7 @@ async def deliver(conn, messages, language="en"):
         if m.get("type") == "robot_expression":
             await hub.broadcast(conn.device_id, m, kind="teach", exclude=conn)
     if spoken and conn.tts_enabled:
+        conn.self_echo.spoke(" ".join(m["text"] for m in spoken))
         if conn.voice:
             await conn.voice.speak(" ".join(m["text"] for m in spoken), language)
             return
@@ -624,6 +627,7 @@ async def _on_no_speech(conn):
     await conn.send({"type": "speech_resumed", "session_id": conn.session_id, "reason": "false_interruption",
                      "sentences": len(info["remaining"])})
     if conn.voice:
+        conn.self_echo.spoke(" ".join(info["remaining"]))
         await conn.voice.speak(" ".join(info["remaining"]), conn.language)
 
 
@@ -649,6 +653,12 @@ def _make_on_final(conn, forward):
         if not target or not target.session_id:
             await conn.send({"type": "processing_status", "status": "no_teaching_session",
                              "message": "Transcript not sent to the AI teacher: no active teaching session"})
+            return
+        if any(c.self_echo.is_echo(ev["text"]) for c in {conn, target}):
+            log.info("ignored Mab Cat's own voice heard back as the student: %r", ev["text"][:120])
+            await conn.send({"type": "processing_status", "status": "own_voice_ignored",
+                             "message": "Mab Cat heard her own voice; not answered"})
+            await _on_no_speech(target)  # if it stopped her, she goes on where she stopped
             return
         target.interrupt_info = None  # real words: not a false interruption
         await target.send({"type": "student_transcript", "session_id": target.session_id, "text": ev["text"],

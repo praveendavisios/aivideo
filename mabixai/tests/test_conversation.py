@@ -476,6 +476,40 @@ def test_false_interruption_resumes_the_unsaid_sentences(client, home, fake_stt)
         end(ws)
 
 
+def test_her_own_voice_is_not_answered(client, home, fake_stt):
+    """A false barge-in sends her own words back from the robot's microphone: they are not answered as
+    the child's, and she goes on where she stopped."""
+    text = " ".join(f"This is sentence number {i} about plants and sunlight." for i in range(12))
+    with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+        voice_session(ws, home)
+        send(ws, type="tts_request", text=text, language="en")
+        recv_until(ws, {"tts_sentence"})
+        recv_until(ws, {"tts_sentence"})
+        send(ws, type="interrupt", reason="voice", played_ms=0)
+        recv_until(ws, {"interrupt_ack"})
+        fake_stt.texts = ["This is sentence number one about plants and sunlight"]  # her echo, as heard
+        speak_into(ws, utterance())
+        got = recv_until(ws, {"speech_resumed"})[0]
+        assert any(g.get("status") == "own_voice_ignored" for g in got)
+        assert not any(g["type"] == "student_transcript" for g in got)
+        recv_spoken(ws)
+        end(ws)
+
+
+def test_own_voice_check_keeps_the_childs_answers():
+    from mabixai.backend.conversation.self_echo import SelfEcho
+    e = SelfEcho()
+    e.spoke("Great try! What is seven plus five?", now=100)
+    assert e.is_echo("what is seven plus five", now=103)
+    assert not e.is_echo("seven plus five is twelve", now=103)  # her words and a new one: an answer
+    assert not e.is_echo("seven plus five", now=200)  # long after she finished
+    assert not e.is_echo("five", now=101) and not e.is_echo("seven plus", now=101)  # short: always the child
+    assert not e.is_echo("I think the answer is twelve", now=103)
+    e.spoke("ഇലകൾ സൂര്യപ്രകാശം ഉപയോഗിച്ച് ഭക്ഷണം ഉണ്ടാക്കുന്നു.", now=300)
+    assert e.is_echo("ഇലകൾ സൂര്യപ്രകാശം ഉപയോഗിച്ച് ഭക്ഷണം", now=303)
+    assert not e.is_echo("എനിക്ക് മനസ്സിലായില്ല ടീച്ചർ", now=303)
+
+
 def test_latency_is_reported_with_the_speech(client, home, fake_stt):
     with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
         voice_session(ws, home)
