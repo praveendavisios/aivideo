@@ -19,6 +19,7 @@ log = logging.getLogger("mabcat.stt.whisper")
 _model = None
 _model_info = {}
 _lock = threading.Lock()
+_gpu_failed = False  # the GPU failed while transcribing: stay on the CPU until the server restarts
 
 
 def is_loaded():
@@ -41,6 +42,8 @@ def gpu_mb_needed(model=None):
 
 def _device():
     dev, compute = settings.WHISPER_DEVICE, settings.WHISPER_COMPUTE
+    if _gpu_failed:
+        return "cpu", "int8"
     if dev == "auto":
         try:
             import ctranslate2
@@ -54,6 +57,38 @@ def _device():
     return dev, compute
 
 
+def preload_cuda_libs():
+    """Load the CUDA 12 cuBLAS and cuDNN 9 libraries from NVIDIA's pip packages (nvidia-cublas-cu12,
+    nvidia-cudnn-cu12), so CTranslate2 finds them without LD_LIBRARY_PATH. Returns the names loaded.
+    Does nothing when the packages are not installed (system CUDA libraries are then used, if any)."""
+    import ctypes
+    import glob
+    import os
+    files = []
+    for pkg in ("nvidia.cublas.lib", "nvidia.cudnn.lib"):
+        try:
+            spec = importlib.util.find_spec(pkg)
+        except (ImportError, ValueError):
+            spec = None
+        for folder in (spec.submodule_search_locations if spec and spec.submodule_search_locations else []):
+            files += sorted(glob.glob(os.path.join(folder, "lib*.so.*[0-9]")))
+    loaded, pending = [], files
+    for _ in range(4):  # the cuDNN parts need each other: load in passes until nothing more loads
+        failed = []
+        for f in pending:
+            try:
+                ctypes.CDLL(f, mode=ctypes.RTLD_GLOBAL)
+                loaded.append(os.path.basename(f))
+            except OSError:
+                failed.append(f)
+        if not failed or len(failed) == len(pending):
+            break
+        pending = failed
+    if loaded:
+        log.info("CUDA libraries from pip loaded: %s", ", ".join(loaded))
+    return loaded
+
+
 def get_model():
     global _model
     with _lock:
@@ -62,6 +97,8 @@ def get_model():
                 raise ProviderUnavailable("faster-whisper is not installed (pip install faster-whisper)")
             from faster_whisper import WhisperModel
             dev, compute = _device()
+            if dev == "cuda":
+                preload_cuda_libs()
             try:
                 _model = WhisperModel(settings.WHISPER_MODEL, device=dev, compute_type=compute)
             except Exception as exc:
@@ -79,8 +116,36 @@ def get_model():
     return _model
 
 
+def _move_to_cpu(exc):
+    """The GPU failed at run time, e.g. "libcublas.so.12 is not found" (the CUDA 12 libraries are loaded
+    only when the first audio is transcribed, not when the model loads). Reload on the CPU."""
+    global _model, _gpu_failed
+    with _lock:
+        if _gpu_failed:
+            return True  # another utterance already moved it: retry on the CPU
+        if _model_info.get("device") != "cuda":
+            return False
+        log.warning("Whisper on the GPU failed (%s): moving to the CPU (int8). To use the GPU, install the "
+                    "CUDA 12 libraries (docs/mabcat/DEPLOYMENT.md, 'Whisper on the GPU')", exc)
+        _gpu_failed, _model = True, None
+        _model_info.clear()
+    return True
+
+
+def _with_cpu_fallback(fn):
+    try:
+        return fn(get_model())
+    except RuntimeError as exc:
+        if not _move_to_cpu(exc):
+            raise
+        return fn(get_model())
+
+
 def detect_language(audio, sample_rate=16000):
-    m = get_model()
+    return _with_cpu_fallback(lambda m: _detect(m, audio))
+
+
+def _detect(m, audio):
     if hasattr(m, "detect_language"):
         lang, prob, _ = m.detect_language(audio)
         return lang, prob
@@ -104,16 +169,15 @@ class FasterWhisperProvider(STTProvider):
         get_model()
 
     def transcribe(self, audio, language=None, sample_rate=16000):
-        model = get_model()
         lang = None if language in (None, "auto") else language
 
-        def run():
+        def run(model):
             segments, info = model.transcribe(audio, language=lang, task="transcribe", beam_size=5,
                                               word_timestamps=True, vad_filter=False,
                                               condition_on_previous_text=False)
-            segs = list(segments)
+            segs = list(segments)  # the GPU does its work here, so a missing CUDA library fails here
             return segs, info
-        (segs, info), latency = self._timed(run)
+        (segs, info), latency = self._timed(lambda: _with_cpu_fallback(run))
         words = [{"word": w.word.strip(), "start": round(w.start, 2), "end": round(w.end, 2)}
                  for s in segs for w in (s.words or [])]
         return Transcript(text=" ".join(s.text.strip() for s in segs).strip(), language=info.language,

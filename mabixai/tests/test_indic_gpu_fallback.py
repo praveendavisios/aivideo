@@ -153,3 +153,60 @@ def test_indic_auto_uses_gpu_only_when_onnxruntime_can(monkeypatch, fake_torch):
     assert not ic._use_gpu(fake_torch)
     monkeypatch.setattr(settings, "INDIC_DEVICE", "cuda")
     assert ic._use_gpu(fake_torch)
+
+
+# ---------------------------------------------------------------- Whisper when the GPU fails at run time
+# On the PC the model loaded on the GPU, then the first utterance failed with "Library libcublas.so.12 is
+# not found or cannot be loaded" (CTranslate2 loads the CUDA 12 libraries only when it first transcribes).
+
+class FakeWhisperModel:
+    made = []
+
+    def __init__(self, name, device, compute_type):
+        self.device = device
+        FakeWhisperModel.made.append(device)
+
+    def transcribe(self, audio, **kw):
+        info = types.SimpleNamespace(language="en", language_probability=0.98)
+
+        def segments():
+            if self.device == "cuda":
+                raise RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+            yield types.SimpleNamespace(text=" What is seven plus five?", words=[], avg_logprob=-0.2)
+        return segments(), info
+
+
+@pytest.fixture
+def fake_whisper(monkeypatch):
+    mod = types.ModuleType("faster_whisper")
+    mod.WhisperModel = FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", mod)
+    monkeypatch.setattr(fw.importlib.util, "find_spec", lambda name: object() if name == "faster_whisper" else None)
+    monkeypatch.setattr(fw, "_model", None)
+    monkeypatch.setattr(fw, "_gpu_failed", False)
+    monkeypatch.setattr(fw, "_model_info", {})
+    monkeypatch.setattr(fw, "_device", lambda: ("cpu", "int8") if fw._gpu_failed else ("cuda", "float16"))
+    FakeWhisperModel.made = []
+    yield
+
+
+def test_whisper_moves_to_cpu_when_cuda_libraries_are_missing(fake_whisper):
+    t = fw.FasterWhisperProvider().transcribe(np.zeros(16000, dtype=np.float32), language="en")
+    assert t.text == "What is seven plus five?"  # the child's words are not lost
+    assert t.details["device"] == "cpu" and FakeWhisperModel.made == ["cuda", "cpu"]
+    fw.FasterWhisperProvider().transcribe(np.zeros(8000, dtype=np.float32), language="en")
+    assert FakeWhisperModel.made == ["cuda", "cpu"]  # stays on the CPU, no reload
+
+
+def test_whisper_cpu_errors_are_not_retried(fake_whisper, monkeypatch):
+    monkeypatch.setattr(fw, "_device", lambda: ("cpu", "int8"))
+    bad = types.SimpleNamespace(transcribe=lambda audio, **kw: (_ for _ in ()).throw(RuntimeError("bad audio")))
+    monkeypatch.setattr(fw, "_model", bad)
+    fw._model_info.update(device="cpu")
+    with pytest.raises(RuntimeError, match="bad audio"):
+        fw.FasterWhisperProvider().transcribe(np.zeros(16000, dtype=np.float32), language="en")
+
+
+def test_preloading_cuda_libraries_without_the_packages_does_nothing(monkeypatch):
+    monkeypatch.setattr(fw.importlib.util, "find_spec", lambda name: None)
+    assert fw.preload_cuda_libs() == []

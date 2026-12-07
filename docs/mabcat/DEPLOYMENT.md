@@ -34,6 +34,26 @@ GPU check: `python -c "import torch; print(torch.cuda.get_device_name(0), torch.
 must list `sm_120`. faster-whisper uses CTranslate2; if it cannot use the GPU it falls back to CPU int8 and
 says so (`device: cpu`) in every transcript.
 
+### Whisper on the GPU
+
+faster-whisper needs NVIDIA's CUDA 12 cuBLAS and cuDNN 9 libraries. They are loaded only when the first
+audio is transcribed, so a missing library shows up then:
+`RuntimeError: Library libcublas.so.12 is not found or cannot be loaded`. Whisper then moves to the CPU
+by itself (log: `Whisper on the GPU failed ... moving to the CPU`), so no words are lost, but it is slower.
+
+To use the GPU, the server loads the libraries from NVIDIA's pip packages when they are in `.venv`
+(log: `CUDA libraries from pip loaded: ...`); no `LD_LIBRARY_PATH` is needed. Check:
+
+```bash
+pip list 2>/dev/null | grep -E "nvidia-(cublas|cudnn)-cu12"
+```
+
+If both are listed (PyTorch with CUDA 12 installs them), restart the server. If not:
+
+```bash
+pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+```
+
 ## A2. Indian-language voices: Indic Parler-TTS service (RTX 5080)
 
 AI4Bharat Indic Parler-TTS (Apache-2.0) speaks Hindi, Malayalam, Tamil, Kannada and Telugu with recorded
