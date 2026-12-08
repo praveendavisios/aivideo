@@ -194,3 +194,35 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
     if not in_lesson and RESUME.search(t) and _short(t, 6):
         return {"intent": "resume_learning"}
     return {"intent": "statement", "greeted": greeted}
+
+
+# ------------------------------------------------------------------ small talk before learning (orchestrator)
+FEEL_BAD = re.compile(
+    r"\b(not (?:so |very )?(?:good|great|fine|well|ok(?:ay)?)|bad|sad|tired|sleepy|sick|ill|bored|angry|upset|scared|"
+    r"hurt|crying|not happy)\b|"
+    r"സുഖമില്ല|ക്ഷീണ|വിഷമ|സങ്കട|ഉറക്കം|"
+    r"ठीक नहीं|अच्छा नहीं|थक|उदास|बीमार|दुखी|नींद|"
+    r"சரியில்லை|சோர்வ|சோகம|தூக்கம|உடம்பு சரியில்லை|"
+    r"ಸರಿಯಿಲ್ಲ|ಸುಸ್ತ|ಬೇಸರ|ದುಃಖ|ನಿದ್ದೆ|"
+    r"బాగాలేదు|అలసి|బాధ|నిద్ర|జ్వరం", re.I)
+FEEL_GOOD = re.compile(
+    r"\b(good|great|fine|happy|awesome|super|amazing|well|excited|ok(?:ay)?|nice|wonderful|fantastic)\b|"
+    r"സുഖ|നല്ല|സന്തോഷ|അടിപൊളി|"
+    r"अच्छा|अच्छी|ठीक|खुश|बढ़िया|मज़े|"
+    r"நல்லா|நன்றாக|சந்தோஷ|சூப்பர்|"
+    r"ಚೆನ್ನಾಗಿ|ಖುಷಿ|ಚೆನ್ನಾಗಿದ್ದೀನಿ|ಸೂಪರ್|"
+    r"బాగున్నా|బాగుంది|సంతోష|సూపర్", re.I)
+ASK_ABOUT_YOU = re.compile(
+    r"\b(how are you|and you|what about you|how about you|what(?:'s| is) your name|who are you)\b|"
+    r"സുഖമാണോ\?|നീ ആരാ|നിന്റെ പേര്|तुम कैसी|आप कैसी|तुम्हारा नाम|நீ எப்படி|உன் பெயர்|ನೀನು ಹೇಗ|ನಿನ್ನ ಹೆಸರು|"
+    r"నువ్వు ఎలా|నీ పేరు", re.I)
+
+
+def feeling(text):
+    """good | bad | None from a child's answer to "How are you?" (bad words first: "not good" is bad)."""
+    text = re.sub(r"\bgood (morning|afternoon|evening|night)\b", "", text or "", flags=re.I)  # a greeting back
+    if FEEL_BAD.search(text or ""):
+        return "bad"
+    if FEEL_GOOD.search(text or ""):
+        return "good"
+    return None

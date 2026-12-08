@@ -89,3 +89,22 @@ the same step's question ("Now, let's go back to our question: …"). The step d
 - Robot (`firmware/main/mc_app.c`): status "Your turn - answer Mab Cat"; its step timer only runs when
   `auto_next` is true, and `teach_held` stops it.
 - The done screen never starts the next lesson by itself (also when teaching every lesson in order).
+
+## A little friendly talk before learning
+
+When a session starts (and the child is not coming back to an unfinished step), Mab Cat talks a little first
+(`conversation/orchestrator.py`, offer `{"kind": "chat"}`, phrases in all six languages):
+
+1. **The very first time** (no earlier session for this child) she introduces herself: "Hello Asha! I'm Mab Cat,
+   your learning friend. I love pictures, stories and puzzles, and I'm so happy to meet you! What do you like to
+   do for fun?" — then a kind word about their answer and "How are you today?"
+2. **Every later time**: "Hi Asha! Good morning! How are you today?"
+3. Their answer gets a kind word that fits: glad ("That's wonderful, Asha!"), gentle when they are tired, sad or
+   unwell ("Oh, I'm sorry, Asha. Let's take it easy…"), or a thank-you. "How are you?" back gets an answer too.
+4. Then the usual "Shall we start a lesson, or do a worksheet? Today's lesson is …" (or "continue where we
+   stopped?").
+
+The child can skip it at any moment ("let's start the lesson", "a worksheet", a subject, "let's play"). Each
+reply is a `teacher_response` with `offer: "chat"` and `small_talk: true` until the lesson offer. The friendly
+talk happens once per session. `MABCAT_SMALL_TALK=0` turns it off (straight to the lesson offer, as before).
+Tests: `mabixai/tests/test_small_talk.py`.

@@ -10,6 +10,8 @@ with a "conv." method) and keeps its own small state under the session's "conv" 
                       {"kind": "resume", "session_id", ...}     "Shall we continue where we stopped?"
                       {"kind": "continue"}                      "Shall we continue with our lesson?"
                       {"kind": "math"}                          "Shall we practise sums?"
+                      {"kind": "chat", "step"}                  a little friendly talk first ("How are you today?")
+    chatted         the friendly talk is done for this session: the next greeting goes straight to learning
     paused          the child said "wait": the lesson waits (the robot's step timer is ignored)
     interrupted     the step that was being spoken when the child talked over Mab Cat
     memory          which phrase variants were used last (so she does not repeat herself)
@@ -42,6 +44,16 @@ RESUME_HOURS = float(os.environ.get("MABCAT_RESUME_HOURS", "12"))
 # goes on where it was, with no new greeting
 REJOIN_MINUTES = float(os.environ.get("MABCAT_REJOIN_MINUTES", "10"))
 OFFER_TTL = float(os.environ.get("MABCAT_OFFER_TTL_S", "180"))
+
+
+def small_talk_on():
+    """A little friendly talk before learning (MABCAT_SMALL_TALK=0: straight to "a lesson or a worksheet?")."""
+    return os.environ.get("MABCAT_SMALL_TALK", "1").strip() not in ("0", "false", "off", "no")
+
+
+# what the child may say during the friendly talk that means "let's get going": handled as usual
+CHAT_ACTIONS = ("start_learning", "start_worksheet", "play_game", "select_subject", "change_language", "end_session",
+                "resume_learning", "stop_learning")
 LESSON_KEYS = ("mode", "phase", "node_id", "plan_id", "persona", "q_index", "attempts", "questions", "correct",
                "difficulty", "course", "steps", "step", "lang", "steps_by", "image", "hints", "say_back", "greeted_step",
                "worksheet", "help_i", "find_misses")
@@ -194,28 +206,86 @@ class ConversationOrchestrator:
 
     # ---------------------------------------------------------------- greeting
     def greet(self):
-        """The first words of a session: the child's name, the time of day, and what to do now
-        (continue an unfinished lesson, or the next lesson after the last one)."""
-        hello = f"{self._p('hello')} {phrases.text(self.lang, time_of_day())}"
+        """The first words of a session: the child's name, the time of day, a little friendly talk (the very first
+        time, Mab Cat introduces herself), then what to do now (continue an unfinished lesson, or the next lesson
+        after the last one)."""
+        if small_talk_on() and not self.conv.get("chatted"):
+            return self._chat_start()
+        return self._greet_offer(f"{self._p('hello')} {phrases.text(self.lang, time_of_day())}")
+
+    # ---------------------------------------------------------------- friendly talk before learning
+    def first_time(self):
+        """No earlier session for this child: Mab Cat has never met them."""
+        from sqlalchemy import func
+        return not self.db.scalar(select(func.count(TeachingSession.id))
+                                  .where(TeachingSession.student_id == self.student.id,
+                                         TeachingSession.id != self.session.id))
+
+    def _chat_start(self):
+        if self.first_time():  # "Hello Asha! I'm Mab Cat, your learning friend… What do you like to do for fun?"
+            self._offer({"kind": "chat", "step": 1, "first": True})
+            self.say(self._p("intro_first"), "excited", offer="chat", small_talk=True)
+        else:  # "Hi Asha! Good morning! How are you today?"
+            self._offer({"kind": "chat", "step": 2})
+            self.say(f"{self._p('hello')} {phrases.text(self.lang, time_of_day())} {self._p('how_are_you')}", "happy",
+                     offer="chat", small_talk=True)
+        self.e.out.append(expression("listening"))
+        return self._done()
+
+    def _chat_reply(self, text, language, meta, offer):
+        """The child's answer during the friendly talk; None: they asked to start something (handled as usual)."""
+        it = intents.classify(text, in_lesson=False, phase=None, offer=True, paused=False)
+        picked = intents.choice(text) if not intents.NO.search(text) else None
+        if picked:  # "let's start the lesson" / "a worksheet": no need to chat first
+            self.conv["chatted"] = True
+            self.conv.pop("offer", None)
+            self._log_student(text, language, meta, "choose_" + picked)
+            if picked == "worksheet":
+                return self.worksheet()
+            nxt = student_engine.next_node(self.db, self.student)
+            if nxt:
+                return self.e.start_lesson(nxt["node_id"])
+            return self._greet_offer(self._p("chat_ok"))
+        if it["intent"] in CHAT_ACTIONS:
+            self.conv["chatted"] = True
+            self.conv.pop("offer", None)
+            return None
+        self._log_student(text, language, meta, "small_talk")
+        me = self._p("chat_me") + " " if intents.ASK_ABOUT_YOU.search(text) else ""
+        if offer.get("step") == 1:  # what they like to do: a kind word, then "How are you today?"
+            self.conv["likes"] = text[:120]
+            self._offer({"kind": "chat", "step": 2})
+            self.say(f"{me}{self._p('chat_like')} {self._p('how_are_you')}", "happy", offer="chat", small_talk=True)
+            self.e.out.append(expression("listening"))
+            return self._done()
+        feel = intents.feeling(text)
+        lead = self._p({"good": "chat_glad", "bad": "chat_sorry"}.get(feel, "chat_ok"))
+        self.conv["chatted"] = True
+        self.conv["feeling"] = feel
+        self.conv.pop("offer", None)
+        return self._greet_offer(f"{me}{lead}", emotion="empathetic" if feel == "bad" else "happy")
+
+    def _greet_offer(self, hello, emotion="happy"):
+        """What to do now, after the greeting (or the friendly talk)."""
         res = self.resumable()
         if res:
             s, node = res
             self._offer({"kind": "resume", "session_id": s.id, "node_id": node.id, "title": node.title})
-            self.say(f"{hello} {self._p('resume_offer', title=node.title)}", "happy")
+            self.say(f"{hello} {self._p('resume_offer', title=node.title)}", emotion)
             return self._done()
         nxt = student_engine.next_node(self.db, self.student)
         if not nxt and self.fun_ok():
             self._offer({"kind": "fun"})
-            self.say(f"{hello} {self._p('fun_offer')}", "happy", offer="fun", mode="fun", in_curriculum=False)
+            self.say(f"{hello} {self._p('fun_offer')}", emotion, offer="fun", mode="fun", in_curriculum=False)
             return self._done()
         if not nxt:
-            self.say(f"{hello} {self._p('ready')}", "happy")
+            self.say(f"{hello} {self._p('ready')}", emotion)
             return self._done()
         last = self.last_learned()
         self._offer({"kind": "choice", "node_id": nxt["node_id"], "title": nxt["title"]})
         line = self._p("choice_last", last=last, next=nxt["title"]) if last and last != nxt["title"] else \
             self._p("choice_next", next=nxt["title"])
-        self.say(f"{hello} {line}", "happy", offer="choice")
+        self.say(f"{hello} {line}", emotion, offer="choice")
         return self._done()
 
     # ---------------------------------------------------------------- the entry point
@@ -226,6 +296,10 @@ class ConversationOrchestrator:
             return self.e.out
         ctx = ctx or {}
         offer = self._live_offer()
+        if offer and offer.get("kind") == "chat" and not self._in_lesson():
+            out = self._chat_reply(text, language, meta, offer)
+            if out is not None:
+                return out
         if offer and offer.get("kind") == "fun" and not intents.NO.search(text):
             picked = intents.fun_choice(text)
             if picked:
