@@ -65,7 +65,8 @@ Success → `{"type":"connected","device_id":"mabcat-001","protocol":"1.0","hear
 
 | type | fields |
 |---|---|
-| `session_started` | `session_id`, `student`, `next_lesson`, `voice_pipeline`, `language` (the conversation language), `language_switch` (`auto`/`explicit`) |
+| `session_started` | `session_id`, `student`, `next_lesson`, `voice_pipeline`, `language` (the conversation language), `language_switch` (`auto`/`explicit`), `accessibility` (the child's effective settings, see ACCESSIBILITY.md) |
+| `accessibility_changed` | `student_id`, `accessibility`: the profile was saved; apply captions, text size, contrast from now on |
 | `teacher_response` | `session_id`, `text`, `emotion`, `engine` (`offline` / `llm:<provider>:<model>` / `conversation` / `system`), `sources` [{`filename`,`page`,`document_id`}], `in_curriculum?`, `mode?` (`curriculum` / `curiosity`), `audio_status` (`generating`/`disabled`), `lesson_complete?` |
 | `quiz_question` | `question_index`, `total`, `text`, `input` (`voice_or_touch`), `options` (null or list) |
 | `answer_evaluation` | `question_index`, `score` 0–1, `correct`, `evaluator` (`keyword-overlap`/`llm:<model>`/`ungraded`), `attempt`, `support` (wrong answers: `hint` → `explain` → `together`; the answer is never given at once), `verdict` (`correct` / `partial` / `wrong`: a partly right answer is named so and helped, never called wrong), `mastery_status` (the lesson's status after this answer, [MASTERY.md](MASTERY.md)) |
@@ -309,6 +310,7 @@ the lesson", or ask a question: it is answered from the lesson's text only, then
   (English and the Indian languages); `emoji` is a fallback for screens that cannot draw.
 - `highlight`: key words to mark (any word of a phrase).
 - `image` (title step only): a ready illustration of the lesson (`/api/v1/materials/{id}/file`, with the user token).
+- `check.options` (only for a child with *tap answers* or *read the choices aloud*): answer buttons; a tap is sent as `student_message` with `input:"touch"`.
 - `check` (every step except find, draw and done): the step's **one question**, which Mab Cat asks at the end
   of the step (also the last line of `lines`). `kind`: `ready` ("Are you ready?", on title, recap, activity and
   worksheet steps), `cloze` (a key word of the step left out; `board` shows it with `____`), `term` ("What does

@@ -42,6 +42,7 @@
           : `${mc.pill(s.consent_learning, 'learning', 'no learning consent')} ${mc.pill(s.consent_audio, 'voice', 'no voice')}`}</td>
       <td>${s.daily_limit_minutes ? s.daily_limit_minutes + ' min' : 'No limit'}</td><td><span class="badge brand">${esc(s.level)}</span></td>
       <td style="white-space:nowrap"><button class="btn ghost sm" data-prog="${s.id}">${ui.icon('eye', 'sm')} Progress</button>
+        <button class="btn ghost sm" data-acc="${s.id}" title="How Mab Cat teaches this child: hearing, vision, speech, movement, learning needs">♿ Accessibility${(s.accessibility_needs || []).length ? ` <span class="badge info">${s.accessibility_needs.length}</span>` : ''}</button>
         ${canEdit ? `<button class="btn ghost sm" data-edit="${s.id}">${ui.icon('edit', 'sm')}</button><button class="btn ghost sm danger" data-del="${s.id}">${ui.icon('trash', 'sm')}</button>` : ''}</td></tr>`).join('')
       : `<tr><td colspan="8">${ui.empty('book', 'No students yet', canEdit ? 'Add a student to start teaching with Mab Cat.' : 'Students appear when they are in your center or join your class.')}</td></tr>`;
   }
@@ -69,6 +70,70 @@
   }
   const ST_CLASS = { NOT_STARTED: '', IN_PROGRESS: '', NEEDS_HELP: 'bad', PRACTICING: 'warn', UNDERSTOOD: 'info', MASTERED: 'good' };
   const statusBadge = (t) => `<span class="badge ${ST_CLASS[t.status] || ''}"><span class="dot"></span>${esc(t.label || t.status || '')}</span>`;
+  /* ---------- accessibility profile (teaching/accessibility.py): ticking a need switches on what usually helps;
+     every setting can then be changed by hand. Saved overrides are only the settings that differ from that. */
+  const SET_LABELS = {
+    captions: ['Captions', 'Everything Mab Cat says is written large on the screen'],
+    visual_cues: ['Visual "your turn"', 'The screen flashes when Mab Cat is waiting for an answer'],
+    tap_answers: ['Answer by tapping', 'Every question has answer buttons — speaking is optional'],
+    read_options: ['Read the choices aloud', '"Is it A, B or C?" — for children who cannot see the buttons'],
+    skip_drawing: ['No drawing or finding steps', 'Skip "draw it" and "find it" activities'],
+    high_contrast: ['High contrast', 'Dark text on a plain light screen'],
+    dyslexia_font: ['Dyslexia-friendly font', 'A clear, evenly spaced font'],
+    listen_longer: ['Listen longer', 'Mab Cat waits longer in silence before taking the turn as finished'],
+    small_steps: ['Smaller steps', 'Fewer questions, a worked example before any hint'],
+    describe_board: ['Say the board aloud', 'Mab Cat reads out what is written on the board'],
+    key_points: ['Repeat the key point', 'After each right answer Mab Cat says the main sentence again'],
+    no_repeat_after: ['No "say it after me"', 'A tap or any answer is enough; she never asks the child to repeat a sentence'],
+  };
+  async function accessibility(id) {
+    const a = await mc.api(`/students/${id}/accessibility`);
+    const st = students.find((x) => x.id === id) || {};
+    const fromNeeds = (needs) => {
+      const o = { ...a.choices.settings };
+      needs.forEach((n) => Object.entries(a.choices.from_need[n] || {}).forEach(([k, v]) => {
+        if (k === 'speech_rate') o[k] = Math.min(o[k], v);
+        else if (k === 'text_size') o[k] = a.choices.text_sizes.indexOf(v) > a.choices.text_sizes.indexOf(o[k]) ? v : o[k];
+        else o[k] = o[k] || v;
+      }));
+      return o;
+    };
+    const eff = a.effective;
+    const m = ui.modal({ title: `Accessibility — ${st.display_name || ''}`, wide: true, body: `<div class="stack">
+      <p class="subtle">Tick what applies. Mab Cat switches on what usually helps; you can change any setting below. It applies from the next lesson.</p>
+      <div class="grid grid-3" id="a-needs">${a.choices.needs.map((n) => `<label class="check card" style="padding:10px"><input type="checkbox" data-need="${n.need}" ${a.needs.includes(n.need) ? 'checked' : ''}> ${esc(n.label)}</label>`).join('')}</div>
+      <div class="card" style="padding:12px"><b>How Mab Cat will teach</b><div id="a-style" class="subtle" style="margin-top:4px"></div></div>
+      <h3 style="margin:8px 0 0">Settings</h3>
+      <div class="grid grid-2" id="a-sets">${Object.entries(SET_LABELS).map(([k, [l, d]]) => `<label class="check" title="${esc(d)}"><input type="checkbox" data-set="${k}" ${eff[k] ? 'checked' : ''}> <span><b>${esc(l)}</b><br><span class="subtle">${esc(d)}</span></span></label>`).join('')}</div>
+      <div class="form-grid" style="grid-template-columns:1fr 1fr">
+        <div class="field"><label for="a-size">Text size</label><select id="a-size">${a.choices.text_sizes.map((t) => `<option ${eff.text_size === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="field"><label for="a-rate">Mab Cat's speaking speed: <b id="a-rate-v">${eff.speech_rate}</b></label><input type="range" id="a-rate" min="0.6" max="1.2" step="0.05" value="${eff.speech_rate}"></div>
+      </div>
+      <div class="field"><label for="a-notes">Notes for teachers (what helps this child)</label><textarea id="a-notes" rows="3">${esc(a.notes)}</textarea></div>
+    </div>`, footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="a-save">Save</button>' });
+    const needs = () => [...m.el.querySelectorAll('[data-need]:checked')].map((x) => x.dataset.need);
+    const showStyle = () => {  // the teaching style each ticked need adds (accessibility.STYLE)
+      const n = needs();
+      $('#a-style', m.el).innerHTML = n.length ? n.map((k) => `<div style="margin-top:4px">• ${esc(a.choices.styles[k] || '')}</div>`).join('')
+        : 'Her usual way: friendly, step by step, waiting for the child.';
+    };
+    showStyle();
+    m.el.querySelectorAll('[data-need]').forEach((x) => { x.onchange = () => {  // ticking a need shows what it switches on
+      const o = fromNeeds(needs());
+      m.el.querySelectorAll('[data-set]').forEach((c) => { c.checked = o[c.dataset.set]; });
+      $('#a-size', m.el).value = o.text_size; $('#a-rate', m.el).value = o.speech_rate; $('#a-rate-v', m.el).textContent = o.speech_rate;
+      showStyle();
+    }; });
+    $('#a-rate', m.el).oninput = () => { $('#a-rate-v', m.el).textContent = $('#a-rate', m.el).value; };
+    $('#a-save', m.el).onclick = (e) => mc.guard(async () => {
+      const auto = fromNeeds(needs()), settings = {};
+      m.el.querySelectorAll('[data-set]').forEach((c) => { if (c.checked !== !!auto[c.dataset.set]) settings[c.dataset.set] = c.checked; });
+      if ($('#a-size', m.el).value !== auto.text_size) settings.text_size = $('#a-size', m.el).value;
+      if (+$('#a-rate', m.el).value !== auto.speech_rate) settings.speech_rate = +$('#a-rate', m.el).value;
+      await mc.api(`/students/${id}/accessibility`, { method: 'PUT', body: { needs: needs(), settings, notes: $('#a-notes', m.el).value } });
+      ui.toast('Accessibility saved — Mab Cat uses it from the next lesson'); m.close(); load();
+    }, e.currentTarget, 'Saving…');
+  }
   async function progress(id) {
     const [p, t] = await Promise.all([mc.api(`/students/${id}/progress`), mc.api(`/students/${id}/today`).catch(() => null)]);
     ui.modal({ title: 'Learning progress', wide: true, body: `<div class="grid grid-4" style="margin-bottom:14px">
@@ -91,6 +156,7 @@
   $('#rows').addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.prog) mc.guard(() => progress(b.dataset.prog));
+    if (b.dataset.acc) mc.guard(() => accessibility(b.dataset.acc));
     if (b.dataset.edit) form(students.find((s) => s.id === b.dataset.edit));
     if (b.dataset.del && await ui.confirmDialog({ title: 'Delete student?', message: 'The profile and ALL learning data (sessions, answers, progress) are permanently deleted.', confirmText: 'Delete', danger: true }))
       mc.guard(async () => { await mc.api('/students/' + b.dataset.del, { method: 'DELETE' }); ui.toast('Student deleted'); load(); });

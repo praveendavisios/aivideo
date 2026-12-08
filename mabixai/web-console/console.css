@@ -227,3 +227,16 @@ input,select,textarea{border-radius:14px}.card{box-shadow:0 1px 2px rgba(30,50,1
   background:#fffdf3;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.18);padding:6px}
 .board-rough.hidden{display:none}.board-rough #bRoughSheet{flex:1;min-height:0}.board-rough button{align-self:flex-end}
 @media (prefers-reduced-motion:reduce){.rough-line{animation:none;opacity:1}}
+
+/* accessibility (Students page → Accessibility) */
+body.a11y-large{font-size:17px}body.a11y-large .lesson-opt,body.a11y-large button{font-size:1.1em;min-height:44px}
+body.a11y-xl{font-size:20px}body.a11y-xl .lesson-opt,body.a11y-xl button{font-size:1.25em;min-height:52px;padding:10px 16px}
+body.a11y-xl .lesson-title,body.a11y-xl .lesson-line{font-size:1.35em}
+body.a11y-contrast{--bg:#fff;--panel:#fff;--panel2:#fff;--text:#000;--muted:#111;--faint:#222;--border:#000;filter:none}
+body.a11y-contrast *{text-shadow:none!important}body.a11y-contrast .lesson-opt,body.a11y-contrast button{border:2px solid #000!important;color:#000!important;background:#fff!important}
+body.a11y-dyslexia{font-family:"Atkinson Hyperlegible","Comic Sans MS","Verdana",sans-serif;letter-spacing:.04em;word-spacing:.12em;line-height:1.7}
+.a11y-caption{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);max-width:min(900px,94vw);background:#111;color:#fff;
+  font-size:22px;line-height:1.4;padding:12px 18px;border-radius:12px;z-index:9999;box-shadow:0 6px 24px rgba(0,0,0,.3)}
+.a11y-caption:empty{display:none}.a11y-caption.hidden{display:none}
+@keyframes a11yTurn{0%,100%{box-shadow:0 0 0 0 rgba(250,204,21,0)}50%{box-shadow:0 0 0 10px rgba(250,204,21,.9)}}
+.a11y-turn{animation:a11yTurn .7s ease-in-out 3}

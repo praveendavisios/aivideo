@@ -18,6 +18,10 @@ curl -s $H/students -H "$PARENT" -H 'Content-Type: application/json' -d '{"displ
 curl -s -X PUT $H/students/$SID/consent -H "$PARENT" -H 'Content-Type: application/json' -d '{"learning":true,"audio":true}'
 curl -s $H/devices -H "$PARENT" -H 'Content-Type: application/json' -d '{"device_id":"mabcat-001","student_id":"'$SID'"}'   # → device_token (once)
 
+# accessibility profile (parent of the child, teacher, admin) — see ACCESSIBILITY.md
+curl -s $H/students/$SID/accessibility -H "$PARENT"
+curl -s -X PUT $H/students/$SID/accessibility -H "$PARENT" -H 'Content-Type: application/json' -d '{"needs":["hearing","learning"],"settings":{},"notes":""}'
+
 # teacher: upload curriculum (PDF/DOCX/PPTX/TXT/images), inspect, search
 curl -s $H/curricula -H "$TEACHER" -F title="Grade 5 Science" -F files=@chapter3.pdf -F files=@worksheet.jpg
 curl -s $H/curricula/$CID -H "$TEACHER"                                   # status + tree

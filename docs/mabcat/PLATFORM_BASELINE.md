@@ -147,6 +147,13 @@ specification asks for. Anything the book does not give is listed as a gap; Mab 
 
 ---
 
+### Accessibility profile and teaching style (done)
+
+Per child, set on Students → ♿ Accessibility: needs (hearing, vision, speech, motor, learning) switch on
+captions, answer buttons, choices and board read aloud, no drawing, slower voice, longer listening, smaller steps,
+key points repeated, no "say it after me"; each need also adds its teaching style to the model's prompt.
+See ACCESSIBILITY.md.
+
 ## Appendix A — REST API (generated)
 | Method | Path |
 |---|---|

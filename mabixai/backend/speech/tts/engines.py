@@ -81,8 +81,8 @@ class TTSEngine:
     def supports(self, lang):
         return lang in self.languages
 
-    def synth_sentence(self, text, lang, voice=None):
-        """Return (float32 mono samples, sample_rate)."""
+    def synth_sentence(self, text, lang, voice=None, speed=1.0):
+        """Return (float32 mono samples, sample_rate). speed: 1.0 normal, lower is slower (where supported)."""
         raise NotImplementedError
 
     def stream(self, text, lang="en", voice=None):
@@ -126,10 +126,10 @@ class KokoroEngine(TTSEngine):
                 self.kokoro = Kokoro(*self._paths())
             return self.kokoro
 
-    def synth_sentence(self, text, lang, voice=None):
+    def synth_sentence(self, text, lang, voice=None, speed=1.0):
         k = self._model()
         v = voice or languages.voice(lang, "kokoro") or settings.KOKORO_VOICE
-        audio, sr = k.create(text, voice=v, lang=languages.kokoro_lang(lang), speed=settings.KOKORO_SPEED)
+        audio, sr = k.create(text, voice=v, lang=languages.kokoro_lang(lang), speed=settings.KOKORO_SPEED * speed)
         return np.asarray(audio, dtype=np.float32), sr
 
 
@@ -163,7 +163,7 @@ class ParlerEngine(TTSEngine):
             self._status = (False, f"Indic Parler-TTS service not running at {settings.PARLER_URL}")
         return self._status
 
-    def synth_sentence(self, text, lang, voice=None):
+    def synth_sentence(self, text, lang, voice=None, speed=1.0):  # speed: not offered by this service
         b = languages.base(lang) or "en"
         try:
             r = requests.post(settings.PARLER_URL.rstrip("/") + "/tts", timeout=settings.PARLER_TIMEOUT, headers=self._headers(),
@@ -185,11 +185,11 @@ class EspeakEngine(TTSEngine):
         exe = shutil.which("espeak-ng")
         return (True, "espeak-ng (robotic voice — development fallback)") if exe else (False, "espeak-ng not installed")
 
-    def synth_sentence(self, text, lang, voice=None):
+    def synth_sentence(self, text, lang, voice=None, speed=1.0):
         exe = shutil.which("espeak-ng")
         if not exe:
             raise TTSUnavailable("espeak-ng not installed")
-        p = subprocess.run([exe, "-v", self.VOICE.get(lang, lang), "-s", "150", "--stdout", text],
+        p = subprocess.run([exe, "-v", self.VOICE.get(lang, lang), "-s", str(int(150 * speed)), "--stdout", text],
                            capture_output=True, timeout=30)
         if p.returncode != 0:
             raise TTSUnavailable(p.stderr.decode(errors="ignore")[:200])
@@ -205,7 +205,7 @@ class GTTSEngine(TTSEngine):
             return False, "gtts not installed"
         return True, "Google TTS (internet; audio processed by Google)"
 
-    def synth_sentence(self, text, lang, voice=None):
+    def synth_sentence(self, text, lang, voice=None, speed=1.0):  # gTTS: one speed
         from gtts import gTTS
         buf = io.BytesIO()
         gTTS(text, lang=lang).write_to_fp(buf)
@@ -261,7 +261,7 @@ def sentence_language(sentence, fallback="en"):
     return (languages.base(fallback) or "en") if sl == "und" else sl
 
 
-def synth(sentence, lang, prefer=None, out_rate=16000):
+def synth(sentence, lang, prefer=None, out_rate=16000, speed=1.0):
     """One sentence -> {pcm: s16le bytes at out_rate, sample_rate, engine, voice, text, language, approximate}.
     If the chosen engine fails (e.g. the Parler service stopped), the next one speaks this sentence."""
     b = languages.base(lang) or "en"
@@ -270,7 +270,7 @@ def synth(sentence, lang, prefer=None, out_rate=16000):
         e = choose(b, prefer if prefer not in failed else None, exclude=failed)  # raises when none is left
         v = languages.voice(b, e.name)
         try:
-            x, sr = e.synth_sentence(sentence, b, v)
+            x, sr = e.synth_sentence(sentence, b, v, speed=speed) if speed != 1.0 else e.synth_sentence(sentence, b, v)
             break
         except (TTSUnavailable, pp.AudioError, OSError) as exc:
             log.warning("TTS engine %s failed for %s (%s); trying the next one", e.name, b, exc)
@@ -282,7 +282,8 @@ def synth(sentence, lang, prefer=None, out_rate=16000):
             "language": b, "approximate": (e.name, b) in languages.APPROXIMATE}
 
 
-def synthesize_stream(text, lang="en", prefer=None, out_rate=16000):
-    """Yield dicts {pcm: bytes (s16le @ out_rate), sample_rate, engine, voice, text, language} per sentence."""
+def synthesize_stream(text, lang="en", prefer=None, out_rate=16000, speed=1.0):
+    """Yield dicts {pcm: bytes (s16le @ out_rate), sample_rate, engine, voice, text, language} per sentence.
+    speed: slower for a child who needs it (accessibility); Kokoro and espeak follow it, the Indic service not yet."""
     for s in first_clause(sentences(text)):
-        yield synth(s, sentence_language(s, lang), prefer, out_rate)
+        yield synth(s, sentence_language(s, lang), prefer, out_rate, speed)

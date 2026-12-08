@@ -128,6 +128,28 @@
   const ICONS = { MASTERED: ['🌟', 'mastered'], UNDERSTOOD: ['✅', 'understood'], PRACTICING: ['🟡', 'practising'],
     NEEDS_HELP: ['🆘', 'needs help'], IN_PROGRESS: ['🔵', 'started'], NOT_STARTED: ['⚪', 'not started'] };
   const STATUS = (l) => ICONS[l.status] || (l.done ? ['✅', 'finished'] : l.started ? ['🟡', 'started'] : ['⚪', 'not started']);
+  /* ---------- accessibility (set on the Students page): captions, text size, contrast, font, "your turn" cue */
+  let access = {};
+  function applyAccess(a) {
+    access = a || {};
+    const b = document.body.classList;
+    b.toggle('a11y-large', access.text_size === 'large'); b.toggle('a11y-xl', access.text_size === 'xl');
+    b.toggle('a11y-contrast', !!access.high_contrast); b.toggle('a11y-dyslexia', !!access.dyslexia_font);
+    let cap = document.getElementById('a11yCaption');
+    if (access.captions && !cap) {
+      cap = document.createElement('div'); cap.id = 'a11yCaption'; cap.className = 'a11y-caption'; cap.setAttribute('aria-live', 'polite');
+      document.body.appendChild(cap);
+    }
+    if (cap) cap.classList.toggle('hidden', !access.captions);
+  }
+  function caption(text, yourTurn) {
+    const cap = document.getElementById('a11yCaption');
+    if (access.captions && cap) { cap.textContent = text || ''; }
+    if (access.visual_cues && yourTurn) {
+      const c = cap || document.body;
+      c.classList.remove('a11y-turn'); void c.offsetWidth; c.classList.add('a11y-turn');
+    }
+  }
   function renderToday(t) {  // "what will we learn today": the next lesson, what to practise first, the road
     let box = document.getElementById('today');
     if (!box) { box = document.createElement('div'); box.id = 'today'; box.className = 'lib-cur'; $('#library').before(box); }
@@ -244,11 +266,12 @@
         if ($('#handsFree').checked && !mic) startMic();  // hands-free: listen without a tap
         bubble('system', `Session ${esc(m.session_id)} with ${esc(m.student)}${m.voice_pipeline ? ` · voice: ${esc(m.voice_pipeline)}` : ''}`);
         if (m.language) $('#convLang').textContent = `🌐 ${m.language}`;
-        break;
-      case 'teacher_response': { Lesson.talk(true);
+        applyAccess(m.accessibility); break;
+      case 'accessibility_changed': applyAccess(m.accessibility); bubble('system', '♿ Accessibility settings updated'); break;
+      case 'teacher_response': { Lesson.talk(true); caption(m.text, m.waiting_for_student || !!m.support);
         const meta = `<span>${esc(m.engine)}</span>${m.mode === 'curiosity' ? '<span>curiosity mode</span>' : m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${m.support ? `<span>${esc(m.support)}</span>` : ''}${srcChips(m.sources)}`;
         bubble('teacher', esc(m.text), meta); break; }
-      case 'quiz_question': showQuiz(m); break;
+      case 'quiz_question': showQuiz(m); caption(m.text, true); break;
       case 'quiz_help': Lesson.help(m); break;
       case 'answer_evaluation': Lesson.evaluated(m); bubble('system', `${m.correct ? '✅ correct' : '❌ not yet'} · score ${m.score} · ${esc(m.evaluator)} · attempt ${m.attempt}`); break;
       case 'lesson_update':

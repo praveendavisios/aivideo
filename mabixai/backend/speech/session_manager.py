@@ -40,7 +40,10 @@ class AudioSession:
         self.language, self.provider = language or "auto", provider
         self.on_final = on_final  # async callback(transcript_event) → AI teacher
         self.vad = vadmod.create(settings.VAD_ENGINE, settings.VAD_AGGRESSIVENESS)
-        self.seg = segmentation.Segmenter(self.vad, settings.END_OF_UTTERANCE_MS, settings.MIN_SPEECH_MS,
+        from ..teaching import accessibility  # a child who needs longer to speak: a longer silence ends the turn
+        longer = accessibility.effective(student).get("listen_longer") if student is not None else False
+        self.seg = segmentation.Segmenter(self.vad, int(settings.END_OF_UTTERANCE_MS * (1.8 if longer else 1)),
+                                          settings.MIN_SPEECH_MS,
                                           settings.MAX_UTTERANCE_S)
         self.last_seq = -1
         self.dropped = 0

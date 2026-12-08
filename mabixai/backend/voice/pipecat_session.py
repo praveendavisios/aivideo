@@ -154,7 +154,7 @@ class MabCatTTS(TTSService):
         for sentence in parts:
             lang = engines.sentence_language(sentence, v.language)
             try:
-                part = await asyncio.to_thread(engines.synth, sentence, lang, None, None)
+                part = await asyncio.to_thread(engines.synth, sentence, lang, None, None, v.speed)
             except engines.TTSUnavailable as exc:
                 yield ErrorFrame(error=str(exc))
                 return
@@ -275,6 +275,10 @@ class VoiceSession:
         self.latencies = []         # first-audio latencies of this session (reported in stats)
         self.utt_n = 0
         self.last_seq = -1
+        from ..teaching import accessibility  # a slower voice, a longer wait for a child who needs it
+        acc = accessibility.effective(student) if student is not None else accessibility.BASE
+        self.speed = float(acc.get("speech_rate", 1.0))
+        self.listen_factor = 1.8 if acc.get("listen_longer") else 1.0
         self.dropped = 0
         self.bytes_in = 0
         self.started = time.time()
@@ -311,7 +315,8 @@ class VoiceSession:
 
     @property
     def stop_secs(self):
-        return settings.VAD_THINK_SECS if getattr(self, "patient", False) else settings.VAD_STOP_SECS
+        base = settings.VAD_THINK_SECS if getattr(self, "patient", False) else settings.VAD_STOP_SECS
+        return base * getattr(self, "listen_factor", 1.0)
 
     def set_patience(self, on):
         """A question is waiting: give the child time to think mid-sentence ("seven... and then... eight")."""

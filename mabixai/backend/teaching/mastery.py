@@ -78,8 +78,15 @@ def rules(center=None):
 
 
 def rules_for(db, student):
+    """The centre's rules, then this child's own (their accessibility profile: settings.mastery)."""
     from ..models import Center
-    return rules(db.get(Center, student.center_id) if student is not None and student.center_id else None)
+    r = rules(db.get(Center, student.center_id) if student is not None and student.center_id else None)
+    mine = (((getattr(student, "accessibility", None) or {}).get("settings") or {}).get("mastery")) or {}
+    try:
+        r = r | clean(mine)
+    except ValueError:
+        pass
+    return r
 
 
 def verdict(score, correct, r=DEFAULTS):

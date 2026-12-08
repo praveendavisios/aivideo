@@ -312,7 +312,8 @@ async def _speak(conn, messages, language):
 
     def produce():
         try:
-            for part in tts.synthesize_stream(text, language, out_rate=conn.tts_rate):
+            for part in tts.synthesize_stream(text, language, out_rate=conn.tts_rate,
+                                                speed=getattr(conn, "tts_speed", 1.0)):
                 if stop.is_set():
                     return
                 loop.call_soon_threadsafe(queue.put_nowait, part)
@@ -436,8 +437,9 @@ async def _start_session(conn, msg):
                                    **({"teach": True} if "teach" in (msg.get("features") or []) else {})})
         db.add(s)
         audit(db, conn.device_id, "session.start", s.id, student=st.id)
+        from ..teaching import accessibility
         return {"id": s.id, "student": st.display_name, "language": st.preferred_language,
-                "next": student_engine.next_node(db, st)}, None
+                "next": student_engine.next_node(db, st), "accessibility": accessibility.effective(st)}, None
 
 
 async def _teach_message(conn, msg):
@@ -457,6 +459,8 @@ async def _teach_message(conn, msg):
         conn.session_id, conn.student_id = info["id"], msg.get("student_id") or conn.student_id
         conn.tts_enabled = msg.get("tts", True) is not False
         conn.tts_rate = int(msg.get("tts_sample_rate", 16000))
+        conn.acc = info["accessibility"]
+        conn.tts_speed = float(conn.acc.get("speech_rate", 1.0))
         asked = languages.base(msg.get("language")) if msg.get("language") not in (None, "", "auto") else None
         # English unless the console/robot setting names a language; the student's profile language does not
         # decide it: Mab Cat changes language only when the child asks (conversation/language.py)
@@ -468,7 +472,8 @@ async def _teach_message(conn, msg):
         conn.interrupt_info = None
         await conn.send({"type": "session_started", "session_id": conn.session_id, "student": info["student"],
                          "next_lesson": info["next"], "voice_pipeline": "pipecat" if use_pipecat() else "classic",
-                         "language": conn.language, "language_switch": conn.langs.policy})
+                         "language": conn.language, "language_switch": conn.langs.policy,
+                         "accessibility": conn.acc})
         if use_pipecat():
             await _start_voice(conn)
         # greeting by name and time of day, with the lesson to continue or the next one

@@ -282,6 +282,13 @@ const Lesson = (() => {
       ? `<button class="primary" id="lNextLesson">Next lesson: ${esc(m.next_lesson.title)} ▶</button>` : '';
     if ($l('#lNextLesson')) $l('#lNextLesson').onclick = next;
     if (m.kind === 'draw') drawTools();
+    if (m.check && (m.check.options || []).length) {  // accessibility: tap an answer to the step's question
+      $l('#lOpts').innerHTML = m.check.options.map((o, i) => `<button class="lesson-opt" data-copt="${i}" style="--d:${(0.4 + i * 0.12).toFixed(2)}s">${esc(o)}</button>`).join('');
+      $l('#lOpts').querySelectorAll('[data-copt]').forEach((b) => {
+        b.onclick = () => { $l('#lOpts').querySelectorAll('button').forEach((x) => x.classList.toggle('picked', x === b));
+          send({ type: 'student_message', text: m.check.options[+b.dataset.copt], input: 'touch' }); };
+      });
+    }
     $l('#lPaper').className = `lesson-paper k-${m.kind}`;
     void $l('#lPaper').offsetWidth; $l('#lPaper').classList.add('in');
     picture(m); stamp(''); confetti(m.kind === 'done');

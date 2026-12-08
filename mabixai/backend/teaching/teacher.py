@@ -25,7 +25,7 @@ from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress,
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import checks, fun, lesson_board, llm, mastery, rough, scenes, stages, student_engine
+from . import accessibility, checks, fun, lesson_board, llm, mastery, rough, scenes, stages, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -249,13 +249,17 @@ class TeacherEngine:
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
         progress = student_engine.start(self.db, self.student, node.id)  # NOT_STARTED -> IN_PROGRESS
         diff = student_engine.difficulty(self.student, progress)
+        if self._acc()["small_steps"]:  # accessibility: fewer questions, a worked example before any hint
+            diff = 1
         qs = self._curriculum_questions(node, plan)
         if diff == 1:
             qs = qs[:4]
+        qs = self._with_options(qs)
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         self.state = {"mode": "lesson", "phase": "awaiting_answer" if qs else "done", "node_id": node.id,
                       "plan_id": plan.id, "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs,
-                      "correct": 0, "difficulty": diff, "status": progress.status, **keep}
+                      "correct": 0, "difficulty": diff, "status": progress.status,
+                      "gentle": self._acc()["small_steps"], **keep}
         if course:
             self.state["course"] = node.curriculum_id
         if self.state.get("teach"):
@@ -291,7 +295,10 @@ class TeacherEngine:
                                                    cur.language if cur else None)
         if cache is not None:
             plan.content = cache  # the model's board steps, kept until the plan changes
-        steps = scenes.activities(steps, lang, node.id)  # "find it" and "draw it" before the recap
+        if self._acc()["skip_drawing"]:  # accessibility: no "draw it" / "find it" for this child
+            steps = [s for s in steps if s.get("kind") not in ("find", "draw")]
+        else:
+            steps = scenes.activities(steps, lang, node.id)  # "find it" and "draw it" before the recap
         steps = checks.attach([dict(st) for st in steps], lang)  # one small question after each step
         stages.to(self.state, stages.LOADING_CURRICULUM, "lesson")
         self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
@@ -327,12 +334,15 @@ class TeacherEngine:
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
         progress = student_engine.start(self.db, self.student, node.id)  # NOT_STARTED -> IN_PROGRESS
         diff = student_engine.difficulty(self.student, progress)
-        qs = qs[:4] if diff == 1 else qs[:self.WORKSHEET_QS]
+        if self._acc()["small_steps"]:
+            diff = 1
+        qs = self._with_options(qs[:4] if diff == 1 else qs[:self.WORKSHEET_QS])
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         lang = self._lang(node)
         self.state = {"mode": "lesson", "phase": "teaching", "node_id": node.id, "plan_id": plan.id,
                       "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs, "correct": 0,
-                      "difficulty": diff, "worksheet": True, "lang": lang, "status": progress.status, **keep}
+                      "difficulty": diff, "worksheet": True, "lang": lang, "status": progress.status,
+                      "gentle": self._acc()["small_steps"], **keep}
         say = lead or phrases.text(lang, "worksheet_go", title=node.title)
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs), "worksheet": True,
@@ -404,9 +414,19 @@ class TeacherEngine:
         opening = self.state.pop("opening", None)  # _adapt_start: "we'll go slowly" / "no help this time"
         if opening:
             say = f"{opening} {say}"
+        if self._acc()["describe_board"]:  # accessibility (vision): what is written on the board, said aloud
+            unsaid = [str(l).strip() for l in st.get("lines") or []
+                      if str(l).strip() and str(l).strip().lower() not in say.lower()]
+            if unsaid:
+                say = f"{say} {self._p('on_board', x='; '.join(unsaid))}"
         if chk:
             stages.to(self.state, stages.ASKING_QUESTION, "check")
             say = f"{say} {chk['question']}"
+            opts = self._check_options(chk, steps)
+            if opts:  # accessibility: answer buttons under the step's question
+                msg["check"]["options"] = opts
+                if self._acc()["read_options"]:
+                    say = f"{say} {self._choices_said(opts)}"
         extra = {"support": self.state.pop("opening_support")} if self.state.get("opening_support") else {}
         self.say(say, lesson_board.EMOTION.get(st["kind"], "speaking"), self.state.get("steps_by", "offline"),
                  teach_step=i + 1, waiting_for_student=bool(chk), **extra)
@@ -472,14 +492,54 @@ class TeacherEngine:
                 self.say(self._p("check_any"), "happy")
             else:
                 why = chk.get("line") or chk.get("question")
-                self.say(self._p("praise") + " " +
-                         (self._p("check_why", line=why) if chk["kind"] in ("cloze", "term") else ""), "happy")
+                if self._acc()["key_points"] and chk.get("line"):  # accessibility (learning): the key point again
+                    tail = self._p("key_point", x=chk["line"])
+                else:
+                    tail = self._p("check_why", line=why) if chk["kind"] in ("cloze", "term") else ""
+                self.say(self._p("praise") + " " + tail, "happy")
             return self._advance()
         if verdict == "partial":
             stages.to(self.state, stages.RE_EXPLAINING, "partial")
             return self._check_help(self._p("check_partial", line=""), "partial")
         stages.to(self.state, stages.RE_EXPLAINING, "wrong")
         return self._check_help(self._p("try_again"), "wrong")
+
+    # -- accessibility (teaching/accessibility.py): set by the child's parent or teacher
+    def _acc(self):
+        return accessibility.effective(self.student)
+
+    def _with_options(self, qs):
+        """Answer buttons on every question for a child who answers by tapping (or listens to the choices)."""
+        acc = self._acc()
+        if not (acc["tap_answers"] or acc["read_options"]):
+            return qs
+        answers = [q.get("expected_answer") for q in qs]
+        out = []
+        for q in qs:
+            if not q.get("options") and q.get("expected_answer"):
+                opts = accessibility.options_for(q, answers)
+                q = {**q, "options": opts} if opts else q
+            out.append(q)
+        return out
+
+    def _check_options(self, chk, steps):
+        acc = self._acc()
+        if not (acc["tap_answers"] or acc["read_options"]):
+            return None
+        lang = self.state.get("lang", "en")
+        if chk["kind"] == "ready":
+            return [phrases.text(lang, "opt_yes"), phrases.text(lang, "opt_not_yet")]
+        if chk["kind"] == "recall" or not chk.get("answer"):
+            return None
+        others = [(s.get("check") or {}).get("answer") for s in steps]
+        opts = accessibility.options_for({"answer": chk["answer"]}, others) or [chk["answer"]]
+        return opts + [phrases.text(lang, "opt_dont_know")]
+
+    def _choices_said(self, opts):
+        lang = self.state.get("lang", "en")
+        words = [str(o) for o in opts]
+        joined = words[0] if len(words) == 1 else ", ".join(words[:-1]) + f" {phrases.text(lang, 'or_word')} {words[-1]}"
+        return phrases.text(lang, "is_it", x=joined)
 
     def _noted(self, kind):
         """Mab Cat helped on this lesson (teaching/mastery.py counts hints and explaining again)."""
@@ -496,7 +556,7 @@ class TeacherEngine:
             self._p("mastered_start") if st == mastery.MASTERED else None
         if not line:
             return
-        self.state["gentle"] = st == mastery.NEEDS_HELP  # the whole lesson: a worked example before any bare hint
+        self.state["gentle"] = bool(self.state.get("gentle")) or st == mastery.NEEDS_HELP  # an example before any hint
         if self.state.get("teach"):  # said with the first step, so the board and the words still come together
             self.state["opening"] = line
             if st == mastery.NEEDS_HELP:
@@ -518,6 +578,12 @@ class TeacherEngine:
         if level >= 2:
             stages.to(self.state, stages.GUIDED_PRACTICE, why)
         said, _line, say_back = checks.help_ladder(chk, level, self.state.get("lang", "en"))
+        if say_back and self._acc()["no_repeat_after"] and chk.get("line"):
+            # accessibility (speech): no "say it after me"; she says the sentence and the lesson goes on
+            self.say(f"{lead} {self._p('key_point', x=chk['line'])} {self._p('well_tried')}".strip(), "encouraging",
+                     support="reteach")
+            stages.to(self.state, stages.WAITING_FOR_STUDENT, "told, no repeat")
+            return self._advance()
         if say_back:
             self.state["check_say_back"] = True
         stages.to(self.state, stages.ASKING_QUESTION, "help")
@@ -694,6 +760,8 @@ class TeacherEngine:
         text = self._question_text(q)
         self.out.append(expression("thinking"))
         msg = self._quiz_msg(q, text)
+        if q.get("options") and self._acc()["read_options"] and not q.get("fun"):
+            msg["text"] = f"{text} {self._choices_said(q['options'])}"  # said aloud; the buttons stay the same
         if not announce:
             msg["repeat"] = True
             msg["silent"] = True  # already said by the line before it

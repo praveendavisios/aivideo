@@ -75,7 +75,7 @@ def student_out(s):
             "preferred_language": s.preferred_language, "subjects": s.subjects, "persona": s.persona,
             "consent_learning": s.consent_learning, "consent_audio": s.consent_audio,
             "daily_limit_minutes": s.daily_limit_minutes, "center_id": s.center_id, "parent_id": s.parent_id,
-            "curiosity_mode": bool(s.curiosity_mode)}
+            "curiosity_mode": bool(s.curiosity_mode), "accessibility_needs": (s.accessibility or {}).get("needs") or []}
 
 
 # ------------------------------------------------------------------ auth
@@ -284,6 +284,35 @@ def set_curiosity(student_id: str, body: CuriosityIn, db: Session = Depends(get_
     audit(db, user.id, "student.curiosity", s.id, enabled=body.enabled)
     db.commit()
     return student_out(s)
+
+
+@router.get("/students/{student_id}/accessibility", tags=["students"])
+def get_accessibility(student_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """The child's accessibility profile: needs, hand-set settings, notes, and the settings in force."""
+    from ..teaching import accessibility
+    return accessibility.out(get_student_for(db, user, student_id))
+
+
+@router.put("/students/{student_id}/accessibility", tags=["students"])
+def set_accessibility(student_id: str, body: dict, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Set the profile ({"needs": [...], "settings": {...}, "notes": "..."}). The child's parent, a teacher who
+    teaches the child, or an admin; audited. Takes effect from the next lesson (open screens are told)."""
+    from ..teaching import accessibility
+    s = get_student_for(db, user, student_id, write=False)
+    if user.role not in ("parent", "teacher", "admin") or (user.role == "parent" and s.parent_id != user.id):
+        raise HTTPException(403, "Only the child's parent or teacher can change the accessibility profile")
+    try:
+        s.accessibility = accessibility.clean(body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit(db, user.id, "student.accessibility", s.id, needs=s.accessibility["needs"],
+          settings=sorted(s.accessibility["settings"]))
+    db.commit()
+    from ..curriculum import materials
+    if materials.notify_student:  # open teaching screens restyle themselves at once
+        materials.notify_student(s.id, {"type": "accessibility_changed", "student_id": s.id,
+                                        "accessibility": accessibility.effective(s)})
+    return accessibility.out(s)
 
 
 @router.delete("/students/{student_id}", tags=["students"])

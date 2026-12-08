@@ -30,6 +30,8 @@ def system_prompt(persona, student=None, language=None, curiosity=False):
     if student is not None:
         extra = (f"\nStudent: {student.display_name}, grade {student.grade or 'unknown'}, age {student.age or 'unknown'}, "
                  f"level {student.level}. Adapt vocabulary and difficulty to this level.")
+        from .accessibility import style_prompt
+        extra += style_prompt(student)  # how this child learns best (accessibility profile)
     lang = languages.base(language) or languages.base(getattr(student, "preferred_language", None)) or "en"
     extra += f"\nConversation language: {(languages.LANGUAGES.get(lang) or {}).get('name', 'English')}."
     if curiosity:

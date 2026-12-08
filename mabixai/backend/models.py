@@ -74,6 +74,8 @@ class Student(TimestampMixin, Base):
     # Curiosity mode: questions outside the assigned curricula get a short general answer, announced as
     # such. Off unless a parent or teacher switches it on (PUT /students/{id}/curiosity, audited).
     curiosity_mode: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
+    # how Mab Cat teaches a child with a disability (teaching/accessibility.py): {"needs", "settings", "notes"}
+    accessibility: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class ClassGroup(TimestampMixin, Base):
