@@ -194,6 +194,7 @@ def _run_teacher(session_id, method, *args):
             out = getattr(ConversationOrchestrator(engine), method[5:])(*args)
         else:
             out = getattr(engine, method)(*args)
+        engine.settle_stage()  # a lesson that asked something now waits for the child (teaching/stages.py)
         now = utcnow()
         last = s.state.get("_last") if isinstance(s.state, dict) else None
         s.active_seconds += 30 if not last else min(120, max(0, int(now.timestamp() - last)))
@@ -219,7 +220,8 @@ def _patience(conn, messages):
     wait = None
     for m in messages:
         t = m.get("type")
-        if t in WAIT_FOR_ANSWER or (t == "teacher_response" and m.get("support")):
+        if t in WAIT_FOR_ANSWER or (t == "teacher_response" and (m.get("support") or m.get("waiting_for_student"))) \
+                or (t == "teach_show" and m.get("check")):
             wait = True
         elif t in DONE_WAITING or (t == "board_result" and m.get("next")):
             wait = False
@@ -775,13 +777,18 @@ async def _lesson_sum_board(conn, messages):
     if "board" not in getattr(conn, "features", ()):
         return
     b = conn.board
-    quiz = [m for m in messages if m.get("type") == "quiz_question"]
+    quiz = [m for m in messages if m.get("type") == "quiz_question"
+            or (m.get("type") == "teach_show" and (m.get("check") or {}).get("kind") == "sum")]
     q = quiz[-1] if quiz else None
-    prob = None
-    if q and not q.get("options"):
+    prob, which = None, None
+    if q and q["type"] == "teach_show":  # a step's own question: "What is 23 + 45?"
+        prob = math_practice.asked_problem(q["check"]["question"]) or math_practice.parse_problem(q["check"]["question"])
+        which = f"step:{q.get('step')}"
+    elif q and not q.get("options"):
         prob = math_practice.asked_problem(q.get("text")) or math_practice.parse_problem(q.get("text") or "")
+        which = q.get("question_index") or 1
     if b and getattr(b, "lesson", None):
-        same = prob and q.get("question_index") == b.lesson and b.problem and not b.problem.solved \
+        same = prob and which == b.lesson and b.problem and not b.problem.solved \
             and (b.problem.op, b.problem.a, b.problem.b) == prob
         if same or not any(m.get("type") in LESSON_MOVED_ON for m in messages):
             return  # the same question again, or only talk: the board stays
@@ -794,7 +801,7 @@ async def _lesson_sum_board(conn, messages):
     lang = languages.base(getattr(conn, "language", None)) or "en"
     board = math_practice.MathPractice(st, lang, total=1)
     board.examples = (await asyncio.to_thread(_curriculum_problems, conn))[0]  # rough sheet examples
-    board.lesson = q.get("question_index") or 1  # which lesson question this board answers
+    board.lesson = which  # which lesson question this board answers: its number, or "step:<n>"
     board.lesson_result = None
     conn.board = board
     show = board.set_problem(*prob).show()

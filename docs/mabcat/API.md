@@ -39,6 +39,7 @@ curl -s -X POST "$H/assignments?student_id=$SID&curriculum_id=$CID" -H "$TEACHER
 curl -s $H/students/$SID/progress -H "$PARENT"
 curl -s $H/students/$SID/sessions -H "$PARENT"
 curl -s $H/sessions/$SESSION/transcript -H "$PARENT"
+curl -s $H/sessions/$SESSION/state -H "$PARENT"   # stage, step, the question waiting (never its answer), help level
 curl -s $H/classes/$CLASS/analytics -H "$TEACHER"
 
 # speech

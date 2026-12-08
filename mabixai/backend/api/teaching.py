@@ -32,6 +32,34 @@ def transcript(session_id: str, db: Session = Depends(get_db), user=Depends(curr
                                           "at": t.created_at} for t in turns]}
 
 
+@router.get("/sessions/{session_id}/state", tags=["teaching"])
+def session_state(session_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Where the conversation is (teaching/stages.py): the stage, the lesson step and the question waiting for
+    the child. The same state the robot, the console and the dashboards are driven from; never the answer."""
+    from ..teaching import checks
+    s = db.get(TeachingSession, session_id)
+    if not s:
+        raise HTTPException(404, "Session not found")
+    get_student_for(db, user, s.student_id)
+    st = s.state if isinstance(s.state, dict) else {}
+    steps = st.get("steps") or []
+    i = st.get("step")
+    teaching = st.get("mode") == "lesson" and st.get("phase") == "teaching"
+    chk = steps[i].get("check") if teaching and isinstance(i, int) and 0 <= i < len(steps) else None
+    q = None
+    if st.get("mode") == "lesson" and st.get("phase") == "awaiting_answer" and st.get("questions"):
+        qi = st.get("q_index") or 0
+        if qi < len(st["questions"]):
+            q = st["questions"][qi].get("question")
+    conv = st.get("conv") or {}
+    return {"session_id": s.id, "status": s.status, "stage": st.get("stage"), "mode": st.get("mode"),
+            "phase": st.get("phase"), "node_id": st.get("node_id"),
+            "step": (i + 1) if isinstance(i, int) and steps else None, "total_steps": len(steps) or None,
+            "check": checks.public(chk), "help_level": st.get("check_help", 0), "quiz_question": q,
+            "language": st.get("lang"), "paused": bool(conv.get("paused")), "interrupted": bool(conv.get("interrupted")),
+            "stage_log": st.get("stage_log", []), "stage_errors": st.get("stage_errors", 0)}
+
+
 @router.get("/classes/{class_id}/analytics", tags=["analytics"])
 def class_analytics(class_id: str, db: Session = Depends(get_db), user=Depends(require("teacher"))):
     c = db.get(ClassGroup, class_id)

@@ -18,7 +18,7 @@ from ..db import get_db, utcnow
 from ..models import (Assignment, AuditLog, Chunk, Curriculum, CurriculumNode, CurriculumVersion, Document, LessonPlan,
                       Material, Progress, Student, User)
 from ..security import audit, current_user, get_student_for, require, visible_student_ids
-from ..teaching import lesson_board, llm, pictures, scenes
+from ..teaching import checks, lesson_board, llm, pictures, scenes
 from ..teaching.personas import PERSONAS, persona_for_subject
 from ..teaching.student_engine import in_force
 
@@ -627,13 +627,15 @@ def _preview(db, node, lang, use_llm):
     steps, gen, cache = lesson_board.steps_for(holder, node, persona, lang, c.grade or "", c.language, use_llm=use_llm)
     if cache is not None and plan is not None:
         plan.content = cache  # the model's steps, the same ones the robot will use
-    steps = scenes.activities(steps, lang, node.id)
+    steps = checks.attach([dict(st) for st in scenes.activities(steps, lang, node.id)], lang)
     shown = []
     for i, st in enumerate(steps):
         m = lesson_board.show_message(None, node, steps, i, lang)
-        m = {k: m[k] for k in ("step", "total", "kind", "title", "lines", "highlight", "picture", "find", "draw")
+        m = {k: m[k] for k in ("step", "total", "kind", "title", "lines", "highlight", "picture", "find", "draw", "check")
              if k in m}
         m["say"] = st.get("say") or ""
+        if st.get("check"):  # the teacher sees the question the child will be asked, and its answer
+            m["check"] = {**m["check"], "answer": st["check"].get("answer")}
         if st.get("find"):
             m["find"]["answer"] = st["find"]  # the teacher may see which part is right
         shown.append(m)

@@ -51,8 +51,8 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 
 | # | Finding | Kind | Spec | Plan |
 |---|---|---|---|---|
-| 1 | The lesson board **moves on by itself** after Mab Cat speaks (`teach_show.auto_next` is true for title, explain, words, example, recap): a whole explanation runs without the child saying anything; only find/draw steps and quiz questions wait | bug vs §10-11 | F | Phase 4: every explanation step ends with one check question and waits (`auto_next` false); only the backend moves the lesson on |
-| 2 | No explicit state machine: the lesson is `mode` + `phase` (teaching / awaiting_answer / done) + flags in `session.state` | gap | §14 | Phase 4: `teaching/stages.py` — named states, allowed transitions, persisted, rejected transitions logged |
+| 1 | The lesson board **moves on by itself** after Mab Cat speaks (`teach_show.auto_next` is true for title, explain, words, example, recap): a whole explanation runs without the child saying anything; only find/draw steps and quiz questions wait | bug vs §10-11 | F | **fixed** (Phase 4): every explanation step ends with one check question and waits (`auto_next` false); only the backend moves the lesson on — [CONVERSATION_CONTROLLER.md](CONVERSATION_CONTROLLER.md) |
+| 2 | No explicit state machine: the lesson is `mode` + `phase` (teaching / awaiting_answer / done) + flags in `session.state` | gap | §14 | **done** (Phase 4): `teaching/stages.py` — 15 named stages, allowed transitions, persisted in the session, wrong moves logged (raise in tests) |
 | 3 | A curriculum is taught as soon as it is read (`status == ready`): no review, approval or publishing | gap | §7 | Phase 2: `review_status` needs_review → approved → published; existing curricula grandfathered as published; only published ones are assigned and taught |
 | 4 | Chapter explorer can edit a node (`PATCH /nodes/{id}`) but not add, delete or reorder topics | gap | §6 | Phase 2 |
 | 5 | Lesson plans lack prerequisites, guided practice, completion criteria, re-teaching strategy | gap | §9 | Phase 3 (offline plan from the book + LLM plan fields) |
@@ -71,6 +71,25 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 wait for the student** (highest priority; done before 2-3 because it changes what the child experiences).
 5. Answer evaluation and mastery. 6. Voice and GPU isolation. 7. Dashboards and video materials. 8. Robot on the
 same state. 9. Regression. Each phase: tests, report, commit.
+
+
+## 6. Progress
+
+### Phase 4 — conversation controller (done)
+
+What the child sees: every lesson step now ends with one question and **waits**. "I don't know" or a wrong
+answer brings the same idea again with a clue, then a choice of two, then the word said together; a question of
+their own is answered and the same question comes back; nothing moves on by a timer; the done screen does not
+start the next lesson by itself. Details: [CONVERSATION_CONTROLLER.md](CONVERSATION_CONTROLLER.md).
+
+| | |
+|---|---|
+| New | `teaching/stages.py` (15 stages, allowed moves, strict mode), `teaching/checks.py` (the step's question, judging, help ladder), `tests/test_controller.py` (spec tests 1-10 + units + the maths board), `docs/mabcat/CONVERSATION_CONTROLLER.md` |
+| Changed | `teaching/teacher.py` (steps carry a check; the child's reply; `teach_held` `waiting_for_student`; stage moves; language switch keeps the check), `teaching/lesson_board.py` (`check`, `waiting_for_student`, `auto_next` false), `api/websocket.py` (stage settled after every turn; a step's sum opens the board), `api/teaching.py` (`GET /sessions/{id}/state`), `api/curriculum.py` (preview shows each step's question), `teaching/student_engine.py` (check answers saved without changing mastery), `conversation/phrases.py` (20 phrases × 6 languages), `web-console/lesson.js` ("Your turn"), firmware `main/mc_app.c` ("Your turn" status) |
+| Migrations | none: the stage lives in `teaching_sessions.state` (JSON). Sessions started before the update have no stage; the first move sets it |
+| Tests | backend 239 passed, 1 skipped (was 226 + 1); every test runs with `MABCAT_STRICT_STAGES=1`; studio 36 passed; console Playwright harness all passed; browser end-to-end: the step waits 15 s with Auto on, "yes" goes on, "I don't know" stays; firmware builds; firmware host tests pass |
+| Changed behaviour (old tests updated) | `teach_show.auto_next` is false on steps with a question (was true); the done screen's `auto_next` is always false (was true in "teach all"); a timer `teach_next` on such a step gets `teach_held` `waiting_for_student`; a question asked mid-step comes back to the step's question instead of "Shall we continue?" |
+| Not yet | mastery statuses and adaptive difficulty from the help counts (Phase 5); CONFIRMING_UNDERSTANDING is defined but not used yet |
 
 ---
 

@@ -324,6 +324,13 @@ def show_message(session_id, node, steps, index, lang, image=None):
            "highlight": st.get("highlight") or [], "picture": pic,
            "image": image if st["kind"] == "title" else None, "auto_next": st["kind"] not in ("find", "draw"),
            "language": lang}
+    chk = st.get("check")  # the step's one question (checks.py): the screen waits for the child
+    if chk:
+        from . import checks
+        msg["check"] = checks.public(chk)
+        msg["auto_next"] = False
+        msg["waiting_for_student"] = True
+        msg["lines"] = list(msg["lines"]) + [chk.get("board") or chk["question"]]
     if st.get("find"):
         msg["find"] = {"label": scenes.name(st["find"], lang)}  # which part is right stays on the server
     if st.get("draw"):

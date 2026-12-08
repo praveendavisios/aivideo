@@ -285,7 +285,9 @@ def test_lesson_taught_step_by_step_on_the_board(client, home):
         show = next(g for g in got if g["type"] == "teach_show")
         assert upd["board_steps"] == show["total"] >= 3 and upd["steps_by"] == "offline"
         assert show["step"] == 1 and show["kind"] == "title" and show["title"] == "Photosynthesis"
-        assert show["picture"]["shapes"] and show["auto_next"] is True
+        # one question, then the screen waits for the child: never on to the next step by itself
+        assert show["picture"]["shapes"] and show["auto_next"] is False and show["waiting_for_student"] is True
+        assert show["check"]["kind"] == "ready" and "answer" not in show["check"]
         assert got[-1]["text"].startswith("Hi Asha!") and got[-1]["teach_step"] == 1
         assert not any(g["type"] == "quiz_question" for g in got)  # the quiz comes after the steps
 
@@ -393,8 +395,8 @@ def test_course_mode_goes_on_to_the_next_lesson(client, home):
             if got[-1]["type"] == "lesson_update":
                 break
         done = next(g for g in got if g["type"] == "teach_show" and g["kind"] == "done")
-        assert done["auto_next"] is True and done["stars"] == 0
-        send(ws, type="teach_next", step=done["step"])  # the screen moves on by itself after the stars
+        assert done["auto_next"] is False and done["stars"] == 0  # never on to the next lesson by itself
+        send(ws, type="teach_next", step=done["step"])  # the child taps next after the stars
         got, _ = recv_until(ws, {"teach_show"})
         assert got[-1]["lesson_title"] == "Parts of a Leaf"
 
@@ -636,8 +638,10 @@ def test_greeting_offers_a_lesson_or_a_worksheet_and_the_worksheet_helps_step_by
         got, _ = recv_until(ws, {"teacher_response"})
         sheet = next(g for g in got if g["type"] == "teach_show")
         assert sheet["kind"] == "worksheet" and sheet["title"] == "Worksheet: Photosynthesis" and sheet["total"] == 1
-        assert sheet["picture"]["shapes"] and sheet["auto_next"] and "worksheet" in got[-1]["text"]
-        send(ws, type="teach_next", step=1, auto=True)
+        assert sheet["picture"]["shapes"] and sheet["auto_next"] is False and "worksheet" in got[-1]["text"]
+        send(ws, type="teach_next", step=1, auto=True)  # the screen's timer: held, the child has not said yes
+        assert recv_until(ws, {"teach_held"})[0][-1]["reason"] == "waiting_for_student"
+        send(ws, type="teach_next", step=1)
         got, _ = recv_until(ws, {"quiz_question"})
         q = got[-1]
         assert q["question_index"] == 1 and q["picture"]["shapes"] and q["picture"]["parts"]
@@ -714,9 +718,11 @@ def test_fun_corner_when_no_curriculum_is_assigned(client, home):
         send(ws, type="student_message", text="What is this game", input="voice")
         got, _ = recv_until(ws, {"teacher_response"})
         intro = next(g for g in got if g["type"] == "teach_show")
-        assert intro["kind"] == "fun" and intro["title"] == "Fun corner" and intro["auto_next"]
+        assert intro["kind"] == "fun" and intro["title"] == "Fun corner" and intro["auto_next"] is False
         assert [p["name"] for p in intro["picture"]["parts"]] == ["star"]  # not one of the answers
-        send(ws, type="teach_next", step=1, auto=True)
+        send(ws, type="teach_next", step=1, auto=True)  # held: "Ready?" waits for the child
+        assert recv_until(ws, {"teach_held"})[0][-1]["reason"] == "waiting_for_student"
+        send(ws, type="student_message", text="yes", input="voice")
         q = recv_until(ws, {"quiz_question"})[0][-1]
         assert q["text"] == "What is this?" and len(q["options"]) == 3 and q["total"] == fun.GAME_QS
         right = q["picture"]["parts"][0]["name"]

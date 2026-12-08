@@ -98,7 +98,7 @@ def test_every_language_has_every_phrase_and_variants_rotate():
         for k, v in table.items():
             for x in (v if isinstance(v, list) else [v]):
                 x.format(name="A", title="T", last="L", next="N", subject="S", list="L", a="a", b="b", q="Q",
-                         answer="X", start="S", n=3, letter="c", x="X", right=1, total=2, seq="1, 2", c=3, t=10, p=13, u=2, g=4)
+                         answer="X", start="S", n=3, letter="c", x="X", right=1, total=2, seq="1, 2", c=3, t=10, p=13, u=2, g=4, s="S", term="T", line="L", w="W", clue="C")
     mem = {}
     said = [phrases.pick("en", "praise", mem, name="Asha") for _ in range(12)]
     assert all(a != b for a, b in zip(said, said[1:]))  # never the same praise twice in a row
@@ -280,7 +280,9 @@ def test_pause_continue_and_the_held_step_timer(client, home):
         got = recv_until(ws, {"teach_show"})[0]
         assert any(g["type"] == "lesson_resumed" for g in got) and got[-1]["step"] == 1  # the same step again
         until_said(ws)
-        send(ws, type="teach_next", step=1, auto=True)  # not paused any more: moves on
+        send(ws, type="teach_next", step=1, auto=True)  # not paused, but the step's question waits for the child
+        assert recv_until(ws, {"teach_held"})[0][-1]["reason"] == "waiting_for_student"
+        send(ws, type="teach_next", step=1)  # the child taps next
         assert recv_until(ws, {"teach_show"})[0][-1]["step"] == 2
         until_said(ws)
         end(ws)
@@ -302,10 +304,12 @@ def test_interruption_question_then_continue_the_same_step(client, home):
         send(ws, type="student_message", text="What is chlorophyll?", input="voice")
         got = until_said(ws)
         got += until_said(ws)
-        assert "pigment" in said(got).lower() and "continue" in said(got)
-        send(ws, type="student_message", text="yes", input="voice")
+        # answered, then back to the same step's own question (the lesson does not move on)
+        assert "pigment" in said(got).lower() and "back to our question" in said(got)
+        assert got[-1].get("waiting_for_student") is True and not any(g["type"] == "teach_show" for g in got)
+        send(ws, type="student_message", text="Photosynthesis", input="voice")  # the step's own question answered
         got = recv_until(ws, {"teach_show"})[0]
-        assert got[-1]["step"] == 2  # the interrupted step again, not the next one
+        assert got[-1]["step"] == 3  # only now on to the next step
         until_said(ws)
         end(ws)
 

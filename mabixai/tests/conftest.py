@@ -11,6 +11,7 @@ os.environ["MABCAT_LLM_PROVIDER"] = "none"     # offline teaching unless a test 
 os.environ["MABCAT_TTS_PROVIDERS"] = "espeak"
 os.environ["MABCAT_VAD"] = "webrtc"
 os.environ["MABCAT_EOU_MS"] = "600"
+os.environ["MABCAT_STRICT_STAGES"] = "1"    # a stage move that is not allowed fails the test (teaching/stages.py)
 
 
 def pytest_terminal_summary(terminalreporter):

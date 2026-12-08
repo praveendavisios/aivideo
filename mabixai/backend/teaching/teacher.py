@@ -25,7 +25,7 @@ from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress,
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import fun, lesson_board, llm, rough, scenes, student_engine
+from . import checks, fun, lesson_board, llm, rough, scenes, stages, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -293,6 +293,8 @@ class TeacherEngine:
         if cache is not None:
             plan.content = cache  # the model's board steps, kept until the plan changes
         steps = scenes.activities(steps, lang, node.id)  # "find it" and "draw it" before the recap
+        steps = checks.attach([dict(st) for st in steps], lang)  # one small question after each step
+        stages.to(self.state, stages.LOADING_CURRICULUM, "lesson")
         self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
                           image=self._illustration(node))
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
@@ -339,7 +341,8 @@ class TeacherEngine:
             step = {"kind": "worksheet", "title": f"{phrases.text(lang, 'worksheet_title')}: {node.title}",
                     "lines": [phrases.text(lang, "worksheet_line", n=len(qs), title=node.title)], "say": say,
                     "picture": self._lesson_picture(node), "highlight": []}
-            self.state.update(steps=[step], step=0, steps_by="worksheet", greeted_step=True, image=None)
+            stages.to(self.state, stages.LOADING_CURRICULUM, "worksheet")
+            self.state.update(steps=checks.attach([step], lang), step=0, steps_by="worksheet", greeted_step=True, image=None)
             self._show_step()  # then the board asks for the next step: the first question
         else:
             self.state["phase"] = "awaiting_answer"
@@ -373,23 +376,133 @@ class TeacherEngine:
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": None,
                          "title": phrases.text(lang, "fun_title"), "questions": len(self.state["questions"]),
                          "fun": True, "step": "fun"})
-        self.state.update(steps=[self._fun_step(lang)], step=0, steps_by="fun", greeted_step=True, image=None)
+        stages.to(self.state, stages.LOADING_CURRICULUM, "fun")
+        self.state.update(steps=checks.attach([self._fun_step(lang)], lang), step=0, steps_by="fun", greeted_step=True,
+                          image=None)
         self._show_step()
         self._save()
         return self.out
 
     def _show_step(self):
+        """One step: explain one small idea, ask ONE question about it, then wait for the child (stages.py).
+        The screen is told not to move on by itself (auto_next false); only the child's answer, "next" or a tap
+        moves the lesson on (TeacherEngine.teach refuses the screen's automatic "next" while a question waits)."""
         i, steps = self.state["step"], self.state["steps"]
         node = self._node()
         lang = self.state.get("lang", "en")
-        self.out.append(lesson_board.show_message(self.session.id, node, steps, i, lang, self.state.get("image")))
+        stages.to(self.state, stages.EXPLAINING_CONCEPT, f"step {i + 1}")
+        msg = lesson_board.show_message(self.session.id, node, steps, i, lang, self.state.get("image"))
         st = steps[i]
+        chk = st.get("check")
+        self.out.append(msg)
+        for k in ("check_help", "check_say_back", "check_nudged"):
+            self.state.pop(k, None)
         say = st["say"]
         if i == 0 and not self.state.get("greeted_step"):
             say = lesson_board.phrase(lang, "hello", name=self.student.display_name) + " " + say
             self.state["greeted_step"] = True
+        if chk:
+            stages.to(self.state, stages.ASKING_QUESTION, "check")
+            say = f"{say} {chk['question']}"
         self.say(say, lesson_board.EMOTION.get(st["kind"], "speaking"), self.state.get("steps_by", "offline"),
-                 teach_step=i + 1)
+                 teach_step=i + 1, waiting_for_student=bool(chk))
+        stages.to(self.state, stages.WAITING_FOR_STUDENT, "step shown")
+
+    # -- the step's question: the child's reply (checks.py)
+    def _check(self):
+        if self.state.get("mode") != "lesson" or self.state.get("phase") != "teaching" or not self.state.get("steps"):
+            return None
+        return self.state["steps"][self.state["step"]].get("check")
+
+    def _advance(self):
+        stages.to(self.state, stages.ADVANCING_STEP, "next step")
+        st = self.state
+        st["step"] += 1
+        if st["step"] >= len(st["steps"]):
+            st["step"] = len(st["steps"]) - 1
+            self._begin_quiz()
+        else:
+            self._show_step()
+
+    def _check_reply(self, text, lang):
+        """The child answered (or did not know) the step's question. Correct: praise, why, and the next step.
+        Wrong or "I don't know": the same idea again with a clue, then a choice, then Mab Cat says it and the
+        child says it back — the step is never skipped because the child could not answer."""
+        chk = self._check()
+        st_lang = self.state.get("lang", "en")
+        from ..conversation import intents
+        self.conv.pop("interrupted", None)  # the child is talking with us again: back on this step's question
+        if self.state.get("check_say_back"):  # the child says back the word we worked out together
+            self.say(self._p("check_said_back"), "happy")
+            return self._advance()
+        asking = (text.endswith("?") or QUESTION_START.match(text)) and not DONT_KNOW.search(text)
+        if asking:  # a question of their own: answer it, then back to the same step and its question
+            self.chat(text, lang)
+            back = (lesson_board.phrase(st_lang, "go_on") + " " + chk["question"] if chk["kind"] == "ready"
+                    else self._p("back_to_question", q=chk["question"]))
+            self.say(back, "encouraging", kind="teacher_response", waiting_for_student=True)
+            return
+        if chk["kind"] == "ready":
+            if DONT_KNOW.search(text):  # unsure: the same step shown and said again, then the same question
+                stages.to(self.state, stages.RE_EXPLAINING, "dont know")
+                self.state["reteach"] = self.state.get("reteach", 0) + 1
+                self.say(self._p("dont_know"), "encouraging", support="reteach")
+                return self._show_step()
+            if intents.NO.search(text) or re.search(r"\b(wait|not yet|later)\b", text, re.I):
+                self.say(self._p("check_not_ready"), "happy", waiting_for_student=True)
+                return
+            return self._advance()
+        if DONT_KNOW.search(text):
+            stages.to(self.state, stages.RE_EXPLAINING, "dont know")
+            return self._check_help(self._p("dont_know"), "dont_know")
+        stages.to(self.state, stages.EVALUATING_ANSWER, chk["kind"])
+        verdict = checks.judge(chk, text)
+        node_id = self.state.get("node_id")
+        if node_id and chk["kind"] not in ("recall",):
+            student_engine.record_attempt(self.db, self.session, self.student, node_id, chk["question"], text,
+                                          chk.get("answer", ""), 1.0 if verdict == "correct" else 0.5 if verdict == "partial" else 0.0,
+                                          verdict == "correct", "check", mastery=False)
+        if verdict == "correct":
+            if chk["kind"] == "recall":
+                self.say(self._p("check_any"), "happy")
+            else:
+                why = chk.get("line") or chk.get("question")
+                self.say(self._p("praise") + " " +
+                         (self._p("check_why", line=why) if chk["kind"] in ("cloze", "term") else ""), "happy")
+            return self._advance()
+        if verdict == "partial":
+            stages.to(self.state, stages.RE_EXPLAINING, "partial")
+            return self._check_help(self._p("check_partial", line=""), "partial")
+        stages.to(self.state, stages.RE_EXPLAINING, "wrong")
+        return self._check_help(self._p("try_again"), "wrong")
+
+    def _check_help(self, lead, why):
+        chk = self._check()
+        level = self.state.get("check_help", 0) + 1
+        self.state["check_help"] = level
+        self.state["reteach"] = self.state.get("reteach", 0) + 1  # evidence for mastery (Phase 5)
+        if level >= 2:
+            stages.to(self.state, stages.GUIDED_PRACTICE, why)
+        said, _line, say_back = checks.help_ladder(chk, level, self.state.get("lang", "en"))
+        if say_back:
+            self.state["check_say_back"] = True
+        stages.to(self.state, stages.ASKING_QUESTION, "help")
+        self.say(f"{lead} {said}".strip(), "encouraging", support="reteach", waiting_for_student=True)
+        self.out.append(expression("listening"))
+
+    def settle_stage(self):
+        """After every turn: where the conversation is now (a lesson waiting for the child, paused, or done)."""
+        st = self.state
+        if self.conv.get("paused"):
+            stages.to(st, stages.PAUSED, "paused")
+        elif st.get("mode") == "lesson" and st.get("phase") in ("teaching", "awaiting_answer"):
+            if st.get("stage") != stages.WAITING_FOR_STUDENT:
+                if not stages.allowed(st.get("stage"), stages.WAITING_FOR_STUDENT):
+                    stages.to(st, stages.ASKING_QUESTION, "settle")
+                stages.to(st, stages.WAITING_FOR_STUDENT, "settle")
+        elif st.get("stage") not in (None, stages.GREETING, stages.LESSON_SELECTION, stages.LESSON_COMPLETED):
+            stages.to(st, stages.LESSON_COMPLETED, "lesson over")
+        return st.get("stage")
 
     def _following_lesson(self, node):
         """The lesson after this one in its curriculum (None at the end)."""
@@ -431,13 +544,12 @@ class TeacherEngine:
             return self.out  # quiz time: answers move the lesson on
         if step is not None and str(step).isdigit() and int(step) != st["step"] + 1:
             return self.out
+        if action == "next" and auto and self._check():  # a question waits: only the child moves the lesson on
+            self.out.append({"type": "teach_held", "session_id": self.session.id, "step": st["step"] + 1,
+                             "reason": "waiting_for_student"})
+            return self.out
         if action == "next":
-            st["step"] += 1
-            if st["step"] >= len(st["steps"]):
-                st["step"] = len(st["steps"]) - 1
-                self._begin_quiz()
-            else:
-                self._show_step()
+            self._advance()
         elif action == "back":
             st["step"] = max(0, st["step"] - 1)
             self._show_step()
@@ -542,6 +654,7 @@ class TeacherEngine:
         return self.out
 
     def _ask(self, announce=True):
+        stages.to(self.state, stages.ASKING_QUESTION, "quiz")
         q = self.state["questions"][self.state["q_index"]]
         n, total = self.state["q_index"] + 1, len(self.state["questions"])
         text = self._question_text(q)
@@ -554,6 +667,7 @@ class TeacherEngine:
         if announce:
             self.db.add(Turn(session_id=self.session.id, role="teacher", text=text, meta={"kind": "quiz_question"}))
         self.out.append(expression("listening"))
+        stages.to(self.state, stages.WAITING_FOR_STUDENT, "quiz")
 
     def _quiz_msg(self, q, text):
         n, total = self.state["q_index"] + 1, len(self.state["questions"])
@@ -610,6 +724,7 @@ class TeacherEngine:
         return best if score(best) else next((s for s in steps if s.get("kind") == "explain"), steps[0])
 
     def _next_question(self):
+        stages.to(self.state, stages.ADVANCING_STEP, "next question")
         self.state["q_index"] += 1
         self.state["attempts"] = 0
         self.state.pop("hints", None)
@@ -638,6 +753,7 @@ class TeacherEngine:
                          "fun": True, "score": f"{right}/{total}"})
 
     def _finish_lesson(self):
+        stages.to(self.state, stages.LESSON_COMPLETED, "finished")
         if self.state.get("fun"):
             return self._finish_fun()
         self.state["mode"] = "chat"
@@ -658,7 +774,7 @@ class TeacherEngine:
         if board:
             course = bool(self.state.get("course"))
             self.out.append(lesson_board.done_message(self.session.id, node, len(self.state["steps"]), right, total, lang,
-                                                      following, auto=course))
+                                                      following, auto=False))  # the child says "next": never on by itself
             self.state = {"mode": "chat", "after": {"next": following, "course": course},
                           **{k: self.state[k] for k in self.KEEP if k in self.state}}
         self.say(text.strip(), "excited", kind="teacher_response", lesson_complete=True)
@@ -860,6 +976,8 @@ class TeacherEngine:
         self.out.append(expression("listening"))
 
     def answer(self, text, language=None):
+        stages.to(self.state, stages.PROCESSING_STUDENT_INPUT, "answer")
+        stages.to(self.state, stages.EVALUATING_ANSWER, "answer")
         q = self.state["questions"][self.state["q_index"]]
         from ..conversation import intents
         if intents.thinking(text):  # "let me think", "umm" (typed or said): not a try; Mab Cat waits
@@ -907,7 +1025,21 @@ class TeacherEngine:
 
     def board_answered(self, index, answer, correct):
         """The lesson's sum was solved on the math board (websocket._lesson_sum_board): the board already
-        praised or worked it out together; save it with this lesson and go on to the next question."""
+        praised or worked it out together; save it with this lesson and go on (index: the quiz question number,
+        or "step:<n>" for a step's own question)."""
+        if isinstance(index, str) and index.startswith("step:"):
+            chk = self._check()
+            if chk and int(index[5:]) == self.state["step"] + 1:
+                stages.to(self.state, stages.PROCESSING_STUDENT_INPUT, "board")
+                stages.to(self.state, stages.EVALUATING_ANSWER, "board")
+                if self.state.get("node_id"):
+                    student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"],
+                                                  chk["question"], str(answer if answer is not None else ""),
+                                                  chk.get("answer", ""), 1.0 if correct else 0.0, bool(correct),
+                                                  "check-board", mastery=False)
+                self._advance()
+                self._save()
+            return self.out
         if self.state.get("phase") != "awaiting_answer" or not self.state.get("questions") \
                 or self.state.get("q_index", -1) + 1 != index:
             return self.out
@@ -1085,7 +1217,7 @@ class TeacherEngine:
             return self.out
         st = self.state
         if st.get("fun") and st.get("mode") == "lesson" and st.get("phase") == "teaching":
-            st.update(lang=lang, steps=[self._fun_step(lang)], step=0)
+            st.update(lang=lang, steps=checks.attach([self._fun_step(lang)], lang), step=0)
             self._show_step()
         elif st.get("mode") == "lesson" and st.get("phase") == "teaching" and st.get("steps"):
             node = self.db.get(CurriculumNode, st["node_id"])
@@ -1096,13 +1228,16 @@ class TeacherEngine:
                                                            cur.language if cur else None)
                 if cache is not None:
                     plan.content = cache
-                steps = scenes.activities(steps, lang, node.id)
+                steps = checks.attach([dict(x) for x in scenes.activities(steps, lang, node.id)], lang)
                 st.update(steps=steps, step=min(st.get("step", 0), len(steps) - 1), lang=lang, steps_by=gen,
                           greeted_step=True)
                 self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id,
                                  "title": node.title, "plan_id": plan.id, "step": "language", "language": lang,
                                  "board_steps": len(steps), "steps_by": gen, "course": bool(st.get("course"))})
+                help_level = st.get("check_help")  # the same step, its question and the help so far: only the words change
                 self._show_step()
+                if help_level:
+                    st["check_help"] = help_level
         elif st.get("mode") == "lesson" and st.get("phase") == "awaiting_answer":
             st["lang"] = lang
             self.repeat_question()
@@ -1242,11 +1377,18 @@ class TeacherEngine:
         awaiting = lesson and self.state.get("phase") == "awaiting_answer"
         if lesson and self.state.get("phase") == "teaching":
             act = lesson_board.intent(text)
-            if act:  # "okay", "say it again", "go back", "stop the lesson"
+            chk = self._check()
+            stages.to(self.state, stages.PROCESSING_STUDENT_INPUT, "words")
+            if act in ("back", "repeat", "close") or (act and not chk):  # "say it again", "go back", "stop the lesson"
                 self.teach(act)
-            elif DONT_KNOW.search(text) and not QUESTION_START.match(text):  # not a question to look up
-                self.say(self._p("dont_know"), "encouraging")  # "That's okay..." and this step again, slowly
-                self.teach("repeat")
+            elif act == "next" and chk["kind"] in ("cloze", "term", "sum") and not self.state.get("check_nudged") \
+                    and not self.state.get("check_say_back"):
+                self.state["check_nudged"] = True  # "okay" / "next" before answering: ask once more, then go on
+                self.say(self._p("check_before", q=chk["question"]), "encouraging", waiting_for_student=True)
+            elif act == "next" and not self.state.get("check_say_back"):
+                self._advance()
+            elif chk:
+                self._check_reply(text, lang)
             else:  # a question in the middle of the lesson: answer it from the lessons, then go on
                 self.chat(text, lang)
                 if self.conv.get("interrupted") or self.conv.get("paused"):

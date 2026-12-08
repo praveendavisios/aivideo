@@ -292,6 +292,7 @@ const Lesson = (() => {
     $l('#lHint').textContent = m.kind === 'done' ? ''
       : m.kind === 'find' && m.find ? `🔍 Tap the ${m.find.label}`
         : m.kind === 'draw' && m.draw ? `🖍️ Draw a ${m.draw.label}, then tap Done`
+          : m.waiting_for_student ? '🎤 Your turn — answer Mab Cat (it is fine to say "I don\'t know")'
           : (m.picture && (m.picture.parts || []).length ? 'Tap the picture, or ask Mab Cat anything 🎤' : 'Ask Mab Cat anything about it 🎤');
     setOpen(true); arm();
   }
@@ -377,7 +378,8 @@ const Lesson = (() => {
   function held(m) {
     clearInterval(timer);
     if (root) $l('#lHint').textContent = m && m.reason === 'paused' ? '⏸ Waiting — say "continue" or tap Next'
-      : '✋ Waiting — say "continue" or tap Next';
+      : m && m.reason === 'waiting_for_student' ? '🎤 Mab Cat is waiting for your answer'
+        : '✋ Waiting — say "continue" or tap Next';
   }
   /** Mab Cat's voice for this step: start / end (tts_audio_start / tts_audio_end). */
   function speech(state) { if (state === 'start') { spoke = true; quietSince = 0; replyWait = 0; } }

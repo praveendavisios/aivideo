@@ -288,7 +288,9 @@ the lesson", or ask a question: it is answered from the lesson's text only, then
  "kind":"explain","title":"What is Photosynthesis?","lines":["Photosynthesis is the way green plants make their own food.",
  "They use sunlight, water and carbon dioxide."],"highlight":["Photosynthesis","Chlorophyll"],
  "picture":{"name":"sun","emoji":"☀️","shapes":[{"t":"circle","x":50,"y":50,"r":22,"fill":"#ffd34d","line":"#e0a106","lw":3}, …]},
- "image":null,"auto_next":true,"language":"en"}
+ "image":null,"auto_next":false,"waiting_for_student":true,
+ "check":{"kind":"cloze","question":"Let's check! Fill in the missing word: ... is the way green plants make their own food.",
+          "board":"____ is the way green plants make their own food."},"language":"en"}
 ```
 - `picture.shapes` are in a **100 × 100** box (scale them to the picture card). Draw them in order, one after
   another, so the child sees the picture being drawn:
@@ -307,13 +309,22 @@ the lesson", or ask a question: it is answered from the lesson's text only, then
   (English and the Indian languages); `emoji` is a fallback for screens that cannot draw.
 - `highlight`: key words to mark (any word of a phrase).
 - `image` (title step only): a ready illustration of the lesson (`/api/v1/materials/{id}/file`, with the user token).
-- `auto_next`: ask for the next step (`teach_next` with `step`) about 1.2 s after Mab Cat has finished saying it
-  (`teacher_response` follows each `teach_show`), or after reading time when there is no voice. Wait while the
-  child is talking.
+- `check` (every step except find, draw and done): the step's **one question**, which Mab Cat asks at the end
+  of the step (also the last line of `lines`). `kind`: `ready` ("Are you ready?", on title, recap, activity and
+  worksheet steps), `cloze` (a key word of the step left out; `board` shows it with `____`), `term` ("What does
+  X mean?"), `sum` (a sum from the step; it opens the maths board, §7: `board_show` with `lesson: true`, and the written answer counts as the step's answer), or
+  `recall` ("tell me one thing you learned"). The answer is never sent to the screen.
+- `waiting_for_student: true` and `auto_next: false` whenever there is a `check`: the step **waits for the
+  child**. Only the child's words (`student_message`), a tap (`teach_next` without `auto`) or the maths board
+  move the lesson on; the step timer's `teach_next` with `auto: true` is answered with
+  `teach_held` `reason: "waiting_for_student"` (§9). See [CONVERSATION_CONTROLLER.md](CONVERSATION_CONTROLLER.md).
+- `auto_next` (only on steps with no question, and on `teach_mark` after a right find/draw): ask for the next step
+  (`teach_next` with `step`, `auto: true`) about 1.2 s after Mab Cat has finished saying it (`teacher_response`
+  follows each `teach_show`), or after reading time when there is no voice. Wait while the child is talking.
 
 The done screen is a `teach_show` with `kind: "done"`, `stars` (right answers), `out_of`, and `next_lesson`
-(`{node_id, title}` or null); `auto_next` is true only when teaching every lesson in order (`course`). `teach_next`
-then starts the next lesson.
+(`{node_id, title}` or null); `auto_next` is always false — the next lesson starts only when the child says
+"next" or taps Next (`teach_next`), also when teaching every lesson in order (`course`).
 
 Questions: after the last step the server sends the usual `quiz_question` (show it on the board with the answers
 to tap) and `answer_evaluation` (tick / cross). With `"teach"` the question also has a `picture` (same form as a
@@ -381,7 +392,7 @@ do a worksheet?" (§9); "worksheet", "practice", "test me", "revise" (and the sa
 language) start one on the last lesson the child learned in an allowed curriculum. Nothing learned yet: Mab Cat
 says so and starts the next lesson instead; a maths curriculum with no written questions goes to the maths board.
 
-With `"teach"` the board first shows one `teach_show` step with `kind: "worksheet"` (`total` 1, `auto_next` true,
+With `"teach"` the board first shows one `teach_show` step with `kind: "worksheet"` (`total` 1, a `ready` check,
 title "Worksheet: …"), then up to 8 `quiz_question`s with pictures and the step-by-step help above, then the done
 screen ("We finished the worksheet on …!", `next_lesson`: the next lesson in the curriculum).
 
@@ -494,7 +505,8 @@ step (`teach_show`), a `board_result` with `next`, `board_close`, `teach_close` 
 ```
 
 "Wait" / "one minute" (six languages) pauses: `lesson_paused`, the step timer's `teach_next` (`auto:true`)
-is answered with `teach_held`. "Continue" resumes: `lesson_resumed`, then the step again (`teach_show`). A
+is answered with `teach_held`. `reason` is `paused`, `interrupted` (the child talked over Mab Cat) or
+`waiting_for_student` (the step's question has not been answered: the timer never answers for the child). "Continue" resumes: `lesson_resumed`, then the step again (`teach_show`). A
 tap on the board (no `auto`) always goes on.
 
 The step timer never moves on before the reply: while the child is talking, or Mab Cat is thinking about what

@@ -9,10 +9,12 @@ MASTERY_DONE = 0.75
 ALPHA = 0.4  # weight of the newest answer in the mastery moving average
 
 
-def record_attempt(db, session, student, node_id, question, answer, expected, score, correct, evaluator):
+def record_attempt(db, session, student, node_id, question, answer, expected, score, correct, evaluator, mastery=True):
+    """Save an answer. mastery=False: kept as evidence only (a lesson step's small check question), the
+    lesson's mastery comes from its real questions."""
     db.add(Attempt(session_id=session.id, student_id=student.id, node_id=node_id, question=question,
                    answer=answer[:2000], expected=expected[:2000], score=score, correct=correct, evaluator=evaluator))
-    if not node_id:
+    if not node_id or not mastery:
         return None
     p = db.scalar(select(Progress).where(Progress.student_id == student.id, Progress.node_id == node_id))
     if not p:
