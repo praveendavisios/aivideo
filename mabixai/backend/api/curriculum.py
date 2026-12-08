@@ -523,7 +523,7 @@ def edit_plan(plan_id: str, body: PlanEdit, db: Session = Depends(get_db), user=
     p = db.get(LessonPlan, plan_id)
     if not p:
         raise HTTPException(404, "Plan not found")
-    get_node(db, user, p.node_id, write=True)
+    n = get_node(db, user, p.node_id, write=True)
     if body.content is not None:
         p.content, p.edited_by = body.content, user.id
     if body.status:
@@ -531,6 +531,8 @@ def edit_plan(plan_id: str, body: PlanEdit, db: Session = Depends(get_db), user=
             raise HTTPException(400, "status must be draft or approved")
         p.status = body.status
     audit(db, user.id, "plan.edit", p.id, status=p.status)
+    audit(db, user.id, "curriculum.plan." + ("approve" if body.status == "approved" else "edit"), n.curriculum_id,
+          node=n.id, title=n.title, plan=p.id)  # in the curriculum's history too
     db.commit()
     return _plan_out(p)
 

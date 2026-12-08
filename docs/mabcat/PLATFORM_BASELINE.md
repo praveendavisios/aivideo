@@ -55,7 +55,7 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 | 2 | No explicit state machine: the lesson is `mode` + `phase` (teaching / awaiting_answer / done) + flags in `session.state` | gap | §14 | **done** (Phase 4): `teaching/stages.py` — 15 named stages, allowed transitions, persisted in the session, wrong moves logged (raise in tests) |
 | 3 | A curriculum is taught as soon as it is read (`status == ready`): no review, approval or publishing | gap | §7 | **done**: `review_status` UPLOADED → … → NEEDS_REVIEW → APPROVED → PUBLISHED; existing curricula grandfathered as published; only published ones are assigned and taught — [CURRICULUM_REVIEW.md](CURRICULUM_REVIEW.md) |
 | 4 | Chapter explorer can edit a node (`PATCH /nodes/{id}`) but not add, delete or reorder topics | gap | §6 | **done**: add, move, delete, edit every field; audit trail |
-| 5 | Lesson plans lack prerequisites, guided practice, completion criteria, re-teaching strategy | gap | §9 | Phase 3 (offline plan from the book + LLM plan fields) |
+| 5 | Lesson plans lack prerequisites, guided practice, completion criteria, re-teaching strategy | gap | §9 | **done** (Phase 3): every plan has prerequisites, a procedure in small units, guided practice, re-teaching, independent exercises, assessment and completion criteria; edits and approval are audited |
 | 6 | Mastery is one number (0-1) and `completed`; no NOT_STARTED … MASTERED status, hints and re-teach counts not kept | gap | §21 | Phase 5: status from attempts with configurable thresholds; hint/re-teach counts in progress |
 | 7 | "Partially correct" answers are scored but treated as wrong | gap | §13 | Phase 5 |
 | 8 | Video jobs run on a thread **in the same process and GPU** as speech-to-text and the voices; a long Stable Diffusion/Wan job can slow or (out of memory) break a lesson — the GPU crash seen earlier | risk | §3 | Phase 6: video jobs wait while a voice session is active, or run their GPU stages only when no lesson is speaking (configurable); speech never waits for video |
@@ -90,6 +90,29 @@ start the next lesson by itself. Details: [CONVERSATION_CONTROLLER.md](CONVERSAT
 | Tests | backend 239 passed, 1 skipped (was 226 + 1); every test runs with `MABCAT_STRICT_STAGES=1`; studio 36 passed; console Playwright harness all passed; browser end-to-end: the step waits 15 s with Auto on, "yes" goes on, "I don't know" stays; firmware builds; firmware host tests pass |
 | Changed behaviour (old tests updated) | `teach_show.auto_next` is false on steps with a question (was true); the done screen's `auto_next` is always false (was true in "teach all"); a timer `teach_next` on such a step gets `teach_held` `waiting_for_student`; a question asked mid-step comes back to the step's question instead of "Shall we continue?" |
 | Not yet | mastery statuses and adaptive difficulty from the help counts (Phase 5); CONFIRMING_UNDERSTANDING is defined but not used yet |
+
+### Phase 2 — curriculum review and the chapter explorer (done)
+
+| | |
+|---|---|
+| New | `curriculum/review.py`, `POST /curricula/{id}/review`, `GET /curricula/{id}/audit`, `POST /curricula/{id}/nodes`, `POST /nodes/{id}/move`, `DELETE /nodes/{id}`, `tests/test_review.py`, `docs/mabcat/CURRICULUM_REVIEW.md` |
+| Changed | `models.py` (Curriculum: review_status, review_note, reviewed_by, reviewed_at, published_at), `curriculum/service.py` (states while reading; `retire` public), `api/curriculum.py` (publish gate on assign and library; `PATCH /nodes` edits every field and is audited), `teaching/student_engine.py` (`curricula_for`: published only), `teaching/teacher.py` and `api/websocket.py` (a session's `curriculum_id` must be one the child is given — closes a gap where a client could name any curriculum), `curriculum/check.py`, the curriculum page |
+| Migrations | five nullable columns on `curricula`, added automatically at start (`db._add_missing_columns`); existing rows stay NULL = published |
+| Tests | backend 243 passed, 1 skipped; studio 36; browser: upload → needs review → add and move a topic → request changes → approve → publish, history complete, no page errors |
+| Changed behaviour | a new upload is not assignable until published (409); old tests now publish their uploads |
+
+### Phase 3 — lesson plans in small units (done)
+
+Every lesson plan, from the language model or written offline from the book, now carries the parts the
+specification asks for. Anything the book does not give is listed as a gap; Mab Cat never invents it.
+
+| | |
+|---|---|
+| New plan parts | `prerequisites` (the topic's own, else "The lesson before: …"), `procedure` (small units `{unit, teach, check, answer}`: one idea and one question each, at most 6, built from the explanation with the same checks the lesson uses), `guided_practice` (worked examples done together), `re_teaching` (the help ladder), `independent_exercises` (the book's questions not used in the check, and its activities), `assessment`, `completion_criteria` (from the mastery rule) |
+| Changed | `curriculum/lesson_planner.py` (`enrich`, `DETAIL_KEYS`; the model is asked for the new parts and both paths are filled in), `api/curriculum.py` (`PATCH /plans/{id}` is audited: `curriculum.plan.edit` / `curriculum.plan.approve` in the curriculum's history), the curriculum page (plan editor: objectives, prerequisites, teaching procedure `idea \| question \| answer`, guided practice, re-teaching, independent exercises, completion criteria; friendly gap names) |
+| Migrations | none: plan content is JSON (`lesson_plans.content`); old plans get the new parts the next time they are generated |
+| Tests | backend 244 passed, 1 skipped (`test_a_lesson_plan_has_every_part_from_the_book`); studio 36; browser: the plan shows the procedure, prerequisites and completion criteria, guided practice is saved, the plan is approved, no page errors |
+| Changed behaviour | none for the child: the lesson board is built as before; the plan holds more for the teacher to read and correct |
 
 ---
 
@@ -315,14 +338,3 @@ Client → server: `audio_chunk`, `audio_start`, `audio_stop`, `auto`, `board_an
 Server → client: `_do`, `answer_evaluation`, `audio_ready`, `audio_stopped`, `auth`, `board_close`, `board_hint`, `board_result`, `board_rough`, `board_show`, `connected`, `error`, `heartbeat_ack`, `interrupt_ack`, `language_changed`, `lesson_paused`, `lesson_resumed`, `lesson_update`, `processing_status`, `quiz_help`, `quiz_question`, `robot_expression`, `session_ended`, `session_ready`, `session_started`, `session_stopped`, `speech_detected`, `speech_resumed`, `standby`, `standby_ignored`, `stop_speaking`, `student_transcript`, `teach_close`, `teach_held`, `teach_mark`, `teach_show`, `teacher_response`, `transcription_error`, `tts_audio_end`, `tts_audio_start`, `tts_error`, `tts_sentence`, `usage_limit_reached`, `wake`
 
 Full formats: `WEBSOCKET_PROTOCOL.md`.
-
-### Phase 2 — curriculum review and the chapter explorer (done)
-
-| | |
-|---|---|
-| New | `curriculum/review.py`, `POST /curricula/{id}/review`, `GET /curricula/{id}/audit`, `POST /curricula/{id}/nodes`, `POST /nodes/{id}/move`, `DELETE /nodes/{id}`, `tests/test_review.py`, `docs/mabcat/CURRICULUM_REVIEW.md` |
-| Changed | `models.py` (Curriculum: review_status, review_note, reviewed_by, reviewed_at, published_at), `curriculum/service.py` (states while reading; `retire` public), `api/curriculum.py` (publish gate on assign and library; `PATCH /nodes` edits every field and is audited), `teaching/student_engine.py` (`curricula_for`: published only), `teaching/teacher.py` and `api/websocket.py` (a session's `curriculum_id` must be one the child is given — closes a gap where a client could name any curriculum), `curriculum/check.py`, the curriculum page |
-| Migrations | five nullable columns on `curricula`, added automatically at start (`db._add_missing_columns`); existing rows stay NULL = published |
-| Tests | backend 243 passed, 1 skipped; studio 36; browser: upload → needs review → add and move a topic → request changes → approve → publish, history complete, no page errors |
-| Changed behaviour | a new upload is not assignable until published (409); old tests now publish their uploads |
-

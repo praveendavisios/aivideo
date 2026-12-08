@@ -83,6 +83,8 @@
     chunking: 'cutting into pieces', embedding: 'indexing', validating: 'checking search', done: 'done', failed: 'failed' };
   const WHY = { upload: 'First upload', add_documents: 'Files added', reindex: 'Read again', retry: 'Retry', replace: 'File replaced', delete_document: 'File deleted' };
   const badge = (s) => `<span class="badge ${ST[s] || ''}"><span class="dot"></span>${esc(s)}</span>`;
+  const GAP = { explanation: 'an explanation', questions: 'questions', guided_practice: 'guided practice (worked examples)',
+    common_misunderstandings: 'common misunderstandings' };
   const REV = { UPLOADED: ['Uploaded', ''], EXTRACTING: ['Reading', 'warn live'], STRUCTURED: ['Structured', 'warn'],
     NEEDS_REVIEW: ['Needs review', 'warn'], APPROVED: ['Approved — not taught yet', 'warn'], PUBLISHED: ['Published — taught', 'good'] };
   const ACT = { approve: ['Approve', 'check', ''], publish: ['Publish', 'upload', 'primary'], request_changes: ['Request changes', 'edit', ''],
@@ -92,7 +94,7 @@
     'curriculum.delete_document': 'File removed', 'curriculum.reindex': 'Read again', 'curriculum.review.approve': 'Approved',
     'curriculum.review.publish': 'Published', 'curriculum.review.request_changes': 'Changes requested', 'curriculum.review.unpublish': 'Unpublished',
     'curriculum.node.add': 'Topic added', 'curriculum.node.edit': 'Topic edited', 'curriculum.node.move': 'Topic moved',
-    'curriculum.node.delete': 'Topic deleted', 'assignment.create': 'Assigned', 'assignment.delete': 'Assignment removed' };
+    'curriculum.node.delete': 'Topic deleted', 'curriculum.plan.edit': 'Lesson plan edited', 'curriculum.plan.approve': 'Lesson plan approved', 'assignment.create': 'Assigned', 'assignment.delete': 'Assignment removed' };
 
   async function loadList() {
     const [curs] = await Promise.all([mc.api('/curricula'), mc.centers().then((c) => { centers = c; })]);
@@ -412,11 +414,18 @@
     const c = p.content;
     return `<div class="card"><div class="card-head"><h2>Lesson plan</h2><div class="actions">${p.status === 'approved' ? '<span class="badge good"><span class="dot"></span>Approved — used for teaching</span>' : '<span class="badge warn"><span class="dot"></span>Draft</span>'}
         <span class="subtle">${esc(p.generator)} · ${esc(p.persona)}</span></div></div><div class="card-body stack">
-      ${(c.gaps || []).length ? `<div class="notice warn">${ui.icon('alert')}<div>Not covered by the uploaded document: ${esc(c.gaps.join(', '))}. Add it yourself if needed — Mab Cat will not invent it.</div></div>` : ''}
+      ${(c.gaps || []).length ? `<div class="notice warn">${ui.icon('alert')}<div>Not covered by the uploaded document: ${esc(c.gaps.map((g) => GAP[g] || g).join(', '))}. Add it yourself if needed — Mab Cat will not invent it.</div></div>` : ''}
       <div class="field"><label for="p-intro">Introduction</label><textarea id="p-intro" rows="2">${esc(c.introduction)}</textarea></div>
+      <div class="ed-grid"><div class="field"><label for="p-obj">Learning objectives (one per line)</label><textarea id="p-obj" rows="3">${esc((c.learning_objectives || []).join('\n'))}</textarea></div>
+        <div class="field"><label for="p-pre">Prerequisites — what the child must already know (one per line)</label><textarea id="p-pre" rows="3">${esc((c.prerequisites || []).join('\n'))}</textarea></div></div>
       <div class="field"><label for="p-expl">Friendly explanation</label><textarea id="p-expl" rows="4">${esc(c.explanation)}</textarea></div>
       <div class="field"><label for="p-story">Story-based explanation</label><textarea id="p-story" rows="2">${esc(c.story)}</textarea></div>
       <div class="field"><label for="p-ex">Real-life examples (one per line)</label><textarea id="p-ex" rows="2">${esc((c.real_life_examples || []).join('\n'))}</textarea></div>
+      <div class="field"><label for="p-proc">Teaching procedure — small units, one idea and one question each (one per line: idea | question | answer)</label><textarea id="p-proc" rows="5">${esc((c.procedure || []).map((u) => `${u.teach} | ${u.check || ''} | ${u.answer || ''}`).join('\n'))}</textarea></div>
+      <div class="ed-grid"><div class="field"><label for="p-gp">Guided practice — done together (one per line)</label><textarea id="p-gp" rows="3">${esc((c.guided_practice || []).join('\n'))}</textarea></div>
+        <div class="field"><label for="p-rt">Re-teaching — another way when it is not understood (one per line)</label><textarea id="p-rt" rows="3">${esc((c.re_teaching || []).join('\n'))}</textarea></div>
+        <div class="field"><label for="p-ind">Independent exercises (one per line)</label><textarea id="p-ind" rows="3">${esc((c.independent_exercises || []).join('\n'))}</textarea></div>
+        <div class="field"><label for="p-cc">Completion criteria</label><textarea id="p-cc" rows="3">${esc(c.completion_criteria || '')}</textarea></div></div>
       <div class="field"><label for="p-qs">Questions Mab Cat asks (one per line: question | expected answer)</label><textarea id="p-qs" rows="5">${esc((c.questions || []).map((q) => `${q.question} | ${q.expected_answer || ''}`).join('\n'))}</textarea></div>
       <div class="field"><label for="p-mis">Common misunderstandings (one per line)</label><textarea id="p-mis" rows="2">${esc((c.common_misunderstandings || []).join('\n'))}</textarea></div>
       <div class="field"><label for="p-acts">Activities (one per line)</label><textarea id="p-acts" rows="2">${esc((c.activities || []).join('\n'))}</textarea></div>
@@ -426,6 +435,9 @@
   function bindPlan(p) {
     const lines = (id) => $(id).value.split('\n').map((s) => s.trim()).filter(Boolean);
     const collect = () => ({ ...p.content, introduction: $('#p-intro').value, explanation: $('#p-expl').value, story: $('#p-story').value,
+      learning_objectives: lines('#p-obj'), prerequisites: lines('#p-pre'), guided_practice: lines('#p-gp'), re_teaching: lines('#p-rt'),
+      independent_exercises: lines('#p-ind'), completion_criteria: $('#p-cc').value.trim(),
+      procedure: lines('#p-proc').map((l, i) => { const [teach, check, answer] = l.split('|').map((x) => (x || '').trim()); return { unit: i + 1, teach, check, answer }; }),
       real_life_examples: lines('#p-ex'), common_misunderstandings: lines('#p-mis'), activities: lines('#p-acts'),
       questions: lines('#p-qs').map((l) => { const [q, a] = l.split('|'); return { question: q.trim(), expected_answer: (a || '').trim() }; }) });
     $('#p-save').onclick = (e) => mc.guard(async () => { await mc.api('/plans/' + p.id, { method: 'PATCH', body: { content: collect() } }); ui.toast('Plan saved'); }, e.currentTarget, 'Saving…');

@@ -183,3 +183,35 @@ def _walk(nodes):
     for n in nodes:
         yield n
         yield from _walk(n["children"])
+
+
+def test_a_lesson_plan_has_every_part_from_the_book(client, home):
+    """Introduction, objectives, prerequisites, a procedure in small units (one idea, one question), examples,
+    guided practice, questions, misconceptions, re-teaching, independent exercises, assessment and completion
+    criteria; what the book does not have is listed as a gap, never made up."""
+    admin = home["admin"]
+    plan = client.post(f"/api/v1/nodes/{home['ids']['Parts of a Leaf']}/plans", headers=admin).json()
+    c = plan["content"]
+    for k in ("introduction", "learning_objectives", "prerequisites", "procedure", "real_life_examples", "guided_practice",
+              "questions", "common_misunderstandings", "re_teaching", "independent_exercises", "assessment",
+              "completion_criteria", "gaps"):
+        assert k in c, k
+    from mabixai.backend.curriculum import service
+    from mabixai.backend.db import session_scope
+    with session_scope() as db:  # the lesson before it in teaching order (an earlier test archived one)
+        nid = home["ids"]["Parts of a Leaf"]
+        order = [n for n in service.leaf_nodes_in_order(db, db.get(service.CurriculumNode, nid).curriculum_id)]
+        i = [n.id for n in order].index(nid)
+        before = order[i - 1].title if i else None
+    assert c["prerequisites"] == ([f"The lesson before: {before}"] if before else [])
+    unit = c["procedure"][0]
+    assert unit["unit"] == 1 and unit["teach"] and unit["check"] and unit["answer"] and unit["answer"] not in unit["check"]
+    assert all(len(u["teach"].split()) < 40 for u in c["procedure"])  # small units
+    assert c["assessment"] == [q["question"] for q in c["questions"]] and "75%" in c["completion_criteria"]
+    assert c["re_teaching"] and "common_misunderstandings" in c["gaps"]  # the book has none: said, not invented
+    # the teacher edits and approves it; both are in the curriculum's history
+    c["common_misunderstandings"] = ["Stomata are not on the top of the leaf only"]
+    r = client.patch(f"/api/v1/plans/{plan['id']}", headers=admin, json={"content": c, "status": "approved"})
+    assert r.status_code == 200 and r.json()["content"]["common_misunderstandings"]
+    cid = client.get(f"/api/v1/nodes/{home['ids']['Parts of a Leaf']}", headers=admin).json()["curriculum_id"]
+    assert "curriculum.plan.approve" in [t["action"] for t in client.get(f"/api/v1/curricula/{cid}/audit", headers=admin).json()]

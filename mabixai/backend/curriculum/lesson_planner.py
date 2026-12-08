@@ -16,6 +16,59 @@ log = logging.getLogger("mabcat.planner")
 
 PLAN_KEYS = ["introduction", "explanation", "real_life_examples", "story", "questions", "common_misunderstandings",
              "activities", "revision_questions", "assessment_criteria"]
+# The full plan (master spec §9): introduction, learning_objectives, prerequisites, procedure (small units: teach one
+# idea, check it), real_life_examples, guided_practice, questions, common_misunderstandings, re_teaching,
+# independent_exercises, assessment, completion_criteria. Filled from the document (offline) or by the model from
+# the document's excerpts; `enrich` fills what is missing from what the document has.
+DETAIL_KEYS = ["prerequisites", "procedure", "guided_practice", "re_teaching", "independent_exercises", "assessment",
+               "completion_criteria"]
+
+
+def _sentences(text):
+    return [x.strip() for x in re.split(r"(?<=[.!?])\s+", text or "") if len(x.split()) > 3]
+
+
+def enrich(plan, node, prev_title=None):
+    """Fill the detailed fields the plan does not have yet, only from what the plan and the document hold."""
+    from ..teaching import checks, student_engine
+    plan.setdefault("learning_objectives", node.objectives or [])
+    pre = list(plan.get("prerequisites") or [])
+    for p in node.prerequisites or []:
+        if p and p not in pre:
+            pre.append(str(p))
+    if prev_title and not pre:
+        pre.append(f"The lesson before: {prev_title}")
+    plan["prerequisites"] = pre
+    if not plan.get("procedure"):  # small units: one idea, one question about it
+        units = []
+        for i, sent in enumerate(_sentences(plan.get("explanation"))[:6]):
+            step = {"kind": "explain", "lines": [sent], "say": sent, "highlight": [k["term"] for k in plan.get("key_terms") or []]}
+            chk = checks.make(step, "en", [step])
+            units.append({"unit": i + 1, "teach": sent, "check": (chk or {}).get("question", ""),
+                          "answer": (chk or {}).get("answer") or ""})
+        plan["procedure"] = units
+    if not plan.get("guided_practice"):
+        plan["guided_practice"] = [f"Let's do this one together: {e}" for e in (plan.get("real_life_examples") or [])[:2]]
+    if not plan.get("re_teaching"):
+        first = (plan.get("real_life_examples") or [None])[0]
+        plan["re_teaching"] = ["Say the idea again in fewer words, with the key word's first letter as a clue",
+                               "Give a choice of two answers", "Say it together, then the child says it back",
+                               "Show the step's picture again"] + ([f"Use the example: {first}"] if first else [])
+    if not plan.get("independent_exercises"):
+        used = {q.get("question") for q in plan.get("questions") or []}
+        plan["independent_exercises"] = ([q["question"] for q in node.questions or [] if q.get("question") not in used]
+                                         + list(plan.get("activities") or []))[:6]
+    if not plan.get("assessment"):
+        plan["assessment"] = [q["question"] for q in plan.get("questions") or []]
+    if not plan.get("completion_criteria"):
+        plan["completion_criteria"] = (f"At least {int(student_engine.MASTERY_DONE * 100)}% of the lesson's questions right, "
+                                       "over at least 2 answers; every step's question answered (with help if needed)")
+    gaps = list(plan.get("gaps") or [])
+    for k in ("guided_practice", "common_misunderstandings"):
+        if not plan.get(k) and k not in gaps:
+            gaps.append(k)
+    plan["gaps"] = gaps
+    return plan
 
 
 def _sources(ctx, limit=8):
@@ -77,6 +130,10 @@ Already extracted from the document: {found}
 
 Return JSON with exactly these keys:
 {{"introduction": str, "explanation": str (simple, cite [S#]),
+  "prerequisites": [str] (what the child must already know),
+  "procedure": [{{"unit": int, "teach": str (ONE small idea), "check": str (one question about it), "answer": str}}],
+  "guided_practice": [str] (worked together, step by step), "re_teaching": [str] (another way if not understood),
+  "independent_exercises": [str], "assessment": [str], "completion_criteria": str,
   "key_terms": [{{"term": str, "meaning": str}}],
   "real_life_examples": [str], "story": str (short story explaining the idea),
   "questions": [{{"question": str, "expected_answer": str, "hint": str, "source": "S#"}}] (4-6, easy→harder),
@@ -89,6 +146,9 @@ Do not invent facts that are not supported by the excerpts; put such needs in "g
     plan["key_terms"] = data.get("key_terms", [])
     plan["learning_objectives"] = data.get("learning_objectives") or node.objectives or []
     plan["gaps"] = data.get("gaps", [])
+    for k in DETAIL_KEYS:
+        if data.get(k):
+            plan[k] = data[k]
     srcs = _sources(ctx)
     for q in plan["questions"]:
         m = re.match(r"S(\d+)", str(q.get("source", "")))
@@ -97,12 +157,20 @@ Do not invent facts that are not supported by the excerpts; put such needs in "g
     return plan
 
 
+def _previous(db, node):
+    order = service.leaf_nodes_in_order(db, node.curriculum_id)
+    ids = [n.id for n in order]
+    return order[ids.index(node.id) - 1].title if node.id in ids and ids.index(node.id) > 0 else None
+
+
 def generate(db, node, persona=None, grade="", language="en", subject=""):
     ctx = service.node_context(db, node)
     persona = persona or persona_for_subject(subject)
+    prev = _previous(db, node)
     if llm.available():
         try:
-            return llm_plan(node, ctx, persona, grade, language), f"llm:{llm.provider()}:{llm.model_name()}", persona
+            return enrich(llm_plan(node, ctx, persona, grade, language), node, prev), \
+                f"llm:{llm.provider()}:{llm.model_name()}", persona
         except llm.LLMUnavailable as exc:
             log.warning("LLM plan failed, using offline plan: %s", exc)
-    return offline_plan(node, ctx), "offline", persona
+    return enrich(offline_plan(node, ctx), node, prev), "offline", persona
