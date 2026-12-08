@@ -58,7 +58,7 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 | 5 | Lesson plans lack prerequisites, guided practice, completion criteria, re-teaching strategy | gap | §9 | **done** (Phase 3): every plan has prerequisites, a procedure in small units, guided practice, re-teaching, independent exercises, assessment and completion criteria; edits and approval are audited |
 | 6 | Mastery is one number (0-1) and `completed`; no NOT_STARTED … MASTERED status, hints and re-teach counts not kept | gap | §21 | **done** (Phase 5): six statuses from answers and help with rules a centre can change; hints, re-teaching, partly right answers kept — [MASTERY.md](MASTERY.md) |
 | 7 | "Partially correct" answers are scored but treated as wrong | gap | §13 | **done** (Phase 5): `verdict: partial`, said as partly right, then help with the rest |
-| 8 | Video jobs run on a thread **in the same process and GPU** as speech-to-text and the voices; a long Stable Diffusion/Wan job can slow or (out of memory) break a lesson — the GPU crash seen earlier | risk | §3 | Phase 6: video jobs wait while a voice session is active, or run their GPU stages only when no lesson is speaking (configurable); speech never waits for video |
+| 8 | Video jobs run on a thread **in the same process and GPU** as speech-to-text and the voices; a long Stable Diffusion/Wan job can slow or (out of memory) break a lesson — the GPU crash seen earlier | risk | §3 | **done** (Phase 6): `mabix/gpu_guard.py` — no new video job while a lesson is active, the idle diffusion model is unloaded, a running job pauses at its next scene; `MABIX_VIDEO_DURING_LESSONS=run` turns it off |
 | 9 | Student roadmap ("what will we learn today?") and child-friendly syllabus view are partial (library list in the console) | gap | §18 | Phase 7 |
 | 10 | Generated videos are not linked to curriculum nodes | gap | §23 | Phase 7 (materials already link to nodes; add a video material kind) |
 | 11 | Hybrid dense retrieval (Qdrant) not yet built | gap | §8 | Phase 3 of the Hybrid RAG plan (agreed: embedded Qdrant, bge-m3 on CPU) |
@@ -123,6 +123,17 @@ specification asks for. Anything the book does not give is listed as a gap; Mab 
 | Migrations | eight nullable columns on `progress`, one on `centers`, added automatically at start; old rows count as 0 and get a status at the next answer |
 | Tests | backend 250 passed, 1 skipped (6 new); console Playwright harness all passed; curriculum review browser test all passed; browser: progress table shows "Needs help" / "Mastered" with answers, partly right and help counts, overview badges, no page errors |
 | Changed behaviour | opening a lesson now creates its progress row (status IN_PROGRESS), so a curriculum someone has opened counts as being learned (archived rather than deleted); a lesson that falls back to NEEDS_HELP is no longer done and comes back as the next lesson; `answer_evaluation` has `verdict` and `mastery_status` |
+
+### Phase 6 — lessons first on the GPU (done)
+
+| | |
+|---|---|
+| New | `mabix/gpu_guard.py` (lesson activity, the wait), `tests/test_gpu_guard.py` |
+| Changed | `mabix/jobs.py` (the worker starts no job during a lesson and unloads the idle diffusion model; every `check_cancel` checkpoint pauses while a lesson is active; cancel still works), `api/websocket.py` (each child turn and each thing Mab Cat says marks the lesson active; the end of a session clears it; a robot in standby does not count), `main.py` (`/api/v1/health` → `video_jobs`: policy, active lessons) |
+| Settings | `MABIX_LESSON_QUIET_SECONDS` (90: how long after the last turn a lesson counts as active), `MABIX_VIDEO_DURING_LESSONS` (`wait` / `run`), `MABIX_VIDEO_MAX_WAIT_MINUTES` (0 = no limit) |
+| Migrations | none |
+| Tests | 4 new (activity window, pause and resume, cancel while waiting, policy off, longest wait, the worker loop, a real lesson marks activity, health) |
+| Changed behaviour | a video job queued during a lesson starts when the lessons have been quiet for 90 s; its stage shows "Paused while a lesson is in progress…" |
 
 ---
 

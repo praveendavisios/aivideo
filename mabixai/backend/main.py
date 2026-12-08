@@ -57,7 +57,8 @@ def create_app(mount_studio=True, database_url=None):
                 "llm": {"provider": llm.provider(), "available": bool(llm_s["ok"]), "detail": llm_s["detail"]},
                 "stt": {k: {"available": v["available"], "detail": v["detail"]} for k, v in stt_s.items()},
                 "tts": {k: {"available": v["available"], "detail": v["detail"]} for k, v in tts_s.items() if v["enabled"]},
-                "connected_devices": sorted(d for d, c in websocket.hub.conns.items() if c)}
+                "connected_devices": sorted(d for d, c in websocket.hub.conns.items() if c),
+                "video_jobs": websocket.gpu_guard.status() if websocket.gpu_guard else None}
 
     @app.on_event("startup")
     async def _startup():

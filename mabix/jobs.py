@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 
-from . import db, media, repo, storage
+from . import db, gpu_guard, media, repo, storage
 from .pipelines.render import Cancelled
 
 log = logging.getLogger(__name__)
@@ -45,10 +45,13 @@ class JobContext:
             fields["stage"] = stage
         repo.update_job(self.id, **fields)
 
-    def check_cancel(self):
+    def check_cancel(self, wait=True):
+        """A checkpoint: stops a cancelled job, and (gpu_guard) pauses while a lesson is in progress."""
         row = db.query("SELECT cancel_requested FROM jobs WHERE id=?", (self.id,), one=True)
         if row and row["cancel_requested"]:
             raise Cancelled()
+        if wait:
+            gpu_guard.wait_for_quiet(self)
 
 
 # ----------------------------------------------------------- public API
@@ -152,6 +155,12 @@ def _run(job):
 def _loop():
     while True:
         try:
+            if gpu_guard.lesson_busy():  # lessons first: no new job, and the GPU memory goes back to speech
+                if repo.next_queued_job():
+                    _free_gpu()
+                _wake.wait(timeout=2)
+                _wake.clear()
+                continue
             job = repo.next_queued_job()
             if job:
                 _run(job)
@@ -161,6 +170,19 @@ def _loop():
             time.sleep(2)
         _wake.wait(timeout=2)
         _wake.clear()
+
+
+def _free_gpu():
+    """Unload the idle diffusion model (no job is running here, so nothing still holds it)."""
+    try:
+        from .pipelines import models
+        if models._loaded["pipe"] is not None and models.generation_lock.acquire(blocking=False):
+            try:
+                models._release()
+            finally:
+                models.generation_lock.release()
+    except Exception:  # never let this stop the worker
+        log.exception("Could not free the GPU")
 
 
 def start_worker():

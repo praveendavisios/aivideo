@@ -37,6 +37,20 @@ from ..conversation.orchestrator import ConversationOrchestrator
 from ..conversation.self_echo import SelfEcho
 from . import protocol
 
+try:  # lessons first: video jobs in the studio give way while a child is taught (mabix/gpu_guard.py)
+    from mabix import gpu_guard
+except ImportError:  # the teaching server without the studio
+    gpu_guard = None
+
+LESSON_TURNS = {"teacher_response", "teach_show", "quiz_question", "board_show", "quiz_help"}
+CHILD_TURNS = {"start_lesson", "teach_next", "teach_tap", "teach_drawing", "student_message", "student_answer",
+               "board_start", "board_answer", "board_confirm", "board_next", "tts_request"}
+
+
+def _lesson_turn(conn):
+    if gpu_guard is not None and conn.session_id:
+        gpu_guard.touch(conn.session_id)
+
 try:  # the Pipecat voice pipeline (MABCAT_VOICE_PIPELINE=pipecat, the default) when Pipecat is installed
     from ..voice import pipecat_session
 except ImportError:  # pragma: no cover - Pipecat missing: the classic pipeline is used
@@ -232,6 +246,8 @@ def _patience(conn, messages):
 async def deliver(conn, messages, language="en"):
     """Send teacher messages, then stream TTS for the spoken ones (cancellable)."""
     _patience(conn, messages)
+    if any(m.get("type") in LESSON_TURNS for m in messages):  # Mab Cat is teaching: video jobs wait
+        _lesson_turn(conn)
     spoken = []
     for m in messages:
         if str(m.get("type", "")).startswith("_"):
@@ -426,6 +442,8 @@ async def _start_session(conn, msg):
 
 async def _teach_message(conn, msg):
     t = msg.get("type")
+    if t in CHILD_TURNS:
+        _lesson_turn(conn)
     if t == "heartbeat":
         await conn.send({"type": "heartbeat_ack", "server_time": time.time(), "session_id": conn.session_id})
         return
@@ -674,6 +692,8 @@ async def _end_session(conn):
         s.status, s.ended_at = "ended", utcnow()
         summary = student_engine.summary(db, st)
     await conn.send({"type": "session_ended", "session_id": conn.session_id, "summary": summary})
+    if gpu_guard is not None:
+        gpu_guard.ended(conn.session_id)
     await conn.send(expression("sleeping"))
     conn.session_id = None
     conn.board = None
