@@ -37,6 +37,7 @@ def _cur_out(c):
     return {"id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade, "language": c.language,
             "board": c.board, "status": c.status, "error": c.error, "created_at": c.created_at, "center_id": c.center_id,
             "owner_id": c.owner_id, "version": c.version, "busy": service.busy(c.id),
+            "picture_games": bool(c.picture_games),
             "documents": [_doc_out(d) for d in c.documents]} | review.out(c)
 
 
@@ -265,6 +266,21 @@ def review_curriculum(cid: str, body: ReviewAction, db: Session = Depends(get_db
     if body.action == "unpublish":  # robots teaching it stop offering it
         for sid in db.scalars(select(Assignment.student_id).where(Assignment.curriculum_id == c.id)):
             _changed(sid, c.id, "unpublished")
+    return _cur_out(c)
+
+
+class CurriculumSettings(BaseModel):
+    picture_games: bool
+
+
+@router.put("/curricula/{cid}/settings", tags=["curriculum"])
+def curriculum_settings(cid: str, body: CurriculumSettings, db: Session = Depends(get_db), user=Depends(current_user)):
+    """How its lessons are taught. picture_games: add a "find it" and a "draw it" step (pictures from Mab Cat's
+    own library, not from the book) to lessons about something that can be drawn. Off by default."""
+    c = get_curriculum(db, user, cid, write=True)
+    c.picture_games = body.picture_games
+    audit(db, user.id, "curriculum.settings", c.id, picture_games=body.picture_games)
+    db.commit()
     return _cur_out(c)
 
 
@@ -857,10 +873,9 @@ def assignment_history(student_id: str, db: Session = Depends(get_db), user=Depe
 
 # ------------------------------------------------------------------ what a curriculum teaches
 def teaching_plan(db, node):
-    """The plan Mab Cat teaches this lesson from (the newest approved one, else the newest draft), or None.
-    Same choice as the teacher engine, without making a plan."""
-    q = select(LessonPlan).where(LessonPlan.node_id == node.id).order_by(LessonPlan.updated_at.desc())
-    return db.scalar(q.where(LessonPlan.status == "approved")) or db.scalar(q)
+    """The plan Mab Cat teaches this lesson from (lesson_planner.taught_plan: the newest approved one, else the
+    book-only one), or None. Same choice as the teacher engine, without making a plan."""
+    return lesson_planner.taught_plan(db, node)
 
 
 def _first_sentence(text, limit=160):
@@ -947,7 +962,7 @@ def _preview(db, node, lang, use_llm):
     steps, gen, cache = lesson_board.steps_for(holder, node, persona, lang, c.grade or "", c.language, use_llm=use_llm)
     if cache is not None and plan is not None:
         plan.content = cache  # the model's steps, the same ones the robot will use
-    steps = checks.attach([dict(st) for st in scenes.activities(steps, lang, node.id)], lang)
+    steps = checks.attach([dict(st) for st in scenes.for_curriculum(steps, c, lang, node.id)], lang)
     shown = []
     for i, st in enumerate(steps):
         m = lesson_board.show_message(None, node, steps, i, lang)
@@ -976,8 +991,8 @@ def _preview(db, node, lang, use_llm):
                    "key_terms": [t for t in content.get("key_terms") or [] if isinstance(t, dict) and t.get("term")],
                    "objectives": content.get("learning_objectives") or node.objectives or []},
         "steps": shown, "steps_by": gen,
-        # with a language model, the first real lesson rewrites the offline steps for the child's grade
-        "will_rewrite": not cached and llm.available(),
+        # the lesson is taught in the plan's own words; only another language is translated by the model
+        "will_rewrite": not cached and llm.available() and lang != (languages.base(c.language) or "en"),
         "questions": qs, "gaps": content.get("gaps") or [],
         "sources": (content.get("sources") or [])[:6],
     }

@@ -295,6 +295,10 @@ def steps_for(plan, node, persona="friendly", lang="en", grade="", base_lang=Non
     c = plan.content or {}
     key = source_key(c)
     lang = languages.base(lang) or "en"
+    if lang == (languages.base(base_lang) or lang):
+        # the plan's own language: the board says exactly what the (approved) plan says, sentence by sentence.
+        # The model never rewrites it, so nothing appears that the teacher did not see (no "I am your AI teacher").
+        return offline_steps(node, c, persona, lang), "plan", None
     cached = c.get("board_steps") if isinstance(c.get("board_steps"), dict) else None
     if cached and cached.get("key") == key and cached.get("steps") and cached.get("lang", languages.base(base_lang) or lang) == lang:
         return cached["steps"], cached.get("generator", "llm"), None

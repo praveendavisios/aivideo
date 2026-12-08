@@ -158,13 +158,13 @@ class TeacherEngine:
         self.db.flush()
 
     def _plan(self, node):
-        plan = self.db.scalar(select(LessonPlan).where(LessonPlan.node_id == node.id, LessonPlan.status == "approved")
-                              .order_by(LessonPlan.updated_at.desc()))
-        plan = plan or self.db.scalar(select(LessonPlan).where(LessonPlan.node_id == node.id)
-                                      .order_by(LessonPlan.updated_at.desc()))
+        # the teacher's approved plan; without one, only the book (lesson_planner.taught_plan): never an
+        # unreviewed draft from the language model
+        plan = lesson_planner.taught_plan(self.db, node)
         if not plan:
             cur = self.db.get(Curriculum, node.curriculum_id)
-            content, gen, persona = lesson_planner.generate(self.db, node, None, cur.grade, cur.language, cur.subject)
+            content, gen, persona = lesson_planner.generate(self.db, node, None, cur.grade, cur.language, cur.subject,
+                                                            use_llm=False)
             plan = LessonPlan(node_id=node.id, persona=persona, content=content, generator=gen)
             self.db.add(plan)
             self.db.flush()
@@ -298,7 +298,7 @@ class TeacherEngine:
         if self._acc()["skip_drawing"]:  # accessibility: no "draw it" / "find it" for this child
             steps = [s for s in steps if s.get("kind") not in ("find", "draw")]
         else:
-            steps = scenes.activities(steps, lang, node.id)  # "find it" and "draw it" before the recap
+            steps = scenes.for_curriculum(steps, cur, lang, node.id)  # picture games, if the teacher turned them on
         steps = checks.attach([dict(st) for st in steps], lang)  # one small question after each step
         stages.to(self.state, stages.LOADING_CURRICULUM, "lesson")
         self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
@@ -1346,7 +1346,7 @@ class TeacherEngine:
                                                            cur.language if cur else None)
                 if cache is not None:
                     plan.content = cache
-                steps = checks.attach([dict(x) for x in scenes.activities(steps, lang, node.id)], lang)
+                steps = checks.attach([dict(x) for x in scenes.for_curriculum(steps, cur, lang, node.id)], lang)
                 st.update(steps=steps, step=min(st.get("step", 0), len(steps) - 1), lang=lang, steps_by=gen,
                           greeted_step=True)
                 self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id,

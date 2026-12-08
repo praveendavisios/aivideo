@@ -163,11 +163,22 @@ def _previous(db, node):
     return order[ids.index(node.id) - 1].title if node.id in ids and ids.index(node.id) > 0 else None
 
 
-def generate(db, node, persona=None, grade="", language="en", subject=""):
+def taught_plan(db, node):
+    """The plan Mab Cat teaches this lesson from: the newest APPROVED plan. Without one, a plan built only from
+    the book (generator "offline"), never an unreviewed draft written by the language model. None when neither
+    exists yet (the teacher engine then builds the book-only plan)."""
+    from sqlalchemy import select
+    from ..models import LessonPlan
+    q = select(LessonPlan).where(LessonPlan.node_id == node.id).order_by(LessonPlan.updated_at.desc())
+    return (db.scalar(q.where(LessonPlan.status == "approved"))
+            or db.scalar(q.where(LessonPlan.status == "draft", LessonPlan.generator == "offline")))
+
+
+def generate(db, node, persona=None, grade="", language="en", subject="", use_llm=True):
     ctx = service.node_context(db, node)
     persona = persona or persona_for_subject(subject)
     prev = _previous(db, node)
-    if llm.available():
+    if use_llm and llm.available():
         try:
             return enrich(llm_plan(node, ctx, persona, grade, language), node, prev), \
                 f"llm:{llm.provider()}:{llm.model_name()}", persona

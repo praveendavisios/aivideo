@@ -29,6 +29,7 @@
 <section class="card hidden" id="revCard" style="margin-top:18px">
   <div class="card-head"><h2>Review &amp; publishing</h2><span id="revBadge"></span><div class="actions" id="revActions"></div></div>
   <div class="card-body stack"><div id="revNote" class="subtle"></div>
+    <label class="check"><input type="checkbox" id="picGames"> <span><b>Picture games in lessons</b> ("Find it" and "Draw it")<br><span class="subtle">Mab Cat adds a tap-the-picture and a draw-it step using her own pictures (e.g. the sun for photosynthesis). They are not from the book, so they are off unless you turn them on.</span></span></label>
     <details><summary style="cursor:pointer;font-weight:650">History (audit trail)</summary><div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Details</th></tr></thead><tbody id="auditList"></tbody></table></div></details></div>
 </section>
 <section class="card hidden" id="verCard" style="margin-top:18px">
@@ -100,7 +101,7 @@
     'curriculum.delete_document': 'File removed', 'curriculum.reindex': 'Read again', 'curriculum.review.approve': 'Approved',
     'curriculum.review.publish': 'Published', 'curriculum.review.request_changes': 'Changes requested', 'curriculum.review.unpublish': 'Unpublished',
     'curriculum.node.add': 'Topic added', 'curriculum.node.edit': 'Topic edited', 'curriculum.node.move': 'Topic moved',
-    'curriculum.node.delete': 'Topic deleted', 'curriculum.plan.edit': 'Lesson plan edited', 'curriculum.plan.approve': 'Lesson plan approved', 'assignment.create': 'Assigned', 'assignment.delete': 'Assignment removed' };
+    'curriculum.node.delete': 'Topic deleted', 'curriculum.plan.edit': 'Lesson plan edited', 'curriculum.plan.approve': 'Lesson plan approved', 'curriculum.settings': 'Settings changed', 'assignment.create': 'Assigned', 'assignment.delete': 'Assignment removed' };
 
   async function loadList() {
     const [curs] = await Promise.all([mc.api('/curricula'), mc.centers().then((c) => { centers = c; })]);
@@ -225,6 +226,7 @@
       : c.review_status === 'NEEDS_REVIEW' ? 'Check the structure and the lessons below (correct, add, move or delete topics), then approve it.'
       : 'Mab Cat is still reading the files.';
     if (c.review_note) $('#revNote').innerHTML += `<div class="notice warn" style="margin-top:6px">${ui.icon('info')}<div><b>Changes requested:</b> ${esc(c.review_note)}</div></div>`;
+    $('#picGames').checked = !!c.picture_games;
     loadAudit().catch(() => {});
   }
   async function loadAudit() {
@@ -387,6 +389,7 @@
         <p class="subtle" style="margin:0">From ${source}, in ${esc(LANGS[p.language] || p.language)}: ${p.steps.length} steps on the board, then ${p.questions.length} question${p.questions.length === 1 ? '' : 's'}. The first step starts with "Hello" and the child's name.</p>
         ${p.will_rewrite ? `<div class="notice info">${ui.icon('info')}<div>The first time she teaches it, Mab Cat rewrites these steps for the child's grade with the language model.
           ${p.plan ? '<button class="btn sm" id="pvPrep">' + ui.icon('wand', 'sm') + ' Write them now</button>' : 'Prepare the lesson plan below to see them.'}</div></div>`
+          : p.steps_by === 'plan' ? `<p class="subtle" style="margin:0">${p.plan && p.plan.status === 'approved' ? '✓ Taught exactly as the approved lesson plan says — word for word, nothing added.' : 'No approved lesson plan yet: Mab Cat teaches only the book\'s own sentences. Approve a plan to teach that instead.'}</p>`
           : (p.steps_by !== 'offline' ? `<p class="subtle" style="margin:0">Steps written by ${esc(p.steps_by)}, kept with the lesson plan.</p>` : '')}
         ${(p.gaps || []).length ? `<div class="notice warn">${ui.icon('alert')}<div>Not in the uploaded document: ${esc(p.gaps.join(', '))}. Mab Cat will not invent it.</div></div>` : ''}
         <div class="pv-manner">
@@ -495,6 +498,10 @@
     document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on'));
     const t = document.querySelector(`.tn[data-node="${b.dataset.preview}"]`); if (t) t.classList.add('on');
     mc.guard(async () => { await openNode(b.dataset.preview); $('#node').closest('section').scrollIntoView({ behavior: 'smooth', block: 'start' }); }, b, '…');
+  });
+  $('#picGames').onchange = (e) => mc.guard(async () => {
+    const c = await mc.api(`/curricula/${curId}/settings`, { method: 'PUT', body: { picture_games: e.target.checked } });
+    ui.toast(c.picture_games ? 'Picture games on — from the next lesson' : 'Picture games off — lessons are only the book');
   });
   $('#revActions').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) mc.guard(() => review(b.dataset.act), b, '…'); });
   $('#addChapter').onclick = () => mc.guard(async () => {

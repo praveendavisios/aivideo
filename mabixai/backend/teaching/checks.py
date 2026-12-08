@@ -44,6 +44,11 @@ def _stem(w):
     return w
 
 
+# a sentence about Mab Cat or the lesson itself is not something to learn: no blank is made in it
+SELF = re.compile(r"\b(I am|I'm|I will|Mab ?Cat|your (AI )?teacher|AI teacher|robot teacher|today we|let's learn|"
+                  r"we are going to|we will learn)\b", re.I)
+
+
 def _key_word(lines, highlight, lesson_counts):
     """The word to leave out: a marked key word if a line has one, else the content word the lesson uses most
     (ties: the longer word). Returns (word, line) or (None, None)."""
@@ -127,6 +132,7 @@ def make(step, lang, steps):
         if term and meaning:
             return {"kind": "term", "question": _p(lang, "check_term", term=term), "answer": meaning, "term": term,
                     "line": lines[0]}
+    lines = [x for x in lines if not SELF.search(str(x))]
     word, line = _key_word(lines, step.get("highlight"), _lesson_counts(steps))
     if word:
         others = [w for w, _ in sorted(((w, c) for w, c in _lesson_counts(steps).items() if w != _stem(word)),

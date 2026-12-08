@@ -216,6 +216,12 @@ def _seed(*parts):
     return int(hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:8], 16)
 
 
+def for_curriculum(steps, cur, lang="en", key=""):
+    """The lesson's steps, with the "find it" / "draw it" picture games only when the curriculum's teacher turned
+    them on (Curriculum.picture_games). They are not from the book, so by default a lesson is only the book."""
+    return activities(steps, lang, key) if cur is not None and getattr(cur, "picture_games", None) else steps
+
+
 def activities(steps, lang="en", key=""):
     """The steps with a "find it" and a "draw it" step before the last one (lessons of 3 steps or more,
     about something that can be drawn). Deterministic: the same lesson always gets the same activities."""

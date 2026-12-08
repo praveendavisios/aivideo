@@ -127,6 +127,8 @@ class Curriculum(TimestampMixin, Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     reviewed_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
     published_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    # "find it" / "draw it" picture games added to its lessons (teaching/scenes.py); off unless a teacher turns them on
+    picture_games: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     documents = relationship("Document", cascade="all, delete-orphan", back_populates="curriculum")
 
 

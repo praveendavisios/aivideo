@@ -83,3 +83,13 @@ POST /api/v1/approvals/approve-all               {"curriculum_id":null,"kinds":[
 ```
 
 Tests: `mabixai/tests/test_approvals.py`.
+
+## What Mab Cat teaches: the approved plan, word for word
+
+- **Approved plan:** if a lesson has one, Mab Cat teaches it exactly. The board and her speech use the plan's own sentences. The language model does not rewrite them (`lesson_board.steps_for`). It is used only to translate the plan when the child learns in a different language from the book.
+- **No approved plan:** she teaches only the book's own sentences (a plan built from the curriculum, generator `offline`). She never teaches an unreviewed draft written by the language model (`lesson_planner.taught_plan`).
+- **Fill-in-the-blank:** the questions after each step are made from those same sentences. A sentence about Mab Cat herself ("I am your AI teacher", "Today we will…") never gets a blank (`checks.SELF`).
+- **Picture games** ("Find it", "Draw it") use Mab Cat's own picture library, not the book. They are **off** unless the teacher ticks *Picture games in lessons* on the curriculum page (`PUT /curricula/{id}/settings {"picture_games": true}`).
+- **The preview shows which one applies:** "✓ Taught exactly as the approved lesson plan says", or "No approved lesson plan yet: Mab Cat teaches only the book's own sentences".
+
+Tests: `mabixai/tests/test_approved_lesson.py`.

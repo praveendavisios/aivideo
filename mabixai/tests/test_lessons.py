@@ -225,10 +225,15 @@ def test_dashboard_shows_what_a_curriculum_teaches_and_how(client, home):
     assert client.get(f"/api/v1/curricula/{cid}/overview", headers=stranger).status_code == 404
     assert client.get(f"/api/v1/curricula/{cid}/overview", headers=stranger, params={"student_id": sid}).status_code == 404
 
+    pv = client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["parent"]).json()
+    assert not {"find", "draw"} & {st["kind"] for st in pv["steps"]}  # off by default: only the book
+    assert client.put(f"/api/v1/curricula/{cid}/settings", headers=home["parent"], json={"picture_games": True}).status_code == 404
+    assert client.put(f"/api/v1/curricula/{cid}/settings", headers=home["admin"],
+                      json={"picture_games": True}).json()["picture_games"] is True
     pv = client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["parent"])
     assert pv.status_code == 200, pv.text
     pv = pv.json()
-    assert pv["persona"]["label"] and pv["manner"]["introduction"] and pv["steps_by"] == "offline"
+    assert pv["persona"]["label"] and pv["manner"]["introduction"] and pv["steps_by"] == "plan"
     kinds = [st["kind"] for st in pv["steps"]]
     assert kinds[0] == "title" and "find" in kinds and "draw" in kinds and kinds.index("draw") == len(kinds) - 2
     assert all(st["say"] and st["picture"] is not None for st in pv["steps"])
@@ -287,7 +292,7 @@ def test_lesson_taught_step_by_step_on_the_board(client, home):
         got, _ = recv_until(ws, {"teacher_response"})
         upd = next(g for g in got if g["type"] == "lesson_update")
         show = next(g for g in got if g["type"] == "teach_show")
-        assert upd["board_steps"] == show["total"] >= 3 and upd["steps_by"] == "offline"
+        assert upd["board_steps"] == show["total"] >= 3 and upd["steps_by"] == "plan"
         assert show["step"] == 1 and show["kind"] == "title" and show["title"] == "Photosynthesis"
         # one question, then the screen waits for the child: never on to the next step by itself
         assert show["picture"]["shapes"] and show["auto_next"] is False and show["waiting_for_student"] is True
@@ -520,8 +525,14 @@ def test_find_and_draw_steps_are_added_before_the_recap():
     assert scenes.activities(steps[:2], "en") == steps[:2]  # short lessons: none
 
 
+def picture_games(client, home, on=True):
+    for c in client.get("/api/v1/curricula", headers=home["admin"]).json():
+        client.put(f"/api/v1/curricula/{c['id']}/settings", headers=home["admin"], json={"picture_games": on})
+
+
 def test_find_it_tap_it_and_draw_it_in_a_lesson(client, home):
     ids = lesson_ids_admin(client, home)
+    picture_games(client, home)  # the teacher turned them on (curriculum settings)
     with client.websocket_connect("/ws/mabcat/mabcat-lessons") as ws:
         open_session(ws, home)
         send(ws, type="start_lesson", node_id=ids["Photosynthesis"])
