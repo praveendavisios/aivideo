@@ -70,10 +70,12 @@
   const ST_CLASS = { NOT_STARTED: '', IN_PROGRESS: '', NEEDS_HELP: 'bad', PRACTICING: 'warn', UNDERSTOOD: 'info', MASTERED: 'good' };
   const statusBadge = (t) => `<span class="badge ${ST_CLASS[t.status] || ''}"><span class="dot"></span>${esc(t.label || t.status || '')}</span>`;
   async function progress(id) {
-    const p = await mc.api(`/students/${id}/progress`);
+    const [p, t] = await Promise.all([mc.api(`/students/${id}/progress`), mc.api(`/students/${id}/today`).catch(() => null)]);
     ui.modal({ title: 'Learning progress', wide: true, body: `<div class="grid grid-4" style="margin-bottom:14px">
       ${[['Accuracy', p.accuracy == null ? '—' : Math.round(p.accuracy * 100) + '%'], ['Answers', `${p.correct}/${p.answers}`], ['Lessons done', p.completed_lessons], ['Needs help', (p.by_status || {}).NEEDS_HELP || 0]]
         .map(([l, v]) => `<div class="card stat"><div><div class="val">${v}</div><div class="lbl">${l}</div></div></div>`).join('')}</div>
+      ${t ? `<div class="card" style="padding:12px;margin-bottom:12px"><b>Today:</b> ${esc(t.say)}${t.lesson && t.lesson.summary ? `<div class="subtle">${esc(t.lesson.summary)}</div>` : ''}
+        ${t.road.map((c) => `<div class="subtle" style="margin-top:6px"><b>${esc(c.title)}</b> ${c.done}/${c.total}: ${c.lessons.map((l) => `${esc(l.title)} — ${statusBadge(l)}`).join(' ')}</div>`).join('')}</div>` : ''}
       <p><b>Level:</b> ${esc(p.level)} · <b>Strengths:</b> ${esc(p.strengths.join(', ') || '—')} · <b>Needs practice:</b> ${esc(p.needs_practice.join(', ') || '—')} · <b>Hints:</b> ${p.hints ?? 0} · <b>Explained again:</b> ${p.reteaches ?? 0} · <b>Minutes:</b> ${p.learning_minutes} · <b>Next:</b> ${esc(p.next ? p.next.title : '—')}</p>
       <div class="table-wrap"><table class="table"><thead><tr><th>Topic</th><th>Status</th><th>Mastery</th><th>Answers</th><th title="Hints · explained again">Help</th></tr></thead><tbody>
       ${p.topics.map((t) => `<tr><td>${esc(t.title)}</td><td>${statusBadge(t)}</td><td><div class="row" style="flex-wrap:nowrap"><div class="progress" style="width:120px"><i style="width:${Math.round(t.mastery * 100)}%"></i></div>${Math.round(t.mastery * 100)}%${t.completed ? ' ✓' : ''}</div></td><td>${t.correct ?? 0}/${t.attempts}${t.partial ? ` (${t.partial} partly)` : ''}</td><td>${t.hints ?? 0} · ${t.reteaches ?? 0}</td></tr>`).join('')

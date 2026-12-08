@@ -332,6 +332,12 @@
       await mc.api(`/nodes/${id}/materials?kind=${b.dataset.mat}`, { method: 'POST' });
       ui.toast(b.textContent + ' requested'); openNode(id);
     }, b, '…'); });
+    $('#node').querySelectorAll('[data-mrev]').forEach((b) => { b.onclick = () => mc.guard(async () => {
+      let note = '';
+      if (b.dataset.mrev === 'reject') { note = prompt('What is wrong with this video?') || ''; if (!note.trim()) return; }
+      await mc.api(`/materials/${b.dataset.mid}/review`, { method: 'POST', body: JSON.stringify({ action: b.dataset.mrev, note }) });
+      ui.toast(b.dataset.mrev === 'approve' ? 'Approved — children see it with this lesson' : 'Rejected'); openNode(id);
+    }, b, '…'); });
     if (plan) bindPlan(plan);
     bindEditor(n);
     loadPreview(id);
@@ -402,9 +408,13 @@
     if (m.kind === 'flashcards') body = list(c.cards, (x) => `<b>${esc(x.front)}</b> — ${esc(x.back)}`);
     else if (m.kind === 'quiz') body = list(c.items, (x) => `${esc(x.question)}${x.options ? ` <span class="subtle">[${x.options.map(esc).join(' · ')}]</span>` : ''} — <i>${esc(x.answer)}</i>`);
     else if (m.kind === 'worksheet') body = (c.sections || []).map((s) => `<h3 style="margin:6px 0 2px">${esc(s.heading)}</h3>${list(s.items, esc)}`).join('');
-    else if (m.kind === 'video' && m.studio_video_id) body = `<a class="btn sm" href="/videos/${m.studio_video_id}">${ui.icon('library', 'sm')} Open in Video Library</a>`;
+    else if (m.kind === 'video' && m.studio_video_id) body = `<div class="row"><a class="btn sm" href="/videos/${m.studio_video_id}">${ui.icon('library', 'sm')} Open in Video Library</a>
+      ${m.status === 'ready' && m.approval !== 'approved' ? `<button class="btn sm primary" data-mrev="approve" data-mid="${m.id}">Approve for children</button>` : ''}
+      ${m.approval !== 'rejected' ? `<button class="btn sm" data-mrev="reject" data-mid="${m.id}">Reject</button>` : ''}</div>
+      ${m.approval_note ? `<p class="subtle">Note: ${esc(m.approval_note)}</p>` : ''}`;
     else if (m.kind === 'illustration' && m.has_file) body = `<img data-mat-img="${m.id}" alt="Generated illustration" style="max-width:100%;border-radius:10px">`;
-    return `<details><summary style="cursor:pointer"><b>${esc(m.kind.replace('_', ' '))}</b> ${badge(m.status)} ${m.error ? '<span class="subtle" style="color:var(--bad)">' + esc(m.error) + '</span>' : ''}</summary>${body}</details>`;
+    const appr = m.kind === 'video' ? ` <span class="badge ${m.approval === 'approved' ? 'good' : m.approval === 'rejected' ? 'bad' : 'warn'}"><span class="dot"></span>${m.approval === 'approved' ? 'Children see it' : m.approval === 'rejected' ? 'Rejected' : 'Waiting for approval'}</span>` : '';
+    return `<details><summary style="cursor:pointer"><b>${esc(m.kind.replace('_', ' '))}</b> ${badge(m.status)}${appr} ${m.error ? '<span class="subtle" style="color:var(--bad)">' + esc(m.error) + '</span>' : ''}</summary>${body}</details>`;
   }
   async function loadImages() {
     for (const img of document.querySelectorAll('img[data-mat-img]')) {

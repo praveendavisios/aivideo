@@ -540,7 +540,42 @@ def edit_plan(plan_id: str, body: PlanEdit, db: Session = Depends(get_db), user=
 # -------------------------------------------------------------- materials
 def _mat_out(m):
     return {"id": m.id, "node_id": m.node_id, "kind": m.kind, "status": m.status, "content": m.content,
-            "has_file": bool(m.path), "studio_video_id": m.studio_video_id, "error": m.error}
+            "has_file": bool(m.path), "studio_video_id": m.studio_video_id, "error": m.error,
+            "approval": m.approval or "approved", "approval_note": m.approval_note, "approved_by": m.approved_by,
+            "approved_at": m.approved_at.isoformat() + "Z" if m.approved_at else None}
+
+
+def for_children(m):
+    """A material a child may see: approved (or made before approvals) and finished."""
+    return (m.approval in (None, "approved")) and m.status in ("ready", "done", "completed")
+
+
+class MaterialReview(BaseModel):
+    action: str
+    note: str = ""
+
+
+@router.post("/materials/{material_id}/review", tags=["materials"])
+def review_material(material_id: str, body: MaterialReview, db: Session = Depends(get_db),
+                    user=Depends(require("teacher"))):
+    """Approve a material (a video made in the studio) so children see it with its lesson, or reject it.
+    A video is approved only once it is ready."""
+    m = db.get(Material, material_id)
+    if not m:
+        raise HTTPException(404, "Material not found")
+    n = get_node(db, user, m.node_id, write=True)
+    if body.action not in ("approve", "reject"):
+        raise HTTPException(400, "action must be approve or reject")
+    materials.refresh_video_status(m)
+    if body.action == "approve" and m.status != "ready" and m.kind == "video":
+        raise HTTPException(409, "The video is not ready yet")
+    if body.action == "reject" and not body.note.strip():
+        raise HTTPException(400, "Say what is wrong (note)")
+    m.approval = "approved" if body.action == "approve" else "rejected"
+    m.approval_note, m.approved_by, m.approved_at = body.note.strip()[:500] or None, user.id, utcnow()
+    audit(db, user.id, f"material.{body.action}", n.curriculum_id, material=m.id, node=n.id, kind=m.kind)
+    db.commit()
+    return _mat_out(m)
 
 
 @router.post("/nodes/{node_id}/materials", tags=["materials"])
@@ -871,3 +906,50 @@ def prepare_lesson_preview(node_id: str, lang: str | None = None, db: Session = 
     out = _preview(db, n, lang, use_llm=True)
     db.commit()
     return out
+
+
+# --------------------------------------------------------- the child's day (Master spec Phase 7)
+@router.get("/students/{student_id}/today", tags=["assignments"])
+def today(student_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    """What we will learn today: the next lesson (what it is about, its key words, its approved videos), the
+    lessons to practise again first (NEEDS_HELP), and the road through every assigned curriculum with each
+    lesson's status. The same answer for the child's screen, the parent and the teacher."""
+    from ..teaching import student_engine
+    st = get_student_for(db, user, student_id)
+    rules = mastery.rules_for(db, st)
+    prog = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
+    nxt = student_engine.next_node(db, st)
+    road = []
+    for cid in student_engine.curricula_for(db, st):
+        c = db.get(Curriculum, cid)
+        if not c or c.status != "ready":
+            continue
+        nodes = service.leaf_nodes_in_order(db, cid)
+        lessons = [{"node_id": n.id, "title": n.title, **mastery.out(prog.get(n.id), rules),
+                    "today": bool(nxt and nxt["node_id"] == n.id)} for n in nodes]
+        road.append({"curriculum_id": cid, "title": c.title, "subject": c.subject, "lessons": lessons,
+                     "done": sum(1 for ls in lessons if ls["done"]), "total": len(lessons)})
+    lesson = None
+    if nxt:
+        n = db.get(CurriculumNode, nxt["node_id"])
+        plan = db.scalar(select(LessonPlan).where(LessonPlan.node_id == n.id)
+                         .order_by((LessonPlan.status == "approved").desc(), LessonPlan.updated_at.desc()))
+        vids = [m for m in db.scalars(select(Material).where(Material.node_id == n.id, Material.kind == "video"))]
+        for m in vids:
+            materials.refresh_video_status(m)
+        lesson = {"node_id": n.id, "title": n.title, "curriculum_id": n.curriculum_id, "summary": _summary(n, plan),
+                  "objectives": [o for o in n.objectives or [] if o][:4],
+                  "key_terms": [d.get("term") for d in n.definitions or [] if d.get("term")][:6],
+                  "status": mastery.status(prog.get(n.id), rules),
+                  "videos": [{"id": m.id, "media_url": (m.content or {}).get("media_url")} for m in vids if for_children(m)]}
+    practise = [{"node_id": r["node_id"], "title": r["title"]} for r in student_engine.revision_list(db, st)
+                if r.get("status") == mastery.NEEDS_HELP][:3]
+    db.commit()
+    say = (f"Today we will learn about {lesson['title']}!" if lesson else "You have finished every lesson. Well done!")
+    if practise and lesson and practise[0]["node_id"] == lesson["node_id"]:
+        say = f"Today we will practise {lesson['title']} again, slowly, one small piece at a time."
+    elif practise:
+        say = f"First, let's practise {practise[0]['title']} again. " + say
+    return {"student_id": st.id, "name": st.display_name, "say": say, "lesson": lesson, "practise_first": practise,
+            "road": road, "minutes_today": round(student_engine.minutes_today(db, st), 1),
+            "daily_limit_minutes": st.daily_limit_minutes}

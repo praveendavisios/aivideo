@@ -122,11 +122,23 @@
     const sid = $('#student').value; if (!sid) return;
     try { library = await api(`/api/v1/students/${encodeURIComponent(sid)}/library`); } catch (e) { library = []; MC.toast(e.message); }
     renderLibrary();
+    renderToday(await api(`/api/v1/students/${encodeURIComponent(sid)}/today`).catch(() => null));
     $('#assignBtn').classList.toggle('hidden', !canAssign());
   }
   const ICONS = { MASTERED: ['🌟', 'mastered'], UNDERSTOOD: ['✅', 'understood'], PRACTICING: ['🟡', 'practising'],
     NEEDS_HELP: ['🆘', 'needs help'], IN_PROGRESS: ['🔵', 'started'], NOT_STARTED: ['⚪', 'not started'] };
   const STATUS = (l) => ICONS[l.status] || (l.done ? ['✅', 'finished'] : l.started ? ['🟡', 'started'] : ['⚪', 'not started']);
+  function renderToday(t) {  // "what will we learn today": the next lesson, what to practise first, the road
+    let box = document.getElementById('today');
+    if (!box) { box = document.createElement('div'); box.id = 'today'; box.className = 'lib-cur'; $('#library').before(box); }
+    if (!t) { box.innerHTML = ''; return; }
+    const road = t.road.map((c) => `<div class="faint" style="margin-top:4px">${esc(c.title)}: ${c.lessons.map((l) => `<span title="${esc(l.title)} — ${esc(l.label)}">${(ICONS[l.status] || ['⚪'])[0]}</span>`).join('')} ${c.done}/${c.total}</div>`).join('');
+    box.innerHTML = `<div class="lib-head"><b>📅 Today</b></div><div>${esc(t.say)}</div>
+      ${t.lesson ? `<div class="faint">${esc(t.lesson.summary || '')}${t.lesson.key_terms.length ? ' · words: ' + t.lesson.key_terms.map(esc).join(', ') : ''}</div>
+        ${t.lesson.videos.map((v) => v.media_url ? `<video controls preload="none" src="${esc(v.media_url)}" style="width:100%;margin-top:6px;border-radius:8px"></video>` : '').join('')}
+        <button class="sm" data-today="${esc((t.practise_first[0] || t.lesson).node_id)}" style="margin-top:6px">▶ Start</button>` : ''}${road}`;
+    const b = box.querySelector('[data-today]'); if (b) b.onclick = () => teachLesson(b.dataset.today, false);
+  }
   function renderLibrary() {
     if (!library.length) {
       $('#library').innerHTML = `<div class="lib-empty">No curriculum is assigned to this student yet.${canAssign() ? '<br>Use <b>＋ Assign</b> to give one.' : ' Ask a teacher to assign one.'}</div>`;

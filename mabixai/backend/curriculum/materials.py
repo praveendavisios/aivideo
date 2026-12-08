@@ -138,7 +138,7 @@ def create_video(db, node, style="answer"):
     vid = repo.create_video(vtype, "ai", prompt=brief, config=cfg, status="scripting", category="mabcat")
     sj = jobs.submit("script", vid, {}, brief[:200], allow_duplicate=True)
     jobs.submit("render", vid, {}, brief[:200], parent_job_id=sj, allow_duplicate=True)
-    m = Material(node_id=node.id, kind="video", status="processing", studio_video_id=vid,
+    m = Material(node_id=node.id, kind="video", status="processing", studio_video_id=vid, approval="pending",
                  content={"studio_url": f"/videos/{vid}", "type": vtype})
     db.add(m)
     db.flush()

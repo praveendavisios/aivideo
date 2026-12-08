@@ -231,6 +231,11 @@ class Material(TimestampMixin, Base):
     path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     studio_video_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # children see a material only once a teacher approved it (NULL: made before approvals = approved)
+    approval: Mapped[str | None] = mapped_column(String(12), nullable=True)  # pending | approved | rejected
+    approval_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    approved_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
 
 
 class Assignment(TimestampMixin, Base):

@@ -59,8 +59,8 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 | 6 | Mastery is one number (0-1) and `completed`; no NOT_STARTED … MASTERED status, hints and re-teach counts not kept | gap | §21 | **done** (Phase 5): six statuses from answers and help with rules a centre can change; hints, re-teaching, partly right answers kept — [MASTERY.md](MASTERY.md) |
 | 7 | "Partially correct" answers are scored but treated as wrong | gap | §13 | **done** (Phase 5): `verdict: partial`, said as partly right, then help with the rest |
 | 8 | Video jobs run on a thread **in the same process and GPU** as speech-to-text and the voices; a long Stable Diffusion/Wan job can slow or (out of memory) break a lesson — the GPU crash seen earlier | risk | §3 | **done** (Phase 6): `mabix/gpu_guard.py` — no new video job while a lesson is active, the idle diffusion model is unloaded, a running job pauses at its next scene; `MABIX_VIDEO_DURING_LESSONS=run` turns it off |
-| 9 | Student roadmap ("what will we learn today?") and child-friendly syllabus view are partial (library list in the console) | gap | §18 | Phase 7 |
-| 10 | Generated videos are not linked to curriculum nodes | gap | §23 | Phase 7 (materials already link to nodes; add a video material kind) |
+| 9 | Student roadmap ("what will we learn today?") and child-friendly syllabus view are partial (library list in the console) | gap | §18 | **done** (Phase 7): `GET /students/{id}/today` — what we learn today, what to practise first, the road with every lesson's status; shown in the console and the parent/teacher progress view |
+| 10 | Generated videos are not linked to curriculum nodes | gap | §23 | **done** (Phase 7): a studio video is linked to its lesson and children see it only after a teacher approves it (`POST /materials/{id}/review`, audited) |
 | 11 | Hybrid dense retrieval (Qdrant) not yet built | gap | §8 | Phase 3 of the Hybrid RAG plan (agreed: embedded Qdrant, bge-m3 on CPU) |
 | 12 | A title page before chapter 1 became an empty lesson | bug | §5 | **fixed** (3430b52) |
 | 13 | A lesson's sums could only be answered by voice | bug | §10 | **fixed** (3430b52) |
@@ -134,6 +134,16 @@ specification asks for. Anything the book does not give is listed as a gap; Mab 
 | Migrations | none |
 | Tests | 4 new (activity window, pause and resume, cancel while waiting, policy off, longest wait, the worker loop, a real lesson marks activity, health) |
 | Changed behaviour | a video job queued during a lesson starts when the lessons have been quiet for 90 s; its stage shows "Paused while a lesson is in progress…" |
+
+### Phase 7 — the child's day and approved videos (done)
+
+| | |
+|---|---|
+| New | `GET /students/{id}/today` (the sentence Mab Cat can say, the next lesson with its summary, key words and approved videos, `practise_first`: lessons the child is stuck on, `road`: every assigned curriculum with each lesson's status and which one is today's), `POST /materials/{id}/review` (`approve` only when the video is ready, else 409; `reject` needs a note), `tests/test_today.py` |
+| Changed | `models.py` (Material: approval, approval_note, approved_by, approved_at), `curriculum/materials.py` (a new studio video waits for approval), `api/curriculum.py` (materials carry their approval), curriculum page (video approval buttons and badge), console (📅 Today card above the library, with the road and the approved videos), students page progress (Today line and the road) |
+| Migrations | four nullable columns on `materials`, added at start; older materials count as approved |
+| Tests | backend 258 passed, 1 skipped; console harness all passed; browser: the parent's progress view shows today's plan and the road, no page errors |
+| Changed behaviour | a newly made lesson video is not shown to children until approved |
 
 ---
 
