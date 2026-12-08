@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from mabixai.backend.teaching import lesson_board, pictures
 from mabixai.tests import fixtures
-from mabixai.tests.test_mabcat import login, recv_until, ws_auth
+from mabixai.tests.test_mabcat import login, publish, recv_until, ws_auth
 
 
 @pytest.fixture(scope="module")
@@ -25,12 +25,16 @@ def client(app):
     return TestClient(app)
 
 
-def upload(client, headers, title, path):
+def upload(client, headers, title, path, review=True):
     cur = client.post("/api/v1/curricula", headers=headers, data={"title": title, "language": "en"},
                       files=[("files", (os.path.basename(path), open(path, "rb")))]).json()
     for _ in range(150):
         detail = client.get(f"/api/v1/curricula/{cur['id']}", headers=headers).json()
         if detail["status"] != "processing":
+            if detail["status"] == "ready" and review:
+                assert detail["review_status"] == "NEEDS_REVIEW"
+                publish(client, headers, cur["id"])
+                detail = client.get(f"/api/v1/curricula/{cur['id']}", headers=headers).json()
             return detail
         time.sleep(0.2)
     raise AssertionError("curriculum never finished processing")

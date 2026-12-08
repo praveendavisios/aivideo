@@ -18,7 +18,7 @@ from sqlalchemy import delete, func, inspect, select
 from ..db import session_scope, utcnow
 from ..models import (Assignment, Attempt, Chunk, Curriculum, CurriculumNode, CurriculumVersion, Document, LessonPlan,
                       Material, Progress, TeachingSession)
-from . import extraction, rag, structuring
+from . import extraction, rag, review, structuring
 
 log = logging.getLogger("mabcat.curriculum")
 SECTION_LEVELS = ("chapter", "topic", "subtopic")
@@ -111,7 +111,7 @@ def referenced(db, node_id):
     return False
 
 
-def _retire(db, nodes):
+def retire(db, nodes):
     """Lessons no longer in the document: archived when anything refers to them (or to a lesson under them that
     is kept), deleted otherwise. Deepest first, so a parent is only deleted once its children are gone."""
     out = {"archived": 0, "deleted": 0}
@@ -157,6 +157,7 @@ def ingest_document(db, cur, doc, version=None):
         cur.subject = meta["subject"]
     if not cur.grade and meta.get("grade"):
         cur.grade = meta["grade"]
+    review.reading(cur, review.STRUCTURED)
     _stage(db, doc, "chunking", 55)
     grade = _root(db, cur, meta)
     old = _doc_nodes(db, cur, doc.id)
@@ -205,7 +206,7 @@ def ingest_document(db, cur, doc, version=None):
     for i, ch in enumerate(outline["chapters"]):
         walk(ch, grade.id, i, (), None)
     db.flush()
-    stats.update(_retire(db, [n for ns in old.values() for n in ns]))
+    stats.update(retire(db, [n for ns in old.values() for n in ns]))
     if rag.EMBEDDINGS:
         doc.stage = "embedding"
         rows = db.scalars(select(Chunk).where(Chunk.document_id == doc.id)).all()
@@ -282,6 +283,7 @@ def _process(curriculum_id, document_ids, reason, user_id, force):
         docs = [d for d in cur.documents if (document_ids is None or d.id in document_ids)
                 and (force or d.status != "ready")]
         cur.status = "processing"
+        review.reading(cur, review.EXTRACTING)
         for d in docs:
             d.status, d.stage, d.progress = "processing", "queued", 0
             if not d.checksum and os.path.exists(d.path):
@@ -307,6 +309,7 @@ def _process(curriculum_id, document_ids, reason, user_id, force):
             db.commit()
         ok = any(d.status == "ready" for d in cur.documents)
         cur.status = "ready" if ok else "failed"
+        review.read_done(cur, ok)  # ready for a teacher to check (a published one stays published)
         cur.error = "; ".join(errors)[:2000] if errors else None
         v.stats = totals | {"documents": len(docs), "failed": len(errors)}
         v.validation = validate_retrieval(db, cur) if ok else {}
@@ -346,7 +349,7 @@ def remove_document(db, cur, doc, user_id=None):
     v = new_version(db, cur, "delete_document", user_id)
     old = _doc_nodes(db, cur, doc.id)
     db.execute(delete(Chunk).where(Chunk.document_id == doc.id))
-    stats = _retire(db, [n for ns in old.values() for n in ns])
+    stats = retire(db, [n for ns in old.values() for n in ns])
     for ns in old.values():  # an archived lesson no longer names the deleted file as its source
         for n in ns:
             st = inspect(n)

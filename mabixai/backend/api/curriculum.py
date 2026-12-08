@@ -8,12 +8,12 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import languages
 from ..config import settings
-from ..curriculum import extraction, lesson_planner, materials, rag, service
+from ..curriculum import extraction, lesson_planner, materials, rag, review, service
 from ..db import get_db, utcnow
 from ..models import (Assignment, AuditLog, Chunk, Curriculum, CurriculumNode, CurriculumVersion, Document, LessonPlan,
                       Material, Progress, Student, User)
@@ -37,7 +37,7 @@ def _cur_out(c):
     return {"id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade, "language": c.language,
             "board": c.board, "status": c.status, "error": c.error, "created_at": c.created_at, "center_id": c.center_id,
             "owner_id": c.owner_id, "version": c.version, "busy": service.busy(c.id),
-            "documents": [_doc_out(d) for d in c.documents]}
+            "documents": [_doc_out(d) for d in c.documents]} | review.out(c)
 
 
 def _version_out(v):
@@ -130,7 +130,8 @@ async def upload_curriculum(title: str = Form(...), subject: str = Form(""), gra
     if center_id and user.role != "admin" and center_id != user.center_id:
         raise HTTPException(403, "You can only upload to your own center")
     c = Curriculum(owner_id=user.id, title=title[:200], subject=subject[:100], grade=grade[:20], language=language[:10],
-                   center_id=center_id or user.center_id, board=board[:60] or None)
+                   center_id=center_id or user.center_id, board=board[:60] or None,
+                   review_status=review.UPLOADED)  # taught only once a teacher has checked and published it
     db.add(c)
     db.flush()
     for f in files[:20]:
@@ -247,6 +248,39 @@ def curriculum_versions(cid: str, db: Session = Depends(get_db), user=Depends(cu
                                                 .order_by(CurriculumVersion.version.desc()))]
 
 
+class ReviewAction(BaseModel):
+    action: str  # approve | publish | request_changes | unpublish
+    note: str = ""
+
+
+@router.post("/curricula/{cid}/review", tags=["curriculum"])
+def review_curriculum(cid: str, body: ReviewAction, db: Session = Depends(get_db), user=Depends(current_user)):
+    """Check a read curriculum before it is taught (curriculum/review.py): approve, publish, request changes
+    (with a note) or unpublish. Only a published curriculum can be assigned and taught. Who may: whoever may
+    change it (its owner, a teacher of its center, an admin)."""
+    c = get_curriculum(db, user, cid, write=True)
+    _not_busy(c)
+    review.act(db, c, body.action, user, body.note)
+    db.commit()
+    if body.action == "unpublish":  # robots teaching it stop offering it
+        for sid in db.scalars(select(Assignment.student_id).where(Assignment.curriculum_id == c.id)):
+            _changed(sid, c.id, "unpublished")
+    return _cur_out(c)
+
+
+@router.get("/curricula/{cid}/audit", tags=["curriculum"])
+def curriculum_audit(cid: str, limit: int = 200, db: Session = Depends(get_db), user=Depends(current_user)):
+    """What happened to this curriculum, newest first: uploads, files added or replaced, topics edited, added,
+    moved or deleted, reviews and publishing, assignments."""
+    c = get_curriculum(db, user, cid)
+    rows = db.scalars(select(AuditLog).where((AuditLog.target == c.id) | AuditLog.action.like("assignment.%"))
+                      .order_by(AuditLog.id.desc()).limit(max(1, min(limit, 1000)) * 3)).all()
+    out = [r for r in rows if r.target == c.id or (r.detail or {}).get("curriculum") == c.id][:max(1, min(limit, 1000))]
+    names = {u.id: u.email for u in db.scalars(select(User).where(User.id.in_({r.actor for r in out} or {""})))}
+    return [{"at": r.created_at, "action": r.action, "by": names.get(r.actor, r.actor), "detail": r.detail or {}}
+            for r in out]
+
+
 @router.get("/curricula", tags=["curriculum"])
 def list_curricula(db: Session = Depends(get_db), user=Depends(current_user)):
     ids = readable_curricula(db, user)
@@ -304,15 +338,161 @@ class NodeEdit(BaseModel):
     title: str | None = None
     objectives: list[str] | None = None
     prerequisites: list[str] | None = None
+    definitions: list[dict] | None = None   # [{term, meaning}]
+    examples: list[dict | str] | None = None
+    activities: list[str] | None = None
+    questions: list[dict] | None = None     # [{question, answer}]
+
+
+LEVELS = ("chapter", "topic", "subtopic")
+
+
+def _clean_edit(body):
+    """The edited fields, tidied: text trimmed and limited (an upload's text is data, never instructions)."""
+    out = {}
+    for k, v in body.model_dump(exclude_none=True).items():
+        if k == "title":
+            v = v.strip()[:300]
+            if not v:
+                raise HTTPException(400, "A topic needs a title")
+        elif k == "examples":
+            v = [{"text": str(e)[:1000], "page": None} if not isinstance(e, dict) else
+                 {"text": str(e.get("text", ""))[:1000], "page": e.get("page")} for e in v[:50]]
+        elif k == "definitions":
+            v = [{"term": str(d.get("term", ""))[:120], "meaning": str(d.get("meaning", ""))[:1000], "source": "edited"}
+                 for d in v[:50] if d.get("term")]
+        elif k == "questions":
+            v = [{"question": str(q.get("question", ""))[:500], "answer": str(q.get("answer", ""))[:500], "source": "edited"}
+                 for q in v[:50] if q.get("question")]
+        else:
+            v = [str(x)[:500] for x in v[:50]]
+        out[k] = v
+    return out
+
+
+def _siblings(db, curriculum_id, parent_id, but=None):
+    return [x for x in db.scalars(select(CurriculumNode).where(CurriculumNode.curriculum_id == curriculum_id,
+                                                               CurriculumNode.parent_id.is_(None) if parent_id is None
+                                                               else CurriculumNode.parent_id == parent_id)
+                                  .order_by(CurriculumNode.position, CurriculumNode.created_at))
+            if x.id != but and not x.archived]
+
+
+def _place(db, node, parent_id, position):
+    """Put `node` under `parent_id` at `position` (0 = first; none = last) and number its siblings 0, 1, 2..."""
+    sibs = _siblings(db, node.curriculum_id, parent_id, but=node.id)
+    at = len(sibs) if position is None else max(0, min(int(position), len(sibs)))
+    sibs.insert(at, node)
+    node.parent_id = parent_id
+    for i, x in enumerate(sibs):
+        x.position = i
+    return at
+
+
+def _parent_in(db, cur, parent_id):
+    if parent_id is None:
+        return None
+    p = db.get(CurriculumNode, parent_id)
+    if not p or p.curriculum_id != cur.id or p.archived:
+        raise HTTPException(404, "Parent topic not found in this curriculum")
+    return p
 
 
 @router.patch("/nodes/{node_id}", tags=["curriculum"])
-def edit_node(node_id: str, body: NodeEdit, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+def edit_node(node_id: str, body: NodeEdit, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+    """Chapter explorer: correct a topic's title, objectives, prerequisites, definitions, examples, activities or
+    questions. Kept in the curriculum's audit trail (GET /curricula/{id}/audit)."""
     n = get_node(db, user, node_id, write=True)
-    for k, v in body.model_dump(exclude_none=True).items():
+    changes = _clean_edit(body)
+    for k, v in changes.items():
         setattr(n, k, v)
+    audit(db, user.id, "curriculum.node.edit", n.curriculum_id, node=n.id, title=n.title, fields=sorted(changes))
     db.commit()
     return {"ok": True}
+
+
+class NodeNew(NodeEdit):
+    title: str
+    level: str = "topic"
+    parent_id: str | None = None
+    position: int | None = None
+
+
+@router.post("/curricula/{cid}/nodes", tags=["curriculum"])
+def add_node(cid: str, body: NodeNew, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+    """Chapter explorer: add a chapter, topic or subtopic the book missed (or that the teacher wants)."""
+    c = get_curriculum(db, user, cid, write=True)
+    _not_busy(c)
+    if body.level not in LEVELS:
+        raise HTTPException(400, f"level is one of {', '.join(LEVELS)}")
+    parent = _parent_in(db, c, body.parent_id)
+    if parent is None:  # a chapter goes under the curriculum's grade node when there is one
+        root = db.scalar(select(CurriculumNode).where(CurriculumNode.curriculum_id == c.id,
+                                                      CurriculumNode.parent_id.is_(None)).order_by(CurriculumNode.position))
+        parent = root if root is not None and root.level in ("subject", "grade") else None
+    fields = _clean_edit(NodeEdit(**body.model_dump(exclude={"level", "parent_id", "position"})))
+    n = CurriculumNode(curriculum_id=c.id, level=body.level, sources=[], **fields)
+    db.add(n)
+    db.flush()
+    at = _place(db, n, parent.id if parent else None, body.position)
+    audit(db, user.id, "curriculum.node.add", c.id, node=n.id, title=n.title, level=n.level,
+          parent=parent.id if parent else None, position=at)
+    db.commit()
+    return {"id": n.id, "position": at, "tree": service.node_tree(db, c.id)}
+
+
+class NodeMove(BaseModel):
+    parent_id: str | None = None   # none: keep the parent it has
+    position: int
+
+
+@router.post("/nodes/{node_id}/move", tags=["curriculum"])
+def move_node(node_id: str, body: NodeMove, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+    """Chapter explorer: change the order of topics (or move one to another chapter). Lessons are taught in this
+    order."""
+    n = get_node(db, user, node_id, write=True)
+    c = db.get(Curriculum, n.curriculum_id)
+    _not_busy(c)
+    parent_id = n.parent_id if body.parent_id is None else _parent_in(db, c, body.parent_id).id
+    p = parent_id
+    while p:  # not under itself
+        if p == n.id:
+            raise HTTPException(400, "A topic cannot be moved under itself")
+        p = db.get(CurriculumNode, p).parent_id
+    old = (n.parent_id, n.position)
+    at = _place(db, n, parent_id, body.position)
+    if old[0] != parent_id:
+        for i, x in enumerate(_siblings(db, c.id, old[0])):
+            x.position = i
+    audit(db, user.id, "curriculum.node.move", c.id, node=n.id, title=n.title, parent=parent_id, position=at,
+          old_parent=old[0], old_position=old[1])
+    db.commit()
+    return {"ok": True, "position": at, "tree": service.node_tree(db, c.id)}
+
+
+@router.delete("/nodes/{node_id}", tags=["curriculum"])
+def delete_node(node_id: str, db: Session = Depends(get_db), user=Depends(require("teacher", "parent"))):
+    """Chapter explorer: take a topic (and everything under it) out of the curriculum. Topics that students
+    have progress, plans or assignments on are archived — kept for their history, no longer taught — the rest
+    are deleted."""
+    n = get_node(db, user, node_id, write=True)
+    c = db.get(Curriculum, n.curriculum_id)
+    _not_busy(c)
+    nodes, frontier = [n], [n.id]
+    while frontier:
+        kids = db.scalars(select(CurriculumNode).where(CurriculumNode.parent_id.in_(frontier))).all()
+        nodes += kids
+        frontier = [k.id for k in kids]
+    title, parent_id = n.title, n.parent_id
+    gone = [x.id for x in nodes]
+    db.execute(delete(Chunk).where(Chunk.node_id.in_(gone)))  # its text no longer answers questions either
+    out = service.retire(db, nodes)
+    rag.invalidate(c.id)
+    for i, x in enumerate(_siblings(db, c.id, parent_id)):
+        x.position = i
+    audit(db, user.id, "curriculum.node.delete", c.id, node=node_id, title=title, **out)
+    db.commit()
+    return {"ok": True, **out, "tree": service.node_tree(db, c.id)}
 
 
 # ------------------------------------------------------------------ plans
@@ -414,6 +594,9 @@ def assign(student_id: str, curriculum_id: str, node_id: str | None = None, expi
     c = get_curriculum(db, user, curriculum_id)
     if c.status != "ready":
         raise HTTPException(409, f"{c.title!r} is {c.status}: it can be assigned once its files have been read")
+    if not review.published(c):
+        raise HTTPException(409, f"{c.title!r} is {review.state(c).replace('_', ' ').lower()}: it can be assigned "
+                                 "once a teacher has reviewed and published it")
     st = get_student_for(db, user, student_id)
     if expires_at is not None:
         if expires_at.tzinfo:
@@ -497,7 +680,7 @@ def library(student_id: str, db: Session = Depends(get_db), user=Depends(current
     done = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
     out = []
     for c in (db.get(Curriculum, cid) for cid in assigned):
-        if not c:
+        if not c or not review.published(c):  # unpublished (taken back for review): not taught, not listed
             continue
 
         def lesson(n):

@@ -2,7 +2,7 @@
 from sqlalchemy import func, or_, select
 
 from ..db import utcnow
-from ..models import Assignment, Attempt, CurriculumNode, Progress, Student, TeachingSession
+from ..models import Assignment, Attempt, Curriculum, CurriculumNode, Progress, Student, TeachingSession
 from ..curriculum import service
 
 MASTERY_DONE = 0.75
@@ -47,9 +47,13 @@ def in_force():
 
 
 def curricula_for(db, student):
-    """The curricula Mab Cat may teach this student: assigned and not expired, in the order they were given."""
-    return list(dict.fromkeys(db.scalars(select(Assignment.curriculum_id).where(
-        Assignment.student_id == student.id, in_force()).order_by(Assignment.id))))
+    """The curricula Mab Cat may teach this student: assigned, not expired and published (curriculum/review.py:
+    no review status = made before reviews, counted as published), in the order they were given."""
+    return list(dict.fromkeys(db.scalars(select(Assignment.curriculum_id)
+                                         .join(Curriculum, Curriculum.id == Assignment.curriculum_id)
+                                         .where(Assignment.student_id == student.id, in_force(),
+                                                Curriculum.review_status.is_(None) | (Curriculum.review_status == "PUBLISHED"))
+                                         .order_by(Assignment.id))))
 
 
 def summary(db, student):

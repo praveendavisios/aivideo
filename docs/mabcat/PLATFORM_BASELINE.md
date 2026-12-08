@@ -53,8 +53,8 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 |---|---|---|---|---|
 | 1 | The lesson board **moves on by itself** after Mab Cat speaks (`teach_show.auto_next` is true for title, explain, words, example, recap): a whole explanation runs without the child saying anything; only find/draw steps and quiz questions wait | bug vs §10-11 | F | **fixed** (Phase 4): every explanation step ends with one check question and waits (`auto_next` false); only the backend moves the lesson on — [CONVERSATION_CONTROLLER.md](CONVERSATION_CONTROLLER.md) |
 | 2 | No explicit state machine: the lesson is `mode` + `phase` (teaching / awaiting_answer / done) + flags in `session.state` | gap | §14 | **done** (Phase 4): `teaching/stages.py` — 15 named stages, allowed transitions, persisted in the session, wrong moves logged (raise in tests) |
-| 3 | A curriculum is taught as soon as it is read (`status == ready`): no review, approval or publishing | gap | §7 | Phase 2: `review_status` needs_review → approved → published; existing curricula grandfathered as published; only published ones are assigned and taught |
-| 4 | Chapter explorer can edit a node (`PATCH /nodes/{id}`) but not add, delete or reorder topics | gap | §6 | Phase 2 |
+| 3 | A curriculum is taught as soon as it is read (`status == ready`): no review, approval or publishing | gap | §7 | **done**: `review_status` UPLOADED → … → NEEDS_REVIEW → APPROVED → PUBLISHED; existing curricula grandfathered as published; only published ones are assigned and taught — [CURRICULUM_REVIEW.md](CURRICULUM_REVIEW.md) |
+| 4 | Chapter explorer can edit a node (`PATCH /nodes/{id}`) but not add, delete or reorder topics | gap | §6 | **done**: add, move, delete, edit every field; audit trail |
 | 5 | Lesson plans lack prerequisites, guided practice, completion criteria, re-teaching strategy | gap | §9 | Phase 3 (offline plan from the book + LLM plan fields) |
 | 6 | Mastery is one number (0-1) and `completed`; no NOT_STARTED … MASTERED status, hints and re-teach counts not kept | gap | §21 | Phase 5: status from attempts with configurable thresholds; hint/re-teach counts in progress |
 | 7 | "Partially correct" answers are scored but treated as wrong | gap | §13 | Phase 5 |
@@ -315,3 +315,14 @@ Client → server: `audio_chunk`, `audio_start`, `audio_stop`, `auto`, `board_an
 Server → client: `_do`, `answer_evaluation`, `audio_ready`, `audio_stopped`, `auth`, `board_close`, `board_hint`, `board_result`, `board_rough`, `board_show`, `connected`, `error`, `heartbeat_ack`, `interrupt_ack`, `language_changed`, `lesson_paused`, `lesson_resumed`, `lesson_update`, `processing_status`, `quiz_help`, `quiz_question`, `robot_expression`, `session_ended`, `session_ready`, `session_started`, `session_stopped`, `speech_detected`, `speech_resumed`, `standby`, `standby_ignored`, `stop_speaking`, `student_transcript`, `teach_close`, `teach_held`, `teach_mark`, `teach_show`, `teacher_response`, `transcription_error`, `tts_audio_end`, `tts_audio_start`, `tts_error`, `tts_sentence`, `usage_limit_reached`, `wake`
 
 Full formats: `WEBSOCKET_PROTOCOL.md`.
+
+### Phase 2 — curriculum review and the chapter explorer (done)
+
+| | |
+|---|---|
+| New | `curriculum/review.py`, `POST /curricula/{id}/review`, `GET /curricula/{id}/audit`, `POST /curricula/{id}/nodes`, `POST /nodes/{id}/move`, `DELETE /nodes/{id}`, `tests/test_review.py`, `docs/mabcat/CURRICULUM_REVIEW.md` |
+| Changed | `models.py` (Curriculum: review_status, review_note, reviewed_by, reviewed_at, published_at), `curriculum/service.py` (states while reading; `retire` public), `api/curriculum.py` (publish gate on assign and library; `PATCH /nodes` edits every field and is audited), `teaching/student_engine.py` (`curricula_for`: published only), `teaching/teacher.py` and `api/websocket.py` (a session's `curriculum_id` must be one the child is given — closes a gap where a client could name any curriculum), `curriculum/check.py`, the curriculum page |
+| Migrations | five nullable columns on `curricula`, added automatically at start (`db._add_missing_columns`); existing rows stay NULL = published |
+| Tests | backend 243 passed, 1 skipped; studio 36; browser: upload → needs review → add and move a topic → request changes → approve → publish, history complete, no page errors |
+| Changed behaviour | a new upload is not assignable until published (409); old tests now publish their uploads |
+

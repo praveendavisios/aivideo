@@ -1,0 +1,58 @@
+# Curriculum review, publishing and the chapter explorer
+
+Code: `mabixai/backend/curriculum/review.py`, the review and explorer endpoints in `mabixai/backend/api/curriculum.py`,
+the page `mabix/templates/mabcat/curriculum.html` (admin panel → Courses & curricula). Tests:
+`mabixai/tests/test_review.py`.
+
+## Why
+
+Mab Cat teaches only from the curriculum. Reading a book is never perfect (a title page, a heading read as a topic,
+a missing chapter), so a person checks the result before any child is taught from it.
+
+## States
+
+```
+UPLOADED -> EXTRACTING -> STRUCTURED -> NEEDS_REVIEW -> APPROVED -> PUBLISHED
+```
+
+The first three follow the reading of the files. Then a teacher (or the parent who uploaded it, or an admin —
+whoever may change the curriculum):
+
+| Action | From | To | |
+|---|---|---|---|
+| approve | NEEDS_REVIEW | APPROVED | the structure and lessons are right |
+| publish | APPROVED | PUBLISHED | it can now be assigned; children it is assigned to are taught from it |
+| request_changes | NEEDS_REVIEW, APPROVED | NEEDS_REVIEW | a note says what to fix (required) |
+| unpublish | PUBLISHED | APPROVED | no longer assigned or taught; the children's progress is kept; open screens get `curriculum_changed` |
+
+Only a **published** curriculum can be assigned (`POST /assignments` answers 409 otherwise), appears in a child's
+library, and is taught (the teaching engine's curricula: assigned, in force, published). A teaching session's own
+`curriculum_id` is kept only when it is one of those.
+
+**Existing curricula** (made before reviews existed) have no review status and count as **PUBLISHED**: nothing a
+child is learning stops. **Reading a published curriculum again** (new or replaced files, read again) keeps it
+published, so children go on learning; the change is in its versions and its history.
+
+## History (audit trail)
+
+`GET /curricula/{id}/audit`: uploads, files added / replaced / removed, reading again, topics added / edited /
+moved / deleted, every review action with its note and the states before and after, assignments — with who and
+when. On the page: "Review & publishing → History".
+
+## Chapter explorer
+
+On the curriculum page, the Structure card: hover a chapter or topic for ▲ ▼ (order), ＋ (add a topic or
+subtopic inside) and ✕ (delete); "＋ Chapter" adds a chapter. Selecting a topic opens "Correct this topic"
+(title, objectives, key words, examples, questions); a topic added by hand opens "Write this topic".
+
+- Lessons are taught in the explorer's order.
+- Deleting a topic takes everything under it. Topics that children have progress, plans, materials or
+  assignments on are **archived** (kept for their history, not taught, not shown); the rest are deleted. Their
+  text leaves the curriculum search, so Mab Cat no longer answers from it.
+- A topic added by hand has no source page; Mab Cat teaches only what is written in it (the preview says what is
+  missing — it does not invent an explanation).
+- Text typed here, like an uploaded book, is content to teach from, never instructions to Mab Cat.
+
+Limitation: reading the document again matches topics by their place and title in the document. A topic that was
+renamed or deleted by hand comes back if it is still in the document when it is read again; topics added by hand
+are kept.

@@ -117,6 +117,13 @@ class Curriculum(TimestampMixin, Base):
     center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     board: Mapped[str | None] = mapped_column(String(60), nullable=True)      # CBSE, Kerala SCERT, ICSE…
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)       # the latest finished version
+    # curriculum/review.py: UPLOADED|EXTRACTING|STRUCTURED|NEEDS_REVIEW|APPROVED|PUBLISHED; none = made before
+    # reviews existed, counted as PUBLISHED
+    review_status: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reviewed_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    published_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
     documents = relationship("Document", cascade="all, delete-orphan", back_populates="curriculum")
 
 

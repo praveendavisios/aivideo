@@ -21,7 +21,7 @@ from mabixai.backend.speech.audio import preprocessing as pp
 from mabixai.backend.speech.tts import engines
 from mabixai.tests import fixtures
 from mabixai.tests.test_lessons import lesson_ids, upload
-from mabixai.tests.test_mabcat import FakeSTT, espeak, login, recv_spoken, recv_until, ws_auth
+from mabixai.tests.test_mabcat import FakeSTT, espeak, login, publish, recv_spoken, recv_until, ws_auth
 
 
 # ---------------------------------------------------------------- unit: language
@@ -156,6 +156,7 @@ def home(client, tmp_path_factory):
         if client.get(f"/api/v1/curricula/{cur['id']}", headers=admin).json()["status"] != "processing":
             break
         time.sleep(0.2)
+    publish(client, admin, cur["id"])
     client.post("/api/v1/assignments", headers=admin, params={"student_id": st["id"], "curriculum_id": cur["id"]})
     lib = client.get(f"/api/v1/students/{st['id']}/library", headers=admin).json()
     return {"admin": admin, "parent": parent, "stranger": stranger, "student": st, "token": dev["device_token"],

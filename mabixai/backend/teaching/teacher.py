@@ -129,10 +129,8 @@ class TeacherEngine:
 
     # -- helpers
     def _curricula(self):
-        ids = student_engine.curricula_for(self.db, self.student)
-        if self.session.curriculum_id and self.session.curriculum_id not in ids:
-            ids.append(self.session.curriculum_id)
-        return ids
+        # assigned and published only: the session's own curriculum_id is one of these (checked at session_start)
+        return student_engine.curricula_for(self.db, self.student)
 
     def _persona(self):
         if self.state.get("persona"):

@@ -67,6 +67,9 @@ def assign(db, title, robot):
     c = found[0]
     if c.status != "ready":
         sys.exit(f"{c.title!r} is {c.status}: it can be assigned once its files have been read")
+    from . import review
+    if not review.published(c):
+        sys.exit(f"{c.title!r} is {review.state(c)}: publish it on the Curricula page (or POST /curricula/{{id}}/review) first")
     if not db.scalar(select(Assignment).where(Assignment.student_id == dev.student_id, Assignment.curriculum_id == c.id,
                                               Assignment.node_id.is_(None))):
         db.add(Assignment(student_id=dev.student_id, curriculum_id=c.id, node_id=None, assigned_by=c.owner_id))

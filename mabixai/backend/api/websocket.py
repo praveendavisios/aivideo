@@ -411,8 +411,11 @@ async def _start_session(conn, msg):
         st, err = _student_ok(db, conn.device_id, student_id)
         if err:
             return None, err
+        cid = msg.get("curriculum_id")
+        if cid and cid not in student_engine.curricula_for(db, st):
+            cid = None  # only a curriculum this child is given (assigned, published, same family/center)
         s = TeachingSession(id=msg.get("session_id") or f"ses_{uuid.uuid4().hex[:10]}", student_id=st.id,
-                            device_id=conn.device_id, curriculum_id=msg.get("curriculum_id"),
+                            device_id=conn.device_id, curriculum_id=cid,
                             state={"mode": "chat", **({"persona": msg["persona"]} if msg.get("persona") else {}),
                                    **({"teach": True} if "teach" in (msg.get("features") or []) else {})})
         db.add(s)

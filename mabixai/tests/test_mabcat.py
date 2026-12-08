@@ -72,6 +72,14 @@ def login(client, email, pw):
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
+def publish(client, headers, cid):
+    """A teacher checks a newly read curriculum and publishes it (curriculum/review.py): only then is it taught."""
+    for action in ("approve", "publish"):
+        r = client.post(f"/api/v1/curricula/{cid}/review", headers=headers, json={"action": action})
+        assert r.status_code == 200, r.text
+    return r.json()
+
+
 @pytest.fixture(scope="module")
 def world(client):
     """admin, teacher, parent, consenting student, device, uploaded+processed curriculum, class, assignment."""
@@ -90,6 +98,7 @@ def world(client):
         if detail["status"] != "processing" and all(d["status"] in ("ready", "failed") for d in detail["documents"]):
             break
         time.sleep(0.2)
+    publish(client, teacher, cur["id"])
     cls = client.post("/api/v1/classes", headers=teacher, params={"name": "5A"}).json()
     assert client.post("/api/v1/classes/join", headers=parent, params={"join_code": cls["join_code"], "student_id": st["id"]}).status_code == 200
     assert client.post("/api/v1/assignments", headers=teacher, params={"student_id": st["id"], "curriculum_id": cur["id"]}).status_code == 200
