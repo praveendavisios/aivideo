@@ -140,8 +140,22 @@ def summary(db, student):
             "next": next_node(db, student)}
 
 
+def mark_finished(db, student, node_id):
+    """The child went through this lesson to its end (its quiz too)."""
+    p = db.scalar(select(Progress).where(Progress.student_id == student.id, Progress.node_id == node_id))
+    if p is None:
+        p = Progress(student_id=student.id, node_id=node_id, mastery=0.0, attempts=0, completed=False)
+        db.add(p)
+    p.finished_at = utcnow()
+    db.flush()
+    return p
+
+
 def next_node(db, student):
-    """First assigned teachable node that is not yet mastered, in curriculum order."""
+    """First assigned teachable lesson the child has not finished, in curriculum order. Finished means understood
+    or mastered, or gone through to the end once (Progress.finished_at) without being stuck: it comes back as
+    practice (GET /today) but does not hold up the next chapter. A lesson the child was stuck on (NEEDS_HELP) is
+    taught again first."""
     done = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == student.id))}
     for a in db.scalars(select(Assignment).where(Assignment.student_id == student.id, in_force()).order_by(Assignment.id)):
         nodes = service.leaf_nodes_in_order(db, a.curriculum_id)
@@ -149,7 +163,7 @@ def next_node(db, student):
             nodes = [n for n in nodes if n.id == a.node_id or n.parent_id == a.node_id] or nodes
         for n in nodes:
             p = done.get(n.id)
-            if not p or not p.completed:
+            if not p or not (p.completed or (p.finished_at and p.status != mastery_rules.NEEDS_HELP)):
                 return {"node_id": n.id, "title": n.title, "curriculum_id": a.curriculum_id}
     return None
 

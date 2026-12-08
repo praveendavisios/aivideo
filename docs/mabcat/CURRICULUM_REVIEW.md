@@ -93,3 +93,17 @@ Tests: `mabixai/tests/test_approvals.py`.
 - **The preview shows which one applies:** "✓ Taught exactly as the approved lesson plan says", or "No approved lesson plan yet: Mab Cat teaches only the book's own sentences".
 
 Tests: `mabixai/tests/test_approved_lesson.py`.
+
+## Changes reach the robot; the next chapter comes
+
+- **Resume** ("Shall we continue where we stopped?", or a quick reconnect):
+  - If the lesson changed since the child stopped, it starts again from its first step with the new lesson. A change means another plan was approved, or the plan was edited.
+  - A lesson that was removed (archived) is never resumed.
+  - Otherwise the steps are rebuilt from the current plan, so settings such as picture games apply.
+- **Next lesson:** a lesson the child went through to the end (`Progress.finished_at`) no longer holds up the next chapter, even before it is fully understood. It comes back as practice. A lesson the child was stuck on (Needs help) is still taught again first.
+- **Why is it teaching this?** On the server's computer, from the project folder with the venv active:
+  ```
+  python -m mabixai.backend.why            # every child
+  python -m mabixai.backend.why Asha       # one child
+  ```
+  It prints each child's curricula (published or not, so taught or not), every lesson with its status and whether it has an approved plan, removed lessons, the next lesson, and any unfinished lesson she would continue first. It changes nothing.

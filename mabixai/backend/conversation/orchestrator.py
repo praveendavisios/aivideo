@@ -165,7 +165,7 @@ class ConversationOrchestrator:
             if state.get("mode") == "lesson" and state.get("phase") in ("teaching", "awaiting_answer") \
                     and not state.get("resumed_by") and state.get("node_id"):
                 node = self.db.get(CurriculumNode, state["node_id"])
-                if node and node.curriculum_id in self.e._curricula():
+                if node and not node.archived and node.curriculum_id in self.e._curricula():
                     return s, node
         return None
 
@@ -642,10 +642,14 @@ class ConversationOrchestrator:
         old = self.db.get(TeachingSession, session_id)
         state = old.state if old and old.student_id == self.student.id and isinstance(old.state, dict) else {}
         node = self.db.get(CurriculumNode, state.get("node_id")) if state.get("node_id") else None
-        if not node or node.curriculum_id not in self.e._curricula():
+        if not node or node.archived or node.curriculum_id not in self.e._curricula():
             self.say(self._p("nothing_to_resume"), "thinking")
             return self._done()
         board = bool(state.get("steps"))
+        if board and self._lesson_changed(old, state, node):
+            # the teacher approved another plan or edited this one since: the new lesson, from its first step
+            self._close_old(session_id)
+            return self.e.start_lesson(node.id, bool(state.get("course")))
         if board and not self.st.get("teach"):  # the lesson was on a board this client cannot show
             self._close_old(session_id)
             return self.e.start_lesson(node.id, bool(state.get("course")))
@@ -664,10 +668,24 @@ class ConversationOrchestrator:
             msg.update(board_steps=len(st["steps"]), steps_by=st.get("steps_by"), course=bool(st.get("course")))
         self.e.out.append(msg)
         if st.get("phase") == "teaching" and board:
+            self.e.refresh_steps(node)  # the same plan, built again: settings such as picture games apply now
             self.e._show_step()
         else:
             self.e.repeat_question()
         return self._done()
+
+    def _lesson_changed(self, old, state, node):
+        """Was the lesson changed since this session saved it? Another plan is taught now (approved, or the
+        unreviewed draft is no longer used), or the plan was edited after the session last moved."""
+        from ..curriculum import lesson_planner
+        plan = lesson_planner.taught_plan(self.db, node)
+        if plan is None or plan.id != state.get("plan_id"):
+            return True
+        at, upd = old.updated_at, plan.updated_at
+        if at is None or upd is None:
+            return False
+        strip = lambda d: d.replace(tzinfo=None) if d.tzinfo else d  # noqa: E731
+        return strip(upd) > strip(at)
 
     def _close_old(self, session_id):
         old = self.db.get(TeachingSession, session_id) if session_id else None

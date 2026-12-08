@@ -866,6 +866,8 @@ class TeacherEngine:
             "Learning takes practice — we'll try again soon!"
         board = self.state.get("teach") and "steps" in self.state
         worksheet = bool(self.state.get("worksheet"))
+        if not worksheet:  # gone through to the end: the next chapter is not held up by it (student_engine.next_node)
+            student_engine.mark_finished(self.db, self.student, node.id)
         following = (student_engine.next_node(self.db, self.student) if worksheet else self._following_lesson(node)) if board else None
         if following:
             following = {"node_id": following["node_id"], "title": following["title"],
@@ -1321,6 +1323,28 @@ class TeacherEngine:
             except llm.LLMUnavailable:
                 pass
         return tr.get(lang) or q["question"]
+
+    def refresh_steps(self, node):
+        """The lesson's steps built again from its plan (after a resume): the step the child was on is kept."""
+        st = self.state
+        plan = self.db.get(LessonPlan, st.get("plan_id")) if st.get("plan_id") else None
+        if not plan or not st.get("steps"):
+            return
+        cur = self.db.get(Curriculum, node.curriculum_id)
+        lang = st.get("lang", "en")
+        steps, gen, cache = lesson_board.steps_for(plan, node, self._persona(), lang, cur.grade if cur else "",
+                                                   cur.language if cur else None)
+        if cache is not None:
+            plan.content = cache
+        if self._acc()["skip_drawing"]:
+            steps = [s for s in steps if s.get("kind") not in ("find", "draw")]
+        else:
+            steps = scenes.for_curriculum(steps, cur, lang, node.id)
+        steps = checks.attach([dict(x) for x in steps], lang)
+        if [s.get("say") for s in steps] != [s.get("say") for s in st["steps"]]:
+            st.update(steps=steps, step=min(st.get("step", 0), len(steps) - 1), steps_by=gen)
+            for k in ("check_help", "check_say_back"):
+                st.pop(k, None)
 
     def set_language(self, lang, manager=None, same=False):
         """The child asked for another language (or clearly kept speaking it). The lesson, its step and its

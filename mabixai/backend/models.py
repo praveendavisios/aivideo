@@ -310,6 +310,7 @@ class Progress(TimestampMixin, Base):
     streak: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)  # right in a row, no help
     wrong_streak: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     help_run: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)  # help since the last right answer
+    finished_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)  # went through the whole lesson once
 
 
 class AuditLog(Base):

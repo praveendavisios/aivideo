@@ -72,3 +72,68 @@ def test_the_approved_plan_is_taught_word_for_word(client, home):
         assert pv["plan"]["id"] == ok and pv["steps_by"] == "plan" and not pv["will_rewrite"]
     finally:
         _drop(ok)
+
+
+def _stop_mid_lesson(client, home, title):
+    with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+        open_session(ws, home)
+        send(ws, type="start_lesson", node_id=home["ids"][title])
+        recv_until(ws, {"teach_show"})
+        until_said(ws)
+        send(ws, type="teach_next", step=1)
+        assert recv_until(ws, {"teach_show"})[0][-1]["step"] == 2
+        until_said(ws)  # the connection drops here (no session_end)
+
+
+def test_a_lesson_changed_since_is_started_again_not_resumed_from_the_old_copy(client, home):
+    node = home["ids"]["Parts of a Leaf"]
+    _stop_mid_lesson(client, home, "Parts of a Leaf")
+    ok = _plan(node, "approved", "teacher", "Stomata are tiny holes under a leaf. The veins carry water to every part.")
+    try:
+        with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:  # a quick reconnect: it would go on at step 2
+            _, got = open_session(ws, home)
+            shown = [g for g in got if g["type"] == "teach_show"]
+            assert shown and shown[-1]["step"] == 1  # the new approved lesson, from the start
+            upd = [g for g in got if g["type"] == "lesson_update"]
+            assert upd[-1].get("plan_id") == ok
+            end(ws)
+    finally:
+        _drop(ok)
+
+
+def test_a_removed_lesson_is_not_resumed(client, home):
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import CurriculumNode
+    _stop_mid_lesson(client, home, "Parts of a Leaf")
+    with session_scope() as db:
+        db.get(CurriculumNode, home["ids"]["Parts of a Leaf"]).archived = True
+    try:
+        with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+            _, got = open_session(ws, home)
+            text = " ".join(g.get("text", "") for g in got)
+            assert not [g for g in got if g["type"] == "teach_show"] and "stopped in the middle" not in text
+            end(ws)
+    finally:
+        with session_scope() as db:
+            db.get(CurriculumNode, home["ids"]["Parts of a Leaf"]).archived = None
+
+
+def test_a_finished_lesson_does_not_hold_up_the_next_chapter(client, home):
+    from mabixai.backend.db import session_scope, utcnow
+    from mabixai.backend.models import Progress, Student
+    from mabixai.backend.teaching import mastery, student_engine
+    sid, first = home["student"]["id"], home["ids"]["Photosynthesis"]
+    with session_scope() as db:
+        db.query(Progress).filter(Progress.student_id == sid).delete()
+        db.add(Progress(student_id=sid, node_id=first, mastery=0.6, attempts=3, correct=2, status=mastery.PRACTICING))
+    with session_scope() as db:
+        kid = db.get(Student, sid)
+        assert student_engine.next_node(db, kid)["title"] == "Photosynthesis"  # not gone through yet
+        p = db.query(Progress).filter(Progress.student_id == sid, Progress.node_id == first).one()
+        p.finished_at = utcnow()
+        db.flush()
+        assert student_engine.next_node(db, kid)["title"] == "Parts of a Leaf"  # finished once: on to the next
+        p.status = mastery.NEEDS_HELP
+        db.flush()
+        assert student_engine.next_node(db, kid)["title"] == "Photosynthesis"  # stuck: taught again first
+        db.query(Progress).filter(Progress.student_id == sid).delete()
