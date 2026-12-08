@@ -56,3 +56,30 @@ subtopic inside) and ✕ (delete); "＋ Chapter" adds a chapter. Selecting a top
 Limitation: reading the document again matches topics by their place and title in the document. A topic that was
 renamed or deleted by hand comes back if it is still in the document when it is read again; topics added by hand
 are kept.
+
+## Approve all (admin)
+
+Admin panel → Courses & curricula. The **Waiting for approval** card is visible to admins only, and appears only when something is waiting. It counts three kinds of item:
+- curricula that have been read but not yet approved or published;
+- lessons whose newest plan is a draft;
+- studio videos waiting for approval.
+
+**Approve all…** opens a confirmation box. In it you choose:
+- all curricula, or only the one that is open;
+- which kinds of item to approve;
+- whether to also publish the curricula (on by default);
+- an optional note.
+
+"See every item" lists each item before you confirm.
+
+**What it will not approve.** A curriculum that is still being read, or a video that is not ready yet, is skipped and listed with the reason. Nothing is skipped silently.
+
+**Audit log.** Every approval is written to the history just as if it had been done one by one (marked `bulk`). One extra `approvals.approve_all` entry records the totals.
+
+```
+GET  /api/v1/approvals[?curriculum_id=]          → counts, curricula, plans, materials      (admin)
+POST /api/v1/approvals/approve-all               {"curriculum_id":null,"kinds":["curricula","plans","materials"],
+                                                  "publish":true,"note":""} → approved counts, skipped   (admin)
+```
+
+Tests: `mabixai/tests/test_approvals.py`.

@@ -6,6 +6,12 @@
 <ol class="steps" aria-label="AI teacher preparation">
   <li class="done">Upload curriculum</li><li class="done">AI analysis</li><li class="now">Review structure</li><li>Approve</li><li>Publish</li><li>Teach with Mab Cat</li>
 </ol>
+{% if user_role == 'admin' %}
+<section class="card hidden" id="apprCard" style="margin-bottom:18px">
+  <div class="card-head"><h2>Waiting for approval</h2><span class="subtle" id="apprSub"></span>
+    <div class="actions"><button class="btn primary sm" id="apprAll">{{ icon('check', 'sm') }} Approve all…</button></div></div>
+  <div class="card-body"><div class="grid grid-3 stats" id="apprStats"></div></div></section>
+{% endif %}
 <div class="grid grid-3">
   <section class="card span-2">
     <div class="card-head"><h2>Curricula</h2><button class="btn primary sm" id="uploadBtn">{{ icon('upload', 'sm') }} Upload curriculum</button></div>
@@ -238,7 +244,7 @@
     } else if (action === 'unpublish' && !await ui.confirmDialog({ title: 'Unpublish?', message: 'Mab Cat stops teaching it to the children it is assigned to. Their progress is kept.', confirmText: 'Unpublish', danger: true })) return;
     const c = await mc.api(`/curricula/${curId}/review`, { body: { action, note } });
     ui.toast({ approve: 'Approved', publish: 'Published — Mab Cat can teach it now', request_changes: 'Sent back for review', unpublish: 'Unpublished' }[action]);
-    showReview(c); loadList();
+    showReview(c); loadList(); loadApprovals().catch(() => {});
   }
 
   /* ---------- chapter explorer: correct, add, move and delete topics ---------- */
@@ -513,6 +519,54 @@
       $('#searchOut').innerHTML = r.results.length ? r.results.map((h) => `<p><span class="badge">${esc(h.source.filename)} p.${h.source.page}</span> <span class="subtle">score ${h.score}</span><br>${esc(h.text.slice(0, 260))}…</p>`).join('')
         : '<p>Not found in this curriculum — Mab Cat will say so instead of guessing.</p>';
     }); });
+  /* ---------- admin: everything waiting for approval, approved in one go (POST /approvals/approve-all) ---------- */
+  const APPR = { curricula: ['Curricula', 'read, not yet approved or published'], plans: ['Lesson plans', 'drafts'], materials: ['Videos', 'made in the studio'] };
+  async function loadApprovals() {
+    if (!$('#apprCard')) return;
+    const a = await mc.api('/approvals');
+    $('#apprCard').classList.toggle('hidden', !a.counts.total);
+    $('#apprSub').textContent = a.counts.total ? `${a.counts.total} item(s)` : '';
+    $('#apprStats').innerHTML = Object.entries(APPR).map(([k, [l, d]]) => `<div class="card stat"><div><div class="val">${a.counts[k]}</div><div class="lbl">${l} <span class="subtle">· ${d}</span></div></div></div>`).join('');
+  }
+  async function approveAll() {
+    const scopes = [['', 'All curricula']];
+    const open = curId && $('#curTitle').textContent;
+    if (open) scopes.push([curId, `Only "${open}"`]);
+    const m = ui.modal({ title: 'Approve all', wide: true, body: `<div class="stack">
+      <div class="field"><label for="aa-scope">What</label><select id="aa-scope">${scopes.map(([v, l]) => `<option value="${v}" ${v === (open ? curId : '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+      <div id="aa-kinds" class="stack"></div>
+      <label class="check"><input type="checkbox" id="aa-publish" checked> <span><b>Also publish the curricula</b><br><span class="subtle">They can then be assigned, and Mab Cat teaches from them</span></span></label>
+      <div class="field"><label for="aa-note">Note for the history (optional)</label><input id="aa-note" placeholder="e.g. checked the textbook, term 1"></div>
+      <details><summary style="cursor:pointer;font-weight:650">See every item</summary><div id="aa-list" class="subtle" style="max-height:260px;overflow:auto"></div></details>
+    </div>`, footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="aa-go">Approve</button>' });
+    let a;
+    const draw = async () => {
+      const sc = $('#aa-scope', m.el).value;
+      a = await mc.api('/approvals' + (sc ? `?curriculum_id=${sc}` : ''));
+      $('#aa-kinds', m.el).innerHTML = Object.entries(APPR).map(([k, [l, d]]) => `<label class="check"><input type="checkbox" data-kind="${k}" ${a.counts[k] ? 'checked' : 'disabled'}> <span><b>${l}: ${a.counts[k]}</b> <span class="subtle">${d}</span></span></label>`).join('');
+      $('#aa-list', m.el).innerHTML = [
+        ...a.curricula.map((c) => `<div>📚 ${esc(c.title)} — ${esc((REV[c.state] || [c.state])[0])}${c.busy ? ' (being read — will be skipped)' : ''}</div>`),
+        ...a.plans.map((p) => `<div>🧑‍🏫 ${esc(p.lesson)} <span>· ${esc(p.curriculum)}</span></div>`),
+        ...a.materials.map((x) => `<div>🎬 ${esc(x.kind)} · ${esc(x.lesson)}${x.status !== 'ready' ? ` (${esc(x.status)} — skipped until ready)` : ''}</div>`)].join('') || 'Nothing is waiting.';
+      const sync = () => {
+        const n = [...m.el.querySelectorAll('[data-kind]:checked')].reduce((t, c) => t + a.counts[c.dataset.kind], 0);
+        $('#aa-go', m.el).textContent = n ? `Approve ${n} item(s)` : 'Approve'; $('#aa-go', m.el).disabled = !n;
+      };
+      m.el.querySelectorAll('[data-kind]').forEach((c) => { c.onchange = sync; }); sync();
+    };
+    $('#aa-scope', m.el).onchange = () => mc.guard(draw);
+    await draw();
+    $('#aa-go', m.el).onclick = (e) => mc.guard(async () => {
+      const kinds = [...m.el.querySelectorAll('[data-kind]:checked')].map((c) => c.dataset.kind);
+      const r = await mc.api('/approvals/approve-all', { body: { curriculum_id: $('#aa-scope', m.el).value || null, kinds,
+        publish: $('#aa-publish', m.el).checked, note: $('#aa-note', m.el).value } });
+      const d = r.approved;
+      ui.toast(`Approved: ${d.curricula} curricula${d.published ? ` (${d.published} published)` : ''}, ${d.plans} lesson plans, ${d.materials} videos` +
+        (r.skipped.length ? ` · ${r.skipped.length} skipped: ${r.skipped.map((x) => `${x.title} (${x.why})`).join(', ')}` : ''), r.skipped.length ? 'warn' : undefined);
+      m.close(); loadApprovals(); loadList(); if (curId) openCur(curId);
+    }, e.currentTarget, 'Approving…');
+  }
+  if ($('#apprAll')) { $('#apprAll').onclick = () => mc.guard(approveAll); loadApprovals().catch(() => {}); }
   loadList().catch((e) => ui.toast(e.message, 'bad'));
 })();
 </script>{% endblock %}

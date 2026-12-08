@@ -578,6 +578,104 @@ def review_material(material_id: str, body: MaterialReview, db: Session = Depend
     return _mat_out(m)
 
 
+# -------------------------------------------------------------- approvals (admin): everything waiting, approve all
+def _waiting(db, cid=None):
+    """What waits for a person's approval: curricula read but not yet approved or published, lessons whose newest
+    plan is a draft, and studio videos not yet approved. Archived topics are left out."""
+    q = select(Curriculum).where(Curriculum.status == "ready")
+    curs = [c for c in db.scalars(q.where(Curriculum.id == cid) if cid else q.order_by(Curriculum.created_at))
+            if review.state(c) in (review.NEEDS_REVIEW, review.APPROVED)]
+    nodes = select(CurriculumNode.id).where(CurriculumNode.archived.is_not(True))
+    if cid:
+        nodes = nodes.where(CurriculumNode.curriculum_id == cid)
+    newest = {}
+    for p in db.scalars(select(LessonPlan).where(LessonPlan.node_id.in_(nodes)).order_by(LessonPlan.updated_at)):
+        newest[p.node_id] = p
+    plans = [p for p in newest.values() if p.status == "draft"]
+    mats = db.scalars(select(Material).where(Material.node_id.in_(nodes), Material.approval == "pending")
+                      .order_by(Material.created_at)).all()
+    return curs, plans, mats
+
+
+@router.get("/approvals", tags=["approvals"])
+def approvals(curriculum_id: str | None = None, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Admin: everything waiting for approval (optionally in one curriculum), with counts."""
+    curs, plans, mats = _waiting(db, curriculum_id)
+    for m in mats:
+        materials.refresh_video_status(m)
+    titles = {n.id: (n.title, n.curriculum_id) for n in db.scalars(
+        select(CurriculumNode).where(CurriculumNode.id.in_({p.node_id for p in plans} | {m.node_id for m in mats} or {""})))}
+    names = {c.id: c.title for c in db.scalars(select(Curriculum))}
+    return {
+        "counts": {"curricula": len(curs), "plans": len(plans), "materials": len(mats),
+                   "total": len(curs) + len(plans) + len(mats)},
+        "curricula": [{"id": c.id, "title": c.title, "state": review.state(c), "busy": bool(service.busy(c.id))}
+                      for c in curs],
+        "plans": [{"id": p.id, "node_id": p.node_id, "lesson": titles.get(p.node_id, ("", ""))[0],
+                   "curriculum": names.get(titles.get(p.node_id, ("", ""))[1], ""), "generator": p.generator}
+                  for p in plans],
+        "materials": [{"id": m.id, "node_id": m.node_id, "kind": m.kind, "status": m.status,
+                       "lesson": titles.get(m.node_id, ("", ""))[0],
+                       "curriculum": names.get(titles.get(m.node_id, ("", ""))[1], "")} for m in mats],
+    }
+
+
+class ApproveAll(BaseModel):
+    curriculum_id: str | None = None          # only this curriculum; none: everything
+    kinds: list[str] = ["curricula", "plans", "materials"]
+    publish: bool = True                      # approved curricula are also published (can then be assigned)
+    note: str = ""
+
+
+@router.post("/approvals/approve-all", tags=["approvals"])
+def approve_all(body: ApproveAll, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Admin: approve everything waiting in one go. Nothing is skipped silently: a curriculum still being read or
+    a video not ready yet is listed under `skipped` with the reason. Every approval is in the audit log as if it
+    was done one by one, plus one `approvals.approve_all` entry with the totals."""
+    bad = set(body.kinds) - {"curricula", "plans", "materials"}
+    if bad or not body.kinds:
+        raise HTTPException(400, "kinds: curricula, plans, materials")
+    curs, plans, mats = _waiting(db, body.curriculum_id)
+    done = {"curricula": 0, "published": 0, "plans": 0, "materials": 0}
+    skipped = []
+    note = body.note.strip()[:500]
+    if "curricula" in body.kinds:
+        for c in curs:
+            if service.busy(c.id) or any(d.status == "processing" for d in c.documents):
+                skipped.append({"kind": "curriculum", "id": c.id, "title": c.title, "why": "being read right now"})
+                continue
+            if review.state(c) == review.NEEDS_REVIEW:
+                review.act(db, c, "approve", user, note)
+                done["curricula"] += 1
+            if body.publish:
+                review.act(db, c, "publish", user, note)
+                done["published"] += 1
+    if "plans" in body.kinds:
+        nodes = {n.id: n for n in db.scalars(select(CurriculumNode).where(
+            CurriculumNode.id.in_({p.node_id for p in plans} or {""})))}
+        for p in plans:
+            n = nodes.get(p.node_id)
+            p.status = "approved"
+            audit(db, user.id, "curriculum.plan.approve", n.curriculum_id if n else None, node=p.node_id,
+                  title=n.title if n else "", plan=p.id, bulk=True)
+            done["plans"] += 1
+    if "materials" in body.kinds:
+        for m in mats:
+            materials.refresh_video_status(m)
+            if m.kind == "video" and m.status != "ready":
+                skipped.append({"kind": "material", "id": m.id, "title": m.kind, "why": f"video is {m.status}"})
+                continue
+            m.approval, m.approval_note, m.approved_by, m.approved_at = "approved", note or None, user.id, utcnow()
+            n = db.get(CurriculumNode, m.node_id)
+            audit(db, user.id, "material.approve", n.curriculum_id if n else None, material=m.id, node=m.node_id,
+                  kind=m.kind, bulk=True)
+            done["materials"] += 1
+    audit(db, user.id, "approvals.approve_all", body.curriculum_id, **done, skipped=len(skipped),
+          kinds=body.kinds, publish=body.publish)
+    db.commit()
+    return {"approved": done, "skipped": skipped}
+
+
 @router.post("/nodes/{node_id}/materials", tags=["materials"])
 def create_material(node_id: str, kind: str, device_id: str | None = None, db: Session = Depends(get_db),
                     user=Depends(require("teacher", "parent"))):
