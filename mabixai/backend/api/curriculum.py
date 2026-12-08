@@ -18,7 +18,7 @@ from ..db import get_db, utcnow
 from ..models import (Assignment, AuditLog, Chunk, Curriculum, CurriculumNode, CurriculumVersion, Document, LessonPlan,
                       Material, Progress, Student, User)
 from ..security import audit, current_user, get_student_for, require, visible_student_ids
-from ..teaching import checks, lesson_board, llm, pictures, scenes
+from ..teaching import checks, lesson_board, llm, mastery, pictures, scenes
 from ..teaching.personas import PERSONAS, persona_for_subject
 from ..teaching.student_engine import in_force
 
@@ -680,6 +680,7 @@ def library(student_id: str, db: Session = Depends(get_db), user=Depends(current
         old = ends.get(a.curriculum_id, a.expires_at)
         ends[a.curriculum_id] = None if old is None or a.expires_at is None else max(old, a.expires_at)
     done = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
+    rules = mastery.rules_for(db, st)
     out = []
     for c in (db.get(Curriculum, cid) for cid in assigned):
         if not c or not review.published(c):  # unpublished (taken back for review): not taught, not listed
@@ -689,7 +690,7 @@ def library(student_id: str, db: Session = Depends(get_db), user=Depends(current
             pr = done.get(n.id)
             return {"node_id": n.id, "title": n.title, "level": n.level, "done": bool(pr and pr.completed),
                     "started": bool(pr and pr.attempts), "mastery": round(pr.mastery, 2) if pr else None,
-                    "questions": len(n.questions or [])}
+                    "status": mastery.status(pr, rules), "questions": len(n.questions or [])}
         chapters = _chapters(db, c, lesson) if c.status == "ready" else []
         lessons = [ls for ch in chapters for ls in ch["lessons"]]
         nxt = next((ls for ls in lessons if not ls["done"]), None)
@@ -770,6 +771,7 @@ def curriculum_overview(cid: str, student_id: str | None = None, db: Session = D
     if student_id:
         st = get_student_for(db, user, student_id)
         progress = {p.node_id: p for p in db.scalars(select(Progress).where(Progress.student_id == st.id))}
+        rules = mastery.rules_for(db, st)
 
     def lesson(n):
         plan = plans.get(n.id)
@@ -785,8 +787,8 @@ def curriculum_overview(cid: str, student_id: str | None = None, db: Session = D
                         "has_story": bool((plan.content or {}).get("story"))} if plan else None}
         if student_id:
             pr = progress.get(n.id)
-            out["progress"] = {"done": bool(pr and pr.completed), "started": bool(pr and pr.attempts),
-                               "mastery": round(pr.mastery, 2) if pr else None}
+            out["progress"] = mastery.out(pr, rules) | {"done": bool(pr and pr.completed),
+                                                         "started": bool(pr and pr.attempts)}
         return out
 
     chapters = _chapters(db, c, lesson)

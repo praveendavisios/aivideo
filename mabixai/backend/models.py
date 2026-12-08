@@ -32,6 +32,7 @@ class Center(TimestampMixin, Base):
     location: Mapped[str] = mapped_column(String(200), default="")
     contact: Mapped[str] = mapped_column(String(200), default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"mastery": {...}}: teaching/mastery.py
 
 
 class User(TimestampMixin, Base):
@@ -291,6 +292,15 @@ class Progress(TimestampMixin, Base):
     mastery: Mapped[float] = mapped_column(Float, default=0.0)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # teaching/mastery.py: the status and the evidence it comes from (NULL in rows from before: counted as 0)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    correct: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    partial: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    hints: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    reteaches: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    streak: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)  # right in a row, no help
+    wrong_streak: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    help_run: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)  # help since the last right answer
 
 
 class AuditLog(Base):

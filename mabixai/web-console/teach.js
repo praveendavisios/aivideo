@@ -124,7 +124,9 @@
     renderLibrary();
     $('#assignBtn').classList.toggle('hidden', !canAssign());
   }
-  const STATUS = (l) => (l.done ? ['✅', 'finished'] : l.started ? ['🟡', 'started'] : ['⚪', 'not started']);
+  const ICONS = { MASTERED: ['🌟', 'mastered'], UNDERSTOOD: ['✅', 'understood'], PRACTICING: ['🟡', 'practising'],
+    NEEDS_HELP: ['🆘', 'needs help'], IN_PROGRESS: ['🔵', 'started'], NOT_STARTED: ['⚪', 'not started'] };
+  const STATUS = (l) => ICONS[l.status] || (l.done ? ['✅', 'finished'] : l.started ? ['🟡', 'started'] : ['⚪', 'not started']);
   function renderLibrary() {
     if (!library.length) {
       $('#library').innerHTML = `<div class="lib-empty">No curriculum is assigned to this student yet.${canAssign() ? '<br>Use <b>＋ Assign</b> to give one.' : ' Ask a teacher to assign one.'}</div>`;

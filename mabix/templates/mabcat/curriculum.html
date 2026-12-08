@@ -276,8 +276,10 @@
   /* ---------- what the curriculum teaches: every chapter and lesson ---------- */
   const planBadge = (p) => !p ? '<span class="badge"><span class="dot"></span>Plan not prepared</span>'
     : p.status === 'approved' ? '<span class="badge good"><span class="dot"></span>Plan approved</span>' : '<span class="badge warn"><span class="dot"></span>Plan draft</span>';
+  const ST_CLASS = { NOT_STARTED: '', IN_PROGRESS: '', NEEDS_HELP: 'bad', PRACTICING: 'warn', UNDERSTOOD: 'info', MASTERED: 'good' };
   function progressBadge(pr) {
     if (!pr) return '';
+    if (pr.status && pr.status !== 'NOT_STARTED') return `<span class="badge ${ST_CLASS[pr.status] || ''}" title="${pr.answers || 0} answers · ${pr.hints || 0} hints · explained again ${pr.reteaches || 0}"><span class="dot"></span>${esc(pr.label)}${pr.mastery != null && pr.answers ? ' · ' + Math.round(pr.mastery * 100) + '%' : ''}</span>`;
     if (pr.done) return `<span class="badge good"><span class="dot"></span>Done${pr.mastery != null ? ' · ' + Math.round(pr.mastery * 100) + '%' : ''}</span>`;
     if (pr.started) return '<span class="badge warn"><span class="dot"></span>Started</span>';
     return '<span class="badge"><span class="dot"></span>Not started</span>';

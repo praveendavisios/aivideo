@@ -56,8 +56,8 @@ assignment end dates; parent/teacher portal progress; audit log; tenant (centre)
 | 3 | A curriculum is taught as soon as it is read (`status == ready`): no review, approval or publishing | gap | §7 | **done**: `review_status` UPLOADED → … → NEEDS_REVIEW → APPROVED → PUBLISHED; existing curricula grandfathered as published; only published ones are assigned and taught — [CURRICULUM_REVIEW.md](CURRICULUM_REVIEW.md) |
 | 4 | Chapter explorer can edit a node (`PATCH /nodes/{id}`) but not add, delete or reorder topics | gap | §6 | **done**: add, move, delete, edit every field; audit trail |
 | 5 | Lesson plans lack prerequisites, guided practice, completion criteria, re-teaching strategy | gap | §9 | **done** (Phase 3): every plan has prerequisites, a procedure in small units, guided practice, re-teaching, independent exercises, assessment and completion criteria; edits and approval are audited |
-| 6 | Mastery is one number (0-1) and `completed`; no NOT_STARTED … MASTERED status, hints and re-teach counts not kept | gap | §21 | Phase 5: status from attempts with configurable thresholds; hint/re-teach counts in progress |
-| 7 | "Partially correct" answers are scored but treated as wrong | gap | §13 | Phase 5 |
+| 6 | Mastery is one number (0-1) and `completed`; no NOT_STARTED … MASTERED status, hints and re-teach counts not kept | gap | §21 | **done** (Phase 5): six statuses from answers and help with rules a centre can change; hints, re-teaching, partly right answers kept — [MASTERY.md](MASTERY.md) |
+| 7 | "Partially correct" answers are scored but treated as wrong | gap | §13 | **done** (Phase 5): `verdict: partial`, said as partly right, then help with the rest |
 | 8 | Video jobs run on a thread **in the same process and GPU** as speech-to-text and the voices; a long Stable Diffusion/Wan job can slow or (out of memory) break a lesson — the GPU crash seen earlier | risk | §3 | Phase 6: video jobs wait while a voice session is active, or run their GPU stages only when no lesson is speaking (configurable); speech never waits for video |
 | 9 | Student roadmap ("what will we learn today?") and child-friendly syllabus view are partial (library list in the console) | gap | §18 | Phase 7 |
 | 10 | Generated videos are not linked to curriculum nodes | gap | §23 | Phase 7 (materials already link to nodes; add a video material kind) |
@@ -113,6 +113,16 @@ specification asks for. Anything the book does not give is listed as a gap; Mab 
 | Migrations | none: plan content is JSON (`lesson_plans.content`); old plans get the new parts the next time they are generated |
 | Tests | backend 244 passed, 1 skipped (`test_a_lesson_plan_has_every_part_from_the_book`); studio 36; browser: the plan shows the procedure, prerequisites and completion criteria, guided practice is saved, the plan is approved, no page errors |
 | Changed behaviour | none for the child: the lesson board is built as before; the plan holds more for the teacher to read and correct |
+
+### Phase 5 — lesson status and adaptive teaching (done)
+
+| | |
+|---|---|
+| New | `teaching/mastery.py` (six statuses, rules, partial verdict), `GET /mastery/rules`, `PUT /centers/{id}/mastery-rules`, `tests/test_mastery.py`, `docs/mabcat/MASTERY.md` |
+| Changed | `models.py` (Progress: status, correct, partial, hints, reteaches, streak, wrong_streak, help_run; Center: settings), `teaching/student_engine.py` (`start`, `note_help`, status on every answer, difficulty from status, needs-help in summary and revision), `teaching/teacher.py` (a lesson starts IN_PROGRESS; every hint and re-teach counted; partly right answers named; a lesson begun stuck goes slowly with an example first, a mastered one is a challenge), `api/curriculum.py` (library and overview carry the status), `conversation/phrases.py` (2 phrases × 6 languages), student progress page, curriculum overview, console library and portal |
+| Migrations | eight nullable columns on `progress`, one on `centers`, added automatically at start; old rows count as 0 and get a status at the next answer |
+| Tests | backend 250 passed, 1 skipped (6 new); console Playwright harness all passed; curriculum review browser test all passed; browser: progress table shows "Needs help" / "Mastered" with answers, partly right and help counts, overview badges, no page errors |
+| Changed behaviour | opening a lesson now creates its progress row (status IN_PROGRESS), so a curriculum someone has opened counts as being learned (archived rather than deleted); a lesson that falls back to NEEDS_HELP is no longer done and comes back as the next lesson; `answer_evaluation` has `verdict` and `mastery_status` |
 
 ---
 

@@ -25,7 +25,7 @@ from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress,
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import checks, fun, lesson_board, llm, rough, scenes, stages, student_engine
+from . import checks, fun, lesson_board, llm, mastery, rough, scenes, stages, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -247,7 +247,7 @@ class TeacherEngine:
         for k in ("offer", "paused", "interrupted"):
             self.conv.pop(k, None)
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
-        progress = self.db.scalar(select(Progress).where(Progress.student_id == self.student.id, Progress.node_id == node.id))
+        progress = student_engine.start(self.db, self.student, node.id)  # NOT_STARTED -> IN_PROGRESS
         diff = student_engine.difficulty(self.student, progress)
         qs = self._curriculum_questions(node, plan)
         if diff == 1:
@@ -255,7 +255,7 @@ class TeacherEngine:
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         self.state = {"mode": "lesson", "phase": "awaiting_answer" if qs else "done", "node_id": node.id,
                       "plan_id": plan.id, "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs,
-                      "correct": 0, "difficulty": diff, **keep}
+                      "correct": 0, "difficulty": diff, "status": progress.status, **keep}
         if course:
             self.state["course"] = node.curriculum_id
         if self.state.get("teach"):
@@ -264,6 +264,7 @@ class TeacherEngine:
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs),
                          "objectives": c.get("learning_objectives", []), "step": "introduction"})
         name = self.student.display_name
+        self._adapt_start()
         intro = c.get("introduction") or f"Today we are going to learn about {node.title}!"
         self.say(f"Hi {name}! {intro}", "excited", plan.generator, c.get("sources", [])[:2])
         explanation = c.get("story") if self._persona() == "storyteller" and c.get("story") else c.get("explanation")
@@ -299,6 +300,7 @@ class TeacherEngine:
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs),
                          "objectives": plan.content.get("learning_objectives", []), "step": "introduction",
                          "board_steps": len(steps), "steps_by": gen, "course": bool(self.state.get("course"))})
+        self._adapt_start()
         self._show_step()
         self._save()
         return self.out
@@ -323,14 +325,14 @@ class TeacherEngine:
         for k in ("offer", "paused", "interrupted"):
             self.conv.pop(k, None)
         self.session.node_id, self.session.curriculum_id = node.id, node.curriculum_id
-        progress = self.db.scalar(select(Progress).where(Progress.student_id == self.student.id, Progress.node_id == node.id))
+        progress = student_engine.start(self.db, self.student, node.id)  # NOT_STARTED -> IN_PROGRESS
         diff = student_engine.difficulty(self.student, progress)
         qs = qs[:4] if diff == 1 else qs[:self.WORKSHEET_QS]
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         lang = self._lang(node)
         self.state = {"mode": "lesson", "phase": "teaching", "node_id": node.id, "plan_id": plan.id,
                       "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs, "correct": 0,
-                      "difficulty": diff, "worksheet": True, "lang": lang, **keep}
+                      "difficulty": diff, "worksheet": True, "lang": lang, "status": progress.status, **keep}
         say = lead or phrases.text(lang, "worksheet_go", title=node.title)
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs), "worksheet": True,
@@ -399,11 +401,15 @@ class TeacherEngine:
         if i == 0 and not self.state.get("greeted_step"):
             say = lesson_board.phrase(lang, "hello", name=self.student.display_name) + " " + say
             self.state["greeted_step"] = True
+        opening = self.state.pop("opening", None)  # _adapt_start: "we'll go slowly" / "no help this time"
+        if opening:
+            say = f"{opening} {say}"
         if chk:
             stages.to(self.state, stages.ASKING_QUESTION, "check")
             say = f"{say} {chk['question']}"
+        extra = {"support": self.state.pop("opening_support")} if self.state.get("opening_support") else {}
         self.say(say, lesson_board.EMOTION.get(st["kind"], "speaking"), self.state.get("steps_by", "offline"),
-                 teach_step=i + 1, waiting_for_student=bool(chk))
+                 teach_step=i + 1, waiting_for_student=bool(chk), **extra)
         stages.to(self.state, stages.WAITING_FOR_STUDENT, "step shown")
 
     # -- the step's question: the child's reply (checks.py)
@@ -444,6 +450,7 @@ class TeacherEngine:
             if DONT_KNOW.search(text):  # unsure: the same step shown and said again, then the same question
                 stages.to(self.state, stages.RE_EXPLAINING, "dont know")
                 self.state["reteach"] = self.state.get("reteach", 0) + 1
+                self._noted("reteach")
                 self.say(self._p("dont_know"), "encouraging", support="reteach")
                 return self._show_step()
             if intents.NO.search(text) or re.search(r"\b(wait|not yet|later)\b", text, re.I):
@@ -474,11 +481,40 @@ class TeacherEngine:
         stages.to(self.state, stages.RE_EXPLAINING, "wrong")
         return self._check_help(self._p("try_again"), "wrong")
 
+    def _noted(self, kind):
+        """Mab Cat helped on this lesson (teaching/mastery.py counts hints and explaining again)."""
+        if self.state.get("node_id") and not self.state.get("fun"):
+            p = student_engine.note_help(self.db, self.student, self.state["node_id"], kind)
+            self.state["status"] = p.status
+
+    def _adapt_start(self):
+        """How the lesson begins follows how it went before (teaching/mastery.py): stuck last time -> slowly, with
+        a worked example before any hint and fewer questions (difficulty 1); mastered -> a challenge, no help offered
+        first."""
+        st = self.state.get("status")
+        line = self._p("gentle_start") if st == mastery.NEEDS_HELP else \
+            self._p("mastered_start") if st == mastery.MASTERED else None
+        if not line:
+            return
+        self.state["gentle"] = st == mastery.NEEDS_HELP  # the whole lesson: a worked example before any bare hint
+        if self.state.get("teach"):  # said with the first step, so the board and the words still come together
+            self.state["opening"] = line
+            if st == mastery.NEEDS_HELP:
+                self.state["opening_support"] = "gentle"
+        else:
+            self.say(line, "encouraging" if st == mastery.NEEDS_HELP else "excited",
+                     **({"support": "gentle"} if st == mastery.NEEDS_HELP else {}))
+
+    def _helped(self):
+        """This question already had a try or a hint: a right answer now is not one "without help"."""
+        return self.state.get("attempts", 0) > 1 or bool(self.state.get("hints"))
+
     def _check_help(self, lead, why):
         chk = self._check()
         level = self.state.get("check_help", 0) + 1
         self.state["check_help"] = level
-        self.state["reteach"] = self.state.get("reteach", 0) + 1  # evidence for mastery (Phase 5)
+        self.state["reteach"] = self.state.get("reteach", 0) + 1
+        self._noted("reteach")
         if level >= 2:
             stages.to(self.state, stages.GUIDED_PRACTICE, why)
         said, _line, say_back = checks.help_ladder(chk, level, self.state.get("lang", "en"))
@@ -805,7 +841,8 @@ class TeacherEngine:
         know" skips the hint: straight to the small example on the rough sheet (a fun game keeps its clue)."""
         order = self.FUN_HELP if q.get("fun") else self.SCAFFOLD
         i = self.state.get("help_i", 0)
-        skip_hint = dont_know and not q.get("fun")
+        # "I don't know", or a lesson begun stuck (NEEDS_HELP, _adapt_start): no bare hint, a worked example first
+        skip_hint = (dont_know or self.state.get("gentle")) and not q.get("fun")
         while i < len(order):
             kind, ex = order[i], None
             i += 1
@@ -944,7 +981,7 @@ class TeacherEngine:
         if right and last:  # finished by the child, with help: practised, not mastered
             self._walk_paper(q, w["done"])
             student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"], text,
-                                          q.get("expected_answer", ""), 0.5, False, "worked-together")
+                                          q.get("expected_answer", ""), 0.5, False, "worked-together", helped=True)
             self.say(f"{self._p('walk_yes', n=step['want'])} {self._p('walk_done')}", "happy", support="walk")
             self._next_question()
             return
@@ -1006,12 +1043,17 @@ class TeacherEngine:
                 log.warning("LLM evaluation failed: %s", exc)
         ev = ev or evaluate_offline(text, q.get("expected_answer", ""), q["question"])
         self.state["attempts"] += 1
-        student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"], text,
-                                      q.get("expected_answer", ""), ev["score"], ev["correct"], ev["evaluator"])
+        p = student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"], text,
+                                          q.get("expected_answer", ""), ev["score"], ev["correct"], ev["evaluator"],
+                                          helped=self._helped())
+        verdict = mastery.verdict(ev["score"], ev["correct"], mastery.rules_for(self.db, self.student))
+        if p is not None:
+            self.state["status"] = p.status
         kind, ex = (None, None) if ev["correct"] else self._pick_help(q)
         self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
-                         "score": ev["score"], "correct": ev["correct"], "evaluator": ev["evaluator"],
-                         "attempt": self.state["attempts"], "support": kind})
+                         "score": ev["score"], "correct": ev["correct"], "verdict": verdict, "evaluator": ev["evaluator"],
+                         "attempt": self.state["attempts"], "support": kind,
+                         "mastery_status": p.status if p is not None else None})
         if ev["correct"]:
             self.state["correct"] += 1
             fb = ev.get("feedback") or self._p("praise") + (
@@ -1019,7 +1061,11 @@ class TeacherEngine:
             self.say(fb, "happy", engine)
             self._next_question()
             return
-        self._scaffold(q, ev, ev.get("feedback") or self._p("try_again"), engine, kind, ex)
+        if verdict == "partial":  # part of it is right: said so, then help with the rest (never "wrong")
+            lead = ev.get("feedback") or self._p("check_partial", line="").strip()
+        else:
+            lead = ev.get("feedback") or self._p("try_again")
+        self._scaffold(q, ev, lead, engine, kind, ex)
 
     def board_answered(self, index, answer, correct):
         """The lesson's sum was solved on the math board (websocket._lesson_sum_board): the board already
@@ -1046,7 +1092,7 @@ class TeacherEngine:
         if not q.get("fun"):
             student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
                                           str(answer if answer is not None else ""), q.get("expected_answer", ""),
-                                          1.0 if correct else 0.0, bool(correct), "board")
+                                          1.0 if correct else 0.0, bool(correct), "board", helped=self._helped())
         self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": index,
                          "score": 1.0 if correct else 0.0, "correct": bool(correct), "evaluator": "board",
                          "attempt": self.state["attempts"], "support": None if correct else "walk"})
@@ -1077,6 +1123,8 @@ class TeacherEngine:
         """The next help after a wrong answer or "I don't know" (_pick_help), then Mab Cat listens."""
         if kind is None:
             kind, ex = self._pick_help(q)
+        if not q.get("fun"):
+            self._noted(kind)
         if kind == "hint":
             hint = self._hint(q, ev)
             self.say(f"{lead} {hint} {self._p('take_time')}", "encouraging", engine, support="hint")
@@ -1142,6 +1190,8 @@ class TeacherEngine:
             return self.explain_step_again()
         q = self.state["questions"][self.state["q_index"]]
         self.state["hints"] = self.state.get("hints", 0) + 1
+        if not q.get("fun"):
+            self._noted("hint")
         self.say(self._hint(q, {}, more=self.state["hints"] > 1), "encouraging", support="hint")
         self.out.append(expression("listening"))
         return self.out
@@ -1149,6 +1199,8 @@ class TeacherEngine:
     def explain_question_again(self):
         q = self.state["questions"][self.state["q_index"]]
         self.say(self._p("explain_again"), "speaking")
+        if not q.get("fun"):
+            self._noted("explain")
         self._reteach(q, {})
         return self.repeat_question()
 

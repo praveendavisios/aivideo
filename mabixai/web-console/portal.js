@@ -153,7 +153,7 @@
     $('#progress').innerHTML = `<dl class="kv"><dt>Level</dt><dd>${p.level}</dd><dt>Accuracy</dt><dd>${p.accuracy ?? '—'} (${p.correct}/${p.answers})</dd>
       <dt>Completed lessons</dt><dd>${p.completed_lessons}</dd><dt>Learning time</dt><dd>${p.learning_minutes} min (today ${p.minutes_today})</dd>
       <dt>Strengths</dt><dd>${esc(p.strengths.join(', ') || '—')}</dd><dt>Needs practice</dt><dd>${esc(p.needs_practice.join(', ') || '—')}</dd><dt>Next lesson</dt><dd>${esc(p.next ? p.next.title : '—')}</dd></dl>
-      <table class="t"><thead><tr><th>Topic</th><th>Mastery</th><th>Attempts</th></tr></thead><tbody>${p.topics.map((t) => `<tr><td>${esc(t.title)}</td><td>${Math.round(t.mastery * 100)}%${t.completed ? ' ✓' : ''}</td><td>${t.attempts}</td></tr>`).join('')}</tbody></table>`;
+      <table class="t"><thead><tr><th>Topic</th><th>Status</th><th>Mastery</th><th>Answers</th><th>Hints · explained again</th></tr></thead><tbody>${p.topics.map((t) => `<tr><td>${esc(t.title)}</td><td>${esc(t.label || '')}</td><td>${Math.round(t.mastery * 100)}%${t.completed ? ' ✓' : ''}</td><td>${t.correct ?? 0}/${t.attempts}</td><td>${t.hints ?? 0} · ${t.reteaches ?? 0}</td></tr>`).join('')}</tbody></table>`;
   }
 
   /* ------------------------------ admin ------------------------------ */

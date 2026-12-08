@@ -94,3 +94,35 @@ def overview(db: Session = Depends(get_db), user=Depends(require("admin"))):
 def audit_log(limit: int = 100, db: Session = Depends(get_db), user=Depends(require("admin"))):
     rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(min(limit, 500))).all()
     return [{"at": r.created_at, "actor": r.actor, "action": r.action, "target": r.target, "detail": r.detail} for r in rows]
+
+
+# ---------------------------------------------------------------- mastery rules (teaching/mastery.py)
+@router.get("/mastery/rules", tags=["analytics"])
+def mastery_rules(center_id: str | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
+    """The six lesson statuses and the numbers that decide them: the server's defaults and, for a centre, its own."""
+    from ..teaching import mastery
+    center = db.get(Center, center_id or user.center_id) if (center_id or user.center_id) else None
+    if center_id and not center:
+        raise HTTPException(404, "Centre not found")
+    return {"center_id": center.id if center else None, "rules": mastery.rules(center), "defaults": mastery.DEFAULTS,
+            "own": ((center.settings or {}).get("mastery") or {}) if center else {},
+            "statuses": [{"status": s, "label": mastery.LABELS[s]} for s in mastery.STATUSES]}
+
+
+@router.put("/centers/{center_id}/mastery-rules", tags=["analytics"])
+def set_mastery_rules(center_id: str, body: dict, db: Session = Depends(get_db), user=Depends(require("teacher"))):
+    """A centre's own numbers (only the ones given; {} goes back to the defaults). Admin, or a teacher of that
+    centre. Every lesson's status is worked out again the next time the child answers."""
+    from ..security import audit
+    from ..teaching import mastery
+    center = db.get(Center, center_id)
+    if not center or (user.role != "admin" and user.center_id != center_id):
+        raise HTTPException(404, "Centre not found")
+    try:
+        own = mastery.clean(body.get("rules", body))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    center.settings = {**(center.settings or {}), "mastery": own}
+    audit(db, user.id, "mastery.rules", center_id, rules=own)
+    db.commit()
+    return {"center_id": center_id, "rules": mastery.rules(center), "own": own}
