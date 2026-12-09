@@ -185,6 +185,7 @@ def _sections(role):
             _i("Speech console", "mic", "mabcat.use", "pages.mc_speech", mc=True, active="mc-speech"),
             _i("Robot devices", "cpu", "mabcat.devices", "pages.mc_devices", mc=True, active="mc-devices"),
             _i("Learning history & AI quality", "clock", "students.view", "pages.mc_learning", mc=True, active="mc-learning"),
+            _i("Real-time diagnostics", "zap", "settings.system", "pages.mc_diagnostics", mc=True, active="mc-diagnostics"),
         ]),
         ("Developer & API", [
             _i("API documentation", "book", "api.docs", "pages.dev_docs", mc=True, active="dev-docs"),

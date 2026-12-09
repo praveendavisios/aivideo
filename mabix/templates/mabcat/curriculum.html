@@ -4,9 +4,10 @@
 {% block crumb %}Curriculum management{% endblock %}
 {% block content %}
 {% if user_role == 'admin' %}
-<section class="card hidden" id="apprCard" style="margin-bottom:14px">
+<section class="card" id="apprCard" style="margin-bottom:14px">
   <div class="card-head"><h2>Waiting for approval</h2><span class="subtle" id="apprSub"></span>
-    <div class="actions"><button class="btn primary sm" id="apprAll">{{ icon('check', 'sm') }} Approve all…</button></div></div>
+    <div class="actions"><button class="btn sm" id="prepAll" title="For testing: writes a lesson plan for every lesson that has none, then approves and publishes everything">{{ icon('wand', 'sm') }} Prepare &amp; approve all…</button>
+      <button class="btn primary sm" id="apprAll">{{ icon('check', 'sm') }} Approve all…</button></div></div>
   <div class="card-body"><div class="grid grid-3 stats" id="apprStats"></div></div></section>
 {% endif %}
 <section class="card" id="curCard">
@@ -185,11 +186,11 @@
   const REV = { UPLOADED: ['Uploaded', ''], EXTRACTING: ['Reading', 'warn live'], STRUCTURED: ['Structured', 'warn'],
     NEEDS_REVIEW: ['Needs review', 'warn'], APPROVED: ['Approved — not taught yet', 'warn'], PUBLISHED: ['Published — taught', 'good'] };
   const ACT = { approve: ['Approve', 'check', ''], publish: ['Publish', 'upload', 'primary'], request_changes: ['Request changes', 'edit', ''],
-    unpublish: ['Unpublish', 'x', 'danger'] };
+    unpublish: ['Unpublish', 'x', 'danger'], republish: ['Republish', 'refresh', 'primary'] };
   const revBadge = (c) => { const [l, k] = REV[c.review_status] || [c.review_status, '']; return `<span class="badge ${k}"><span class="dot"></span>${esc(l)}</span>`; };
   const WHAT = { 'curriculum.upload': 'Uploaded', 'curriculum.add_documents': 'Files added', 'curriculum.replace_document': 'File replaced',
     'curriculum.delete_document': 'File removed', 'curriculum.reindex': 'Read again', 'curriculum.review.approve': 'Approved',
-    'curriculum.review.publish': 'Published', 'curriculum.review.request_changes': 'Changes requested', 'curriculum.review.unpublish': 'Unpublished',
+    'curriculum.review.publish': 'Published', 'curriculum.review.republish': 'Republished', 'curriculum.review.request_changes': 'Changes requested', 'curriculum.review.unpublish': 'Unpublished',
     'curriculum.node.add': 'Topic added', 'curriculum.node.edit': 'Topic edited', 'curriculum.node.move': 'Topic moved',
     'curriculum.node.delete': 'Topic deleted', 'curriculum.plan.edit': 'Lesson plan edited', 'curriculum.plan.approve': 'Lesson plan approved', 'curriculum.settings': 'Settings changed', 'assignment.create': 'Assigned', 'assignment.delete': 'Assignment removed' };
 
@@ -353,7 +354,7 @@
     $('#dbPct').textContent = d.progress.students ? d.progress.percent + '%' : '—';
     $('#dbBar').style.width = (d.progress.students ? d.progress.percent : 0) + '%';
     $('#dbProgLbl').textContent = kid ? 'Topics completed' : d.progress.students ? `Average of ${d.progress.students} child${d.progress.students === 1 ? '' : 'ren'}` : 'Not assigned to a child yet';
-    $('#dbState').innerHTML = c.status === 'ready' ? revBadge(c) : badge(c.status);
+    showState(c);
     $('#addChapter').classList.toggle('hidden', !editMode);
     $('#editBtn').setAttribute('aria-pressed', String(editMode));
     $('#editBtn').innerHTML = editMode ? `${ui.icon('check', 'sm')} Done` : `${ui.icon('edit', 'sm')} Edit`;
@@ -462,12 +463,35 @@
     $('#repIssuesBox').open = r.errors > 0;
   }
 
+  /* ---------- the state in the header, with Republish after edits to a published curriculum ---------- */
+  function showState(c) {
+    const re = c.review_status === 'PUBLISHED' && c.edits_since_publish && (c.review_actions || []).includes('republish');
+    $('#dbState').innerHTML = (c.status === 'ready' ? revBadge(c) : badge(c.status))
+      + (re ? ` <button class="btn sm primary" id="dbRepublish" title="Check it again, refresh the search and update the robots teaching it">${ui.icon('refresh', 'sm')} Republish (${c.edits_since_publish} change${c.edits_since_publish > 1 ? 's' : ''})</button>` : '');
+    if (re) $('#dbRepublish').onclick = (e) => mc.guard(() => review('republish'), e.currentTarget, 'Republishing…');
+  }
+  async function refreshState() {
+    if (!curId) return;
+    const c = await apiRaw('/curricula/' + curId);
+    if (c.id === curId) showState(c);
+  }
+  // after any change made on this page (topics, plans, files, settings) the header shows whether to republish
+  const apiRaw = mc.api;
+  mc.api = async (path, opts = {}) => {
+    const r = await apiRaw(path, opts);
+    if (curId && (opts.body || /PATCH|PUT|DELETE|POST/.test(opts.method || '')) && !/\/review$|\/approvals|\/search/.test(path))
+      refreshState().catch(() => {});
+    return r;
+  };
+
   /* ---------- review & publishing, and the audit trail ---------- */
   function showReview(c) {
     $('#revCard').classList.remove('hidden');
     $('#revBadge').innerHTML = revBadge(c);
     $('#revActions').innerHTML = (c.review_actions || []).map((a) => `<button class="btn sm ${ACT[a][2]}" data-act="${a}">${ui.icon(ACT[a][1], 'sm')} ${ACT[a][0]}</button>`).join('');
-    $('#revNote').innerHTML = c.review_status === 'PUBLISHED' ? 'Children it is assigned to learn from it with Mab Cat.'
+    $('#revNote').innerHTML = c.review_status === 'PUBLISHED' ? 'Children it is assigned to learn from it with Mab Cat. You can still edit its topics and lesson plans; then press <b>Republish</b>.'
+        + (c.edits_since_publish ? `<div class="notice warn" style="margin-top:6px">${ui.icon('edit')}<div><b>Edited since it was published (${c.edits_since_publish} change${c.edits_since_publish > 1 ? 's' : ''}).</b>
+          Republish to check it again, refresh the curriculum search and update the robots teaching it.</div></div>` : '')
       : c.review_status === 'APPROVED' ? 'Checked. Publish it to assign it to children — until then Mab Cat does not teach it.'
       : c.review_status === 'NEEDS_REVIEW' ? 'Check the structure and the lessons below (correct, add, move or delete topics), then approve it.'
       : 'Mab Cat is still reading the files.';
@@ -491,8 +515,9 @@
       note = await new Promise((res) => { $('#rv-go', m.el).onclick = () => { const v = $('#rv-note', m.el).value.trim(); if (v) { m.close(); res(v); } }; });
     } else if (action === 'unpublish' && !await ui.confirmDialog({ title: 'Unpublish?', message: 'Mab Cat stops teaching it to the children it is assigned to. Their progress is kept.', confirmText: 'Unpublish', danger: true })) return;
     const c = await mc.api(`/curricula/${curId}/review`, { body: { action, note } });
-    ui.toast({ approve: 'Approved', publish: 'Published — Mab Cat can teach it now', request_changes: 'Sent back for review', unpublish: 'Unpublished' }[action]);
-    showReview(c); loadList(); loadDash().catch(() => {}); loadReport().catch(() => {}); loadApprovals().catch(() => {});
+    ui.toast({ approve: 'Approved', publish: 'Published — Mab Cat can teach it now', request_changes: 'Sent back for review', unpublish: 'Unpublished',
+      republish: 'Republished — Mab Cat teaches the edited version' }[action]);
+    showReview(c); showState(c); loadList(); loadDash().catch(() => {}); loadReport().catch(() => {}); loadApprovals().catch(() => {});
   }
 
   /* ---------- chapter explorer: correct, add, move and delete topics ---------- */
@@ -802,13 +827,12 @@
   async function loadApprovals() {
     if (!$('#apprCard')) return;
     const a = await mc.api('/approvals');
-    $('#apprCard').classList.toggle('hidden', !a.counts.total);
-    $('#apprSub').textContent = a.counts.total ? `${a.counts.total} item(s)` : '';
+    $('#apprSub').textContent = a.counts.total ? `${a.counts.total} item(s)` : 'nothing waiting';
     $('#apprStats').innerHTML = Object.entries(APPR).map(([k, [l, d]]) => `<div class="card stat"><div><div class="val">${a.counts[k]}</div><div class="lbl">${l} <span class="subtle">· ${d}</span></div></div></div>`).join('');
   }
   async function approveAll() {
     const scopes = [['', 'All curricula']];
-    const open = curId && $('#curTitle').textContent;
+    const open = curId && (($('#dbTitle') || {}).textContent || 'this curriculum');
     if (open) scopes.push([curId, `Only "${open}"`]);
     const m = ui.modal({ title: 'Approve all', wide: true, body: `<div class="stack">
       <div class="field"><label for="aa-scope">What</label><select id="aa-scope">${scopes.map(([v, l]) => `<option value="${v}" ${v === (open ? curId : '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
@@ -838,13 +862,39 @@
       const kinds = [...m.el.querySelectorAll('[data-kind]:checked')].map((c) => c.dataset.kind);
       const r = await mc.api('/approvals/approve-all', { body: { curriculum_id: $('#aa-scope', m.el).value || null, kinds,
         publish: $('#aa-publish', m.el).checked, note: $('#aa-note', m.el).value } });
-      const d = r.approved;
-      ui.toast(`Approved: ${d.curricula} curricula${d.published ? ` (${d.published} published)` : ''}, ${d.plans} lesson plans, ${d.materials} videos` +
-        (r.skipped.length ? ` · ${r.skipped.length} skipped: ${r.skipped.map((x) => `${x.title} (${x.why})`).join(', ')}` : ''), r.skipped.length ? 'warn' : undefined);
-      m.close(); loadApprovals(); loadList(); if (curId) openCur(curId);
+      m.close(); showResult('Approved', r); loadApprovals(); loadList(); if (curId) openCur(curId);
     }, e.currentTarget, 'Approving…');
   }
-  if ($('#apprAll')) { $('#apprAll').onclick = () => mc.guard(approveAll); loadApprovals().catch(() => {}); }
+  function showResult(title, r) {
+    const d = r.approved;
+    ui.modal({ title, body: `<div class="stack">
+      ${r.prepared !== undefined ? `<p><b>${r.prepared}</b> lesson plan(s) prepared</p>` : ''}
+      <p>Approved: <b>${d.curricula}</b> curricula (${d.published} published), <b>${d.plans}</b> lesson plans, <b>${d.materials}</b> videos</p>
+      ${r.skipped.length ? `<div class="notice warn">${ui.icon('alert')}<div><b>Not done (${r.skipped.length})</b><ul>${r.skipped.map((x) =>
+        `<li>${esc(x.title)}: ${esc(x.why)}</li>`).join('')}</ul></div></div>` : '<p class="subtle">Nothing was skipped.</p>'}</div>`,
+      footer: '<button class="btn primary" data-x>OK</button>' });
+  }
+  async function prepareAll() {
+    const open = curId && (($('#dbTitle') || {}).textContent || 'this curriculum');
+    const m = ui.modal({ title: 'Prepare & approve all (testing)', body: `<div class="stack">
+      <p class="subtle">Writes a lesson plan for every lesson that has none, then approves the plans and approves and publishes the curricula.
+        A curriculum with errors in its extraction report is still not published: you will see why.</p>
+      <div class="field"><label for="pa-scope">What</label><select id="pa-scope"><option value="">All curricula</option>${open ? `<option value="${esc(curId)}" selected>Only "${esc(open)}"</option>` : ''}</select></div>
+      <label class="check"><input type="checkbox" id="pa-llm"> <span><b>Write the plans with the language model</b><br><span class="subtle">Slower. Unticked: quick plans from the book's own text</span></span></label>
+      <label class="check"><input type="checkbox" id="pa-publish" checked> <span><b>Also publish the curricula</b></span></label></div>`,
+      footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="pa-go">Prepare &amp; approve</button>' });
+    $('#pa-go', m.el).onclick = (e) => mc.guard(async () => {
+      const r = await mc.api('/approvals/prepare-all', { body: { curriculum_id: $('#pa-scope', m.el).value || null,
+        use_llm: $('#pa-llm', m.el).checked, publish: $('#pa-publish', m.el).checked } });
+      m.close(); showResult('Prepared and approved', r); loadApprovals(); loadList(); if (curId) openCur(curId);
+    }, e.currentTarget, 'Preparing…');
+  }
+  if ($('#apprAll')) {
+    $('#apprAll').onclick = () => mc.guard(approveAll);
+    $('#prepAll').onclick = () => mc.guard(prepareAll);
+    loadApprovals().catch(() => {});
+    setInterval(() => { if (!document.hidden) loadApprovals().catch(() => {}); }, 15000);  // new uploads finish reading
+  }
   loadList().catch((e) => ui.toast(e.message, 'bad'));
 })();
 </script>{% endblock %}

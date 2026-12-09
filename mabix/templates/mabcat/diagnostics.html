@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Real-time diagnostics{% endblock %}
+{% block crumb %}MabCat Robotic AI{% endblock %}
+{% block content %}
+<style>
+  .dg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:14px}
+  .dg-grid .card{padding:12px}.dg-grid .v{font-size:22px;font-weight:700}.dg-grid .s{font-size:12px;color:var(--muted,#6b7280)}
+  .dg-ok{color:#15803d}.dg-warn{color:#b45309}.dg-bad{color:#b91c1c}
+</style>
+<div class="page-head"><div><p class="muted">How fast Mab Cat answers, per step of each turn: speech-to-text, first words on screen,
+  first sound, the whole turn; how fast she stops when interrupted; curriculum search time. Median (p50) and slow cases (p95).
+  No child's words or names are kept here. Numbers start when the server starts.</p></div>
+  <div class="actions"><label class="check"><input type="checkbox" id="auto" checked> <span>Refresh every 5 s</span></label>
+  <button class="btn" id="reload">{{ icon('refresh', 'sm') }} Refresh</button></div></div>
+<h3>Live</h3><div class="dg-grid" id="live"></div>
+<h3>Speed (ms)</h3><div class="dg-grid" id="stages"></div>
+<div class="card"><div class="card-head"><h2>Recent turns</h2><span class="subtle" id="counters"></span></div>
+  <div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>Turn</th><th>Kind</th><th>Input</th><th>STT</th><th>First text</th><th>First sound</th><th>Total</th></tr></thead>
+  <tbody id="turns"></tbody></table></div></div>
+<div class="card" style="margin-top:14px"><div class="card-head"><h2>Recent interruptions</h2></div>
+  <div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>How</th><th>Stopped in</th><th>Session</th></tr></thead><tbody id="barge"></tbody></table></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  // targets for a natural conversation; slower is shown amber, much slower red
+  const TARGET = { stt_ms: 800, first_text_ms: 1200, first_audio_ms: 1500, total_ms: 6000, barge_in_ms: 300, retrieval_ms: 300 };
+  const LABEL = { stt_ms: 'Speech → text', first_text_ms: 'First words on screen', first_audio_ms: 'First sound',
+    total_ms: 'Whole turn', barge_in_ms: 'Stops when interrupted', retrieval_ms: 'Curriculum search' };
+  const cls = (k, v) => v == null ? '' : v <= TARGET[k] ? 'dg-ok' : v <= TARGET[k] * 2 ? 'dg-warn' : 'dg-bad';
+  const ms = (k, v) => v == null ? '—' : `<span class="${cls(k, v)}">${v}</span>`;
+  const when = (t) => new Date(t * 1000).toLocaleTimeString();
+  function tile(k, st) {
+    return `<div class="card"><div class="s">${esc(LABEL[k])}</div><div class="v">${st.n ? ms(k, st.p50) : '—'}</div>
+      <div class="s">${st.n ? `p95 ${ms(k, st.p95)} · max ${st.max} · ${st.n} turns` : 'no data yet'} · target ≤ ${TARGET[k]}</div></div>`;
+  }
+  async function load() {
+    try {
+      const d = await mc.api('/diagnostics/realtime?limit=100');
+      const L = d.live;
+      $('#live').innerHTML = [['Robots connected', L.robots], ['Connections', L.connections], ['Teaching sessions', L.teaching_sessions],
+        ['Voice pipelines', L.voice_pipelines]].map(([l, v]) => `<div class="card"><div class="s">${l}</div><div class="v">${v}</div></div>`).join('');
+      $('#stages').innerHTML = Object.entries(d.stages).map(([k, st]) => tile(k, st)).join('') + tile('barge_in_ms', d.barge_in_ms) + tile('retrieval_ms', d.retrieval_ms);
+      const c = d.counters;
+      $('#counters').textContent = `${c.turns} turns · ${c.messages_out} messages sent · ${c.duplicates_ignored} duplicates ignored`;
+      $('#turns').innerHTML = d.recent_turns.map((t) => `<tr><td>${esc(when(t.at))}</td><td><code>${esc(t.turn_id)}</code></td><td>${esc(t.kind)}</td><td>${esc(t.input)}</td>
+        <td>${ms('stt_ms', t.marks.stt_ms)}</td><td>${ms('first_text_ms', t.marks.first_text_ms)}</td><td>${ms('first_audio_ms', t.marks.first_audio_ms)}</td>
+        <td>${ms('total_ms', t.marks.total_ms)}</td></tr>`).join('') || '<tr><td colspan="8" class="subtle">No turns yet: talk to Mab Cat or type in the teaching console.</td></tr>';
+      $('#barge').innerHTML = d.recent_barge_ins.map((b) => `<tr><td>${esc(when(b.at))}</td><td>${esc(b.reason)}</td><td>${ms('barge_in_ms', b.ms)} ms</td>
+        <td><code>${esc(b.session_id || '')}</code></td></tr>`).join('') || '<tr><td colspan="4" class="subtle">No interruptions yet.</td></tr>';
+    } catch (e) { ui.toast(e.message, 'bad'); }
+  }
+  $('#reload').onclick = load;
+  setInterval(() => { if ($('#auto').checked && !document.hidden) load(); }, 5000);
+  load();
+})();
+</script>{% endblock %}

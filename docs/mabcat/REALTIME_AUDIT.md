@@ -27,6 +27,8 @@ Rule followed: keep what works, fix only real gaps, keep the robot firmware comp
 | No diagnostics view | `GET /api/v1/diagnostics/realtime` (developer, admin): stage latencies, barge-in, curriculum search time (from `rag_retrieval_logs`), live robots/sessions/pipelines, counters; no child's words or names | `api/websocket.py` | `test_diagnostics_endpoint_is_for_developers_and_admins` |
 | Teaching decisions and retrieval not auditable | Teaching events, decision log, retrieval log | LEARNING_HISTORY.md | `test_history.py` |
 
+Dashboard page: **MabCat Robotic AI → Real-time diagnostics** (`/diagnostics`, admin), refreshes every 5 s.
+
 ## 3. Envelope mapping to the spec
 
 | Spec field | Our field |
@@ -49,4 +51,3 @@ Rule followed: keep what works, fix only real gaps, keep the robot firmware comp
 - **Speculative STT / partial-transcript replies**: not built (correctness first: answers are marked on the final words).
 - **Firmware use of `turn_id`** to drop late replies of an old turn: not built; the firmware already drops stale
   audio by `stream_id`.
-- **A diagnostics page** in the dashboard: the endpoint exists, the page does not yet.

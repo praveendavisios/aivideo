@@ -261,16 +261,16 @@ def review_curriculum(cid: str, body: ReviewAction, db: Session = Depends(get_db
     change it (its owner, a teacher of its center, an admin)."""
     c = get_curriculum(db, user, cid, write=True)
     _not_busy(c)
-    if body.action in ("approve", "publish"):
+    if body.action in ("approve", "publish", "republish"):
         blocking = publish_errors(db, c)
         if blocking:
             raise HTTPException(409, {"message": f"{len(blocking)} problem(s) in the extraction report must be fixed "
                                                  f"first: " + "; ".join(blocking[:5]), "errors": blocking})
     review.act(db, c, body.action, user, body.note)
     db.commit()
-    if body.action == "unpublish":  # robots teaching it stop offering it
+    if body.action in ("unpublish", "republish"):  # robots teaching it stop offering it / fetch the new lessons
         for sid in db.scalars(select(Assignment.student_id).where(Assignment.curriculum_id == c.id)):
-            _changed(sid, c.id, "unpublished")
+            _changed(sid, c.id, body.action + "ed")
     return _cur_out(c)
 
 
@@ -711,10 +711,19 @@ def approve_all(body: ApproveAll, db: Session = Depends(get_db), user=Depends(re
     bad = set(body.kinds) - {"curricula", "plans", "materials"}
     if bad or not body.kinds:
         raise HTTPException(400, "kinds: curricula, plans, materials")
-    curs, plans, mats = _waiting(db, body.curriculum_id)
+    curs, plans, mats = _waiting(db, body.curriculum_id)  # plans first: approving them is not an edit after publishing
     done = {"curricula": 0, "published": 0, "plans": 0, "materials": 0}
     skipped = []
     note = body.note.strip()[:500]
+    if "plans" in body.kinds:
+        nodes = {n.id: n for n in db.scalars(select(CurriculumNode).where(
+            CurriculumNode.id.in_({p.node_id for p in plans} or {""})))}
+        for p in plans:
+            n = nodes.get(p.node_id)
+            p.status = "approved"
+            audit(db, user.id, "curriculum.plan.approve", n.curriculum_id if n else None, node=p.node_id,
+                  title=n.title if n else "", plan=p.id, bulk=True)
+            done["plans"] += 1
     if "curricula" in body.kinds:
         for c in curs:
             if service.busy(c.id) or any(d.status == "processing" for d in c.documents):
@@ -731,15 +740,6 @@ def approve_all(body: ApproveAll, db: Session = Depends(get_db), user=Depends(re
             if body.publish:
                 review.act(db, c, "publish", user, note)
                 done["published"] += 1
-    if "plans" in body.kinds:
-        nodes = {n.id: n for n in db.scalars(select(CurriculumNode).where(
-            CurriculumNode.id.in_({p.node_id for p in plans} or {""})))}
-        for p in plans:
-            n = nodes.get(p.node_id)
-            p.status = "approved"
-            audit(db, user.id, "curriculum.plan.approve", n.curriculum_id if n else None, node=p.node_id,
-                  title=n.title if n else "", plan=p.id, bulk=True)
-            done["plans"] += 1
     if "materials" in body.kinds:
         for m in mats:
             materials.refresh_video_status(m)
@@ -755,6 +755,44 @@ def approve_all(body: ApproveAll, db: Session = Depends(get_db), user=Depends(re
           kinds=body.kinds, publish=body.publish)
     db.commit()
     return {"approved": done, "skipped": skipped}
+
+
+class PrepareAll(BaseModel):
+    curriculum_id: str | None = None   # only this curriculum; none: every curriculum that is read
+    use_llm: bool = False              # False: quick plans from the book's own text (no language model)
+    publish: bool = True
+    note: str = ""
+
+
+@router.post("/approvals/prepare-all", tags=["approvals"])
+def prepare_all(body: PrepareAll, db: Session = Depends(get_db), user=Depends(require("admin"))):
+    """Admin, for testing: write a lesson plan for every lesson that has none, then approve everything waiting
+    (curricula approved and published, plans, ready videos) as POST /approvals/approve-all does. A curriculum
+    whose extraction report has errors is still not published: it is listed under `skipped` with the reason."""
+    q = select(Curriculum).where(Curriculum.status == "ready")
+    curs = db.scalars(q.where(Curriculum.id == body.curriculum_id) if body.curriculum_id else q).all()
+    if body.curriculum_id and not curs:
+        raise HTTPException(404, "Curriculum not found or not read yet")
+    prepared, skipped = 0, []
+    for c in curs:
+        if service.busy(c.id):
+            skipped.append({"kind": "curriculum", "id": c.id, "title": c.title, "why": "being read right now"})
+            continue
+        have = set(db.scalars(select(LessonPlan.node_id).join(CurriculumNode, CurriculumNode.id == LessonPlan.node_id)
+                              .where(CurriculumNode.curriculum_id == c.id)))
+        for n in service.leaf_nodes_in_order(db, c.id):
+            if n.id in have:
+                continue
+            content, gen, persona = lesson_planner.generate(db, n, None, c.grade, c.language, c.subject,
+                                                            use_llm=body.use_llm)
+            db.add(LessonPlan(node_id=n.id, persona=persona, content=content, generator=gen))
+            prepared += 1
+        db.flush()
+    audit(db, user.id, "approvals.prepare_all", body.curriculum_id, prepared=prepared, use_llm=body.use_llm)
+    db.flush()
+    out = approve_all(ApproveAll(curriculum_id=body.curriculum_id, publish=body.publish,
+                                 note=body.note or "prepared and approved in one go (testing)"), db, user)
+    return {"prepared": prepared, "approved": out["approved"], "skipped": skipped + out["skipped"]}
 
 
 @router.post("/nodes/{node_id}/materials", tags=["materials"])

@@ -8,6 +8,7 @@ The first three follow the reading of the files (service._process / ingest_docum
     publish          APPROVED     -> PUBLISHED        (now it can be assigned and taught)
     request_changes  NEEDS_REVIEW | APPROVED -> NEEDS_REVIEW   (with a note: what to fix)
     unpublish        PUBLISHED    -> APPROVED          (no longer assigned or taught; progress is kept)
+    republish        PUBLISHED    -> PUBLISHED         (after editing: checked again, search refreshed, robots told)
 
 Curricula made before this existed have no review status: they count as PUBLISHED (grandfathered), so nothing
 a child is learning stops. Reading a published curriculum again (a new file, a new edition) keeps it published —
@@ -29,6 +30,7 @@ ACTIONS = {  # action: (from states, to state)
     "publish": ((APPROVED,), PUBLISHED),
     "request_changes": ((NEEDS_REVIEW, APPROVED), NEEDS_REVIEW),
     "unpublish": ((PUBLISHED,), APPROVED),
+    "republish": ((PUBLISHED,), PUBLISHED),  # after edits to a published curriculum: checked again, search refreshed
 }
 
 
@@ -82,7 +84,10 @@ def act(db, cur, action, user, note=""):
     from . import pipeline_log, rag
     rag.set_approval(db, cur)  # the chunks' approval_status, and children's retrieval sees only published ones
     who = getattr(user, "email", user.id)
-    if dst == PUBLISHED:
+    if action == "republish":
+        rag.invalidate(cur.id)
+        pipeline_log.append(db, cur, "published", "done", f"republished by {who}" + (f": {cur.review_note}" if cur.review_note else ""))
+    elif dst == PUBLISHED:
         pipeline_log.append(db, cur, "published", "done", f"published by {who}")
     elif dst == APPROVED:
         pipeline_log.append(db, cur, "awaiting_approval", "done", f"approved by {who}" + (" (unpublished)" if now == PUBLISHED else ""))
@@ -91,8 +96,22 @@ def act(db, cur, action, user, note=""):
     return dst
 
 
+def edits_since_publish(cur):
+    """How many changes (topics, plans, files, settings) were made after it was last published or republished."""
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import object_session
+    from ..models import AuditLog
+    db = object_session(cur)
+    if db is None or state(cur) != PUBLISHED or not cur.published_at:
+        return 0
+    return db.scalar(select(func.count(AuditLog.id)).where(
+        AuditLog.target == cur.id, AuditLog.created_at > cur.published_at, AuditLog.action.like("curriculum.%"),
+        AuditLog.action.not_like("curriculum.review.%"))) or 0
+
+
 def out(cur):
     """The review fields for the API."""
     return {"review_status": state(cur), "review_note": cur.review_note, "reviewed_by": cur.reviewed_by,
+            "edits_since_publish": edits_since_publish(cur),
             "reviewed_at": cur.reviewed_at, "published_at": cur.published_at, "teachable": teachable(cur),
             "review_actions": [a for a, (src, _) in ACTIONS.items() if state(cur) in src] if cur.status == "ready" else []}

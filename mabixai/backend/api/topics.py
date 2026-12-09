@@ -146,7 +146,7 @@ def curriculum_dashboard(cid: str, student_id: str | None = None, db: Session = 
     done_all = sum(ch["progress"]["done"] for ch in out)
     return {"curriculum": {k: v for k, v in _cur_out(c).items() if k in (
                 "id", "title", "grade", "subject", "language", "board", "status", "review_status", "version",
-                "busy")},
+                "busy", "edits_since_publish", "review_actions")},
             "totals": {"chapters": len(out), "topics": total},
             "progress": {"scope": "student" if student_id else "students", "students": len(kids),
                          "percent": round(100 * done_all / total) if total and kids else 0,

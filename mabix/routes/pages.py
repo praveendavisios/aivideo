@@ -68,6 +68,12 @@ def mc_learning():
     return _mabcat_page("mabcat/learning.html", "mc-learning")
 
 
+@bp.route("/diagnostics")
+@auth.role_required("admin")
+def mc_diagnostics():
+    return _mabcat_page("mabcat/diagnostics.html", "mc-diagnostics")
+
+
 @bp.route("/classes")
 @auth.role_required("teacher")
 def mc_classes():

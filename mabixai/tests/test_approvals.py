@@ -63,3 +63,45 @@ def test_approve_all_approves_publishes_and_says_what_it_skipped(client, home, t
     with session_scope() as db:
         db.query(Material).filter(Material.id.in_([ready, busy])).delete()
         db.query(LessonPlan).filter(LessonPlan.id == plan).delete()
+
+
+def test_prepare_all_writes_missing_plans_then_approves_and_publishes(client, home, tmp_path):
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import AuditLog, CurriculumNode, LessonPlan
+    admin = home["admin"]
+    assert client.post("/api/v1/approvals/prepare-all", headers=home["parent"], json={}).status_code == 403
+    cur = upload(client, admin, "Stems (prepare all)", fixtures.make_docx(str(tmp_path / "stem.docx")), review=False)
+    r = client.post("/api/v1/approvals/prepare-all", headers=admin, json={"curriculum_id": cur["id"]})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["prepared"] >= 1 and got["approved"]["published"] == 1 and got["approved"]["plans"] == got["prepared"]
+    assert client.get(f"/api/v1/curricula/{cur['id']}", headers=admin).json()["review_status"] == "PUBLISHED"
+    with session_scope() as db:
+        ids = [n.id for n in db.query(CurriculumNode).filter(CurriculumNode.curriculum_id == cur["id"])]
+        plans = db.query(LessonPlan).filter(LessonPlan.node_id.in_(ids)).all()
+        assert plans and all(p.status == "approved" and p.generator == "offline" for p in plans)
+        assert db.query(AuditLog).filter(AuditLog.action == "approvals.prepare_all").count() == 1
+    again = client.post("/api/v1/approvals/prepare-all", headers=admin, json={"curriculum_id": cur["id"]}).json()
+    assert again["prepared"] == 0  # every lesson has a plan now
+    assert client.post("/api/v1/approvals/prepare-all", headers=admin, json={"curriculum_id": "nope"}).status_code == 404
+
+
+def test_edit_a_published_curriculum_then_republish(client, home, tmp_path):
+    admin = home["admin"]
+    cur = upload(client, admin, "Seeds (republish)", fixtures.make_docx(str(tmp_path / "seed.docx")), review=False)
+    client.post("/api/v1/approvals/prepare-all", headers=admin, json={"curriculum_id": cur["id"]})
+    c = client.get(f"/api/v1/curricula/{cur['id']}", headers=admin).json()
+    assert c["review_status"] == "PUBLISHED" and c["edits_since_publish"] == 0 and "republish" in c["review_actions"]
+    node = next(n for n in c["tree"] if n.get("children")) if c.get("tree") else None
+    nid = (node["children"][0] if node else c["tree"][0])["id"]
+    r = client.patch(f"/api/v1/nodes/{nid}", headers=admin, json={"title": "Seeds and how they grow"})
+    assert r.status_code == 200, r.text
+    c = client.get(f"/api/v1/curricula/{cur['id']}", headers=admin).json()
+    assert c["review_status"] == "PUBLISHED" and c["edits_since_publish"] >= 1  # still taught while being edited
+    r = client.post(f"/api/v1/curricula/{cur['id']}/review", headers=admin, json={"action": "republish", "note": "renamed"})
+    assert r.status_code == 200, r.text
+    assert r.json()["review_status"] == "PUBLISHED" and r.json()["edits_since_publish"] == 0
+    rep = client.get(f"/api/v1/curricula/{cur['id']}/report", headers=admin).json()
+    assert any(e["stage"] == "published" and "republished" in e["message"] for e in rep["log"])
+    audit = client.get(f"/api/v1/curricula/{cur['id']}/audit", headers=admin).json()
+    assert any(a["action"] == "curriculum.review.republish" for a in audit)
