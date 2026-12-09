@@ -307,7 +307,19 @@ def list_curricula(db: Session = Depends(get_db), user=Depends(current_user)):
 @router.get("/curricula/{cid}", tags=["curriculum"])
 def curriculum_detail(cid: str, db: Session = Depends(get_db), user=Depends(current_user)):
     c = get_curriculum(db, user, cid)
-    return _cur_out(c) | {"tree": service.node_tree(db, cid)}
+    tree = service.node_tree(db, cid)
+    ids = select(CurriculumNode.id).where(CurriculumNode.curriculum_id == cid)
+    plans = {}  # each lesson's plan: approved beats draft
+    for nid, st in db.execute(select(LessonPlan.node_id, LessonPlan.status).where(LessonPlan.node_id.in_(ids))):
+        if plans.get(nid) != "approved":
+            plans[nid] = st
+
+    def mark(nodes):
+        for n in nodes:
+            n["plan"] = plans.get(n["id"])  # "approved" | "draft" | None
+            mark(n["children"])
+    mark(tree)
+    return _cur_out(c) | {"tree": tree}
 
 
 @router.delete("/curricula/{cid}", tags=["curriculum"])

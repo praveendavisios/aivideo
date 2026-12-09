@@ -11,6 +11,9 @@ from .. import languages
 
 P = {
     "en": {
+        "smaller_start": "That's okay! Let's go slowly, one small piece at a time.",
+        "smaller_ask": "Now, let's try:",
+        "smaller_ready": "Shall we go on?",
         "on_board": "On the board: {x}.",
         "key_point": "Remember: {x}",
         "well_tried": "Good trying! Let's go on.",
@@ -157,6 +160,9 @@ P = {
         "said_back_try": "Good effort! We'll practise this one again soon.",
     },
     "ml": {
+        "smaller_start": "സാരമില്ല! നമുക്ക് പതുക്കെ, ഓരോ ചെറിയ ഭാഗമായി നോക്കാം.",
+        "smaller_ask": "ഇനി നോക്കാം:",
+        "smaller_ready": "നമുക്ക് മുന്നോട്ട് പോകാമോ?",
         "on_board": "ബോർഡിൽ: {x}.",
         "key_point": "ഓർക്കുക: {x}",
         "well_tried": "നല്ല ശ്രമം! നമുക്ക് മുന്നോട്ട് പോകാം.",
@@ -301,6 +307,9 @@ P = {
         "said_back_try": "നല്ല ശ്രമം! ഇത് നമുക്ക് വീണ്ടും പരിശീലിക്കാം.",
     },
     "hi": {
+        "smaller_start": "कोई बात नहीं! चलो धीरे-धीरे, एक-एक छोटा हिस्सा समझते हैं।",
+        "smaller_ask": "अब कोशिश करते हैं:",
+        "smaller_ready": "क्या हम आगे चलें?",
         "on_board": "बोर्ड पर: {x}।",
         "key_point": "याद रखो: {x}",
         "well_tried": "अच्छी कोशिश! चलो आगे बढ़ें।",
@@ -446,6 +455,9 @@ P = {
         "said_back_try": "अच्छी कोशिश! इसे हम फिर से अभ्यास करेंगे।",
     },
     "ta": {
+        "smaller_start": "பரவாயில்லை! மெதுவாக, ஒவ்வொரு சிறிய பகுதியாகப் பார்க்கலாம்.",
+        "smaller_ask": "இப்போது முயற்சி செய்யலாம்:",
+        "smaller_ready": "தொடரலாமா?",
         "on_board": "பலகையில்: {x}.",
         "key_point": "நினைவில் வை: {x}",
         "well_tried": "நல்ல முயற்சி! தொடரலாம்.",
@@ -590,6 +602,9 @@ P = {
         "said_back_try": "நல்ல முயற்சி! இதை மீண்டும் பயிற்சி செய்வோம்.",
     },
     "kn": {
+        "smaller_start": "ಪರವಾಗಿಲ್ಲ! ನಿಧಾನವಾಗಿ, ಒಂದೊಂದೇ ಸಣ್ಣ ಭಾಗವಾಗಿ ನೋಡೋಣ.",
+        "smaller_ask": "ಈಗ ಪ್ರಯತ್ನಿಸೋಣ:",
+        "smaller_ready": "ಮುಂದೆ ಹೋಗೋಣವೇ?",
         "on_board": "ಬೋರ್ಡ್‌ನಲ್ಲಿ: {x}.",
         "key_point": "ನೆನಪಿಡು: {x}",
         "well_tried": "ಒಳ್ಳೆಯ ಪ್ರಯತ್ನ! ಮುಂದೆ ಹೋಗೋಣ.",
@@ -734,6 +749,9 @@ P = {
         "said_back_try": "ಒಳ್ಳೆಯ ಪ್ರಯತ್ನ! ಇದನ್ನು ಮತ್ತೆ ಅಭ್ಯಾಸ ಮಾಡೋಣ.",
     },
     "te": {
+        "smaller_start": "పర్వాలేదు! నెమ్మదిగా, ఒక్కో చిన్న భాగంగా చూద్దాం.",
+        "smaller_ask": "ఇప్పుడు ప్రయత్నిద్దాం:",
+        "smaller_ready": "ముందుకు వెళ్దామా?",
         "on_board": "బోర్డు మీద: {x}.",
         "key_point": "గుర్తుంచుకో: {x}",
         "well_tried": "మంచి ప్రయత్నం! ముందుకు వెళ్దాం.",

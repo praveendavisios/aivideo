@@ -562,14 +562,21 @@ class ConversationOrchestrator:
         self.say(self._p("nothing_to_resume"), "thinking")
         return self._done()
 
+    def _helpless(self, text):
+        """ "Can you help me, I have no idea" (not "give me a hint"): smaller pieces / a small example at once."""
+        from ..teaching.teacher import DONT_KNOW
+        return bool(DONT_KNOW.search(text)) and not re.search(r"\b(hint|clue)\b", text, re.I)
+
     def _i_request_hint(self, text, language, meta, it, ctx):
         if self._in_lesson() and self.st.get("phase") == "awaiting_answer":
+            if self._helpless(text):  # the question's own help, from a small worked example
+                return self._pass(text, language, meta)
             self._log_student(text, language, meta, "request_hint")
             self.e.give_hint()
             return self._done()
         if self._in_lesson():
             self._log_student(text, language, meta, "request_hint")
-            self.e.explain_step_again()
+            self.e.smaller_steps() if self.st.get("steps") else self.e.explain_step_again()
             return self._done()
         return self._pass(text, language, meta)
 
@@ -578,6 +585,8 @@ class ConversationOrchestrator:
             self._log_student(text, language, meta, "request_explanation")
             if self.st.get("phase") == "awaiting_answer":
                 self.e.explain_question_again()
+            elif self.st.get("steps"):
+                self.e.smaller_steps()
             else:
                 self.e.explain_step_again()
             return self._done()

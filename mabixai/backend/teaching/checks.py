@@ -101,6 +101,54 @@ def _like(op, a, b):
     return (op, a, b + 1)
 
 
+_REL = {"that", "which", "who", "because"}           # a new piece starts here (not after "through", "of" ...)
+_AFTER_COMMA = {"and", "but", "so", "when", "while", "where", "then"}  # ... or here, after a comma
+_PREP = {"through", "in", "of", "on", "by", "with", "from", "to", "at", "for", "into", "about", "under", "over"}
+_LEAD = re.compile(r"^(that|which|who)\s+", re.I)
+
+
+def _cut(sent):
+    words, parts, cur = sent.split(), [], []
+    for w in words:
+        lw = re.sub(r"\W", "", w.lower())
+        prev = cur[-1] if cur else ""
+        if cur and len(cur) >= 3 and ((lw in _REL and re.sub(r"\W", "", prev.lower()) not in _PREP)
+                                      or (lw in _AFTER_COMMA and prev.endswith(","))):
+            parts.append(" ".join(cur).rstrip(","))
+            cur = []
+        cur.append(w)
+    if cur:
+        parts.append(" ".join(cur))
+    return parts
+
+
+def pieces(lines, most=6, size=9):
+    """The step's own sentences cut into small pieces (a few words each) to explain one at a time: a sentence
+    longer than `size` words is cut at commas and joining words ("that", "which", "because", "and" ...). A piece
+    starting with "that/which/who" starts with "It" instead. Nothing is added: only the lesson's words."""
+    out = []
+    for line in lines or []:
+        for sent in re.split(r"(?<=[.!?।])\s+", str(line or "").strip()):
+            sent = sent.strip()
+            if not sent:
+                continue
+            parts = [sent] if len(sent.split()) <= size else _cut(sent)
+            merged = []
+            for part in parts:  # a piece of one or two words joins the one before
+                if merged and len(part.split()) < 3:
+                    merged[-1] = f"{merged[-1]} {part}"
+                else:
+                    merged.append(part)
+            for part in merged:
+                part = re.sub(r"^(and|then)\s+", "", _LEAD.sub("It ", part), flags=re.I).strip(" ,;")
+                part = part[0].upper() + part[1:] if part else part
+                if part and not re.search(r"[.!?।]$", part):
+                    part += "."
+                if part and part not in out:
+                    out.append(part)
+    return out[:most]
+
+
 def _p(lang, key, **kw):
     return phrases.text(lang, key, **kw)
 

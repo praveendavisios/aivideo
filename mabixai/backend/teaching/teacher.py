@@ -43,7 +43,14 @@ _DONT_KNOW = re.compile(
     r"|पता\s*नहीं|नहीं\s*पता|मालूम\s*नहीं|नहीं\s*मालूम|नहीं\s*आता|याद\s*नहीं"
     r"|தெரியாது|தெரியல|தெரியவில்லை|ஞாபகம்\s*இல்லை"
     r"|ಗೊತ್ತಿಲ್ಲ|ಗೊತ್ತಾಗ್ತಿಲ್ಲ|ಗೊತ್ತಾಗುತ್ತಿಲ್ಲ|ನೆನಪಿಲ್ಲ"
-    r"|తెలియదు|తెలీదు|తెలియట్లేదు|తెలియడం\s*లేదు|గుర్తులేదు", re.I)
+    r"|తెలియదు|తెలీదు|తెలియట్లేదు|తెలియడం\s*లేదు|గుర్తులేదు"
+    # asking for help / not understanding: the same as "I don't know" -- she explains in smaller pieces at once
+    r"|\b(?:do\s*n[o']?t|did\s*n[o']?t|do\s+not)\s+(?:have\s+)?(?:any\s+)?(?:idea|clue)\b"
+    r"|\bhelp\s+me\b|\bcan\s+(?:you|u)\s+help\b|\bi\s+need\s+help\b|\bplease\s+help\b|\bi'?m\s+stuck\b|\bi\s+am\s+stuck\b"
+    r"|\btoo\s+(?:hard|difficult)\b|\b(?:do\s*n[o']?t|did\s*n[o']?t|do\s+not)\s+(?:understand|get\s+it)\b"
+    r"|\bi'?m\s+confused\b|\bwhat\s+do\s+i\s+(?:do|say)\b"
+    r"|സഹായിക്ക|മനസ്സിലായില്ല|മനസിലായില്ല|मदद\s*करो|मदद\s*कीजिए|समझ\s*नहीं|உதவி\s*செய்|புரியவில்லை|புரியல"
+    r"|ಸಹಾಯ\s*ಮಾಡಿ|ಅರ್ಥವಾಗಲಿಲ್ಲ|సహాయం\s*చేయ|అర్థం\s*కాలేదు", re.I)
 
 
 class _DontKnow:
@@ -53,6 +60,34 @@ class _DontKnow:
 
 
 DONT_KNOW = _DontKnow()
+# a reply that is not an answer at all: a sound, "no", "nothing", a shrug in words
+_NOTHING = re.compile(r"^\W*(?:h+m+|u+m+|u+h+|e+r+m*|a+h+|o+h+|no+|nope|nothing|none|idk|pass|skip|i\s+don'?t|"
+                      r"no\s+answer|not\s+really|i\s+can'?t|\?+|\.+)?\W*$", re.I)
+
+
+def _nothing(text, expected=None):
+    """A non-answer ("hmm", "no", "nothing") -- unless that is the very answer wanted."""
+    t = (text or "").strip()
+    return bool(_NOTHING.match(t)) and re.sub(r"\W", "", t.lower()) != re.sub(r"\W", "", str(expected or "").lower())
+
+
+def means_dont_know(text, question="", use_llm=True):
+    """Does the child's reply MEAN "I don't know" or "help me", however it is said? The usual ways in every
+    launch language (DONT_KNOW), an empty or non-answer reply ("hmm", "no", "nothing"), and -- when a language
+    model is available -- its reading of what the child meant (only for replies the first two did not settle)."""
+    t = (text or "").strip()
+    if DONT_KNOW.search(t) or _NOTHING.match(t):
+        return True
+    if not use_llm or not llm.available() or len(t.split()) > 25:
+        return False
+    try:
+        data = llm.chat_json([{"role": "user", "content":
+            "A child in a lesson was asked: " + json.dumps(question or "", ensure_ascii=False) + "\nThe child said: "
+            + json.dumps(t, ensure_ascii=False) + "\nIs the child trying to answer, or saying they do not know / need "
+            "help / do not understand (in any words or language)? Return JSON {\"meaning\": \"answer\"|\"dont_know\"}"}])
+        return str((data or {}).get("meaning", "")).lower() == "dont_know"
+    except (llm.LLMUnavailable, ValueError, TypeError):
+        return False
 QUESTION_START = re.compile(r"^(what|why|how|when|where|who|which|can you|could you|tell me|explain|is it|are|does|do)\b", re.I)
 PRAISE = ["Great job", "Wonderful", "Well done", "Super", "Excellent thinking"]
 TRY_AGAIN = ["Good try", "Nice effort", "You're close", "Almost there"]
@@ -467,21 +502,24 @@ class TeacherEngine:
             self.say(back, "encouraging", kind="teacher_response", waiting_for_student=True)
             return
         if chk["kind"] == "ready":
-            if DONT_KNOW.search(text):  # unsure: the same step shown and said again, then the same question
-                stages.to(self.state, stages.RE_EXPLAINING, "dont know")
-                self.state["reteach"] = self.state.get("reteach", 0) + 1
-                self._noted("reteach")
-                self.say(self._p("dont_know"), "encouraging", support="reteach")
-                return self._show_step()
+            if DONT_KNOW.search(text):  # unsure / "help me": the step again in smaller pieces, at once
+                return self.smaller_steps()
             if intents.NO.search(text) or re.search(r"\b(wait|not yet|later)\b", text, re.I):
                 self.say(self._p("check_not_ready"), "happy", waiting_for_student=True)
                 return
             return self._advance()
-        if DONT_KNOW.search(text):
+        if DONT_KNOW.search(text) or _nothing(text, chk.get("answer")):
+            if not self.state.get("check_help"):  # first "I don't know" / "help me": smaller pieces, not a clue
+                return self.smaller_steps()
             stages.to(self.state, stages.RE_EXPLAINING, "dont know")
             return self._check_help(self._p("dont_know"), "dont_know")
         stages.to(self.state, stages.EVALUATING_ANSWER, chk["kind"])
         verdict = checks.judge(chk, text)
+        if verdict == "wrong" and means_dont_know(text, chk.get("question")):  # said another way: not a wrong answer
+            stages.to(self.state, stages.RE_EXPLAINING, "dont know (meaning)")
+            if not self.state.get("check_help"):
+                return self.smaller_steps()
+            return self._check_help(self._p("dont_know"), "dont_know")
         node_id = self.state.get("node_id")
         if node_id and chk["kind"] not in ("recall",):
             student_engine.record_attempt(self.db, self.session, self.student, node_id, chk["question"], text,
@@ -1095,7 +1133,10 @@ class TeacherEngine:
             return self._walk_answer(q, text)
         if q.get("fun"):
             return self._fun_answer(q, text)
-        if DONT_KNOW.search(text):
+        dont_know = bool(DONT_KNOW.search(text) or _nothing(text, q.get("expected_answer")))
+        if not dont_know and llm.available() and not evaluate_offline(text, q.get("expected_answer", ""), q["question"])["correct"]:
+            dont_know = means_dont_know(text, q["question"])  # "I have no clue what that is", in any words
+        if dont_know:
             self.state["attempts"] += 1
             if self.state["attempts"] >= len(self.SCAFFOLD):  # a try (score 0): the lesson shows as started, not mastered
                 student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
@@ -1273,6 +1314,44 @@ class TeacherEngine:
             self._noted("explain")
         self._reteach(q, {})
         return self.repeat_question()
+
+    def smaller_steps(self):
+        """The child does not know, asks for help or did not understand: this step at once in smaller pieces --
+        its own sentences cut into a few words each (checks.pieces), written on the board one under the other
+        and said one at a time -- then an easier question (a choice of two when there is one). Only the lesson's
+        own words: nothing is made up."""
+        steps, i = self.state.get("steps") or [], self.state.get("step", 0)
+        if not steps:
+            return self.explain_step_again()
+        st, lang = steps[i], self.state.get("lang", "en")
+        chk = st.get("check") or {}
+        stages.to(self.state, stages.RE_EXPLAINING, "smaller steps")
+        self.state["reteach"] = self.state.get("reteach", 0) + 1
+        self._noted("reteach")
+        bits = checks.pieces(st.get("lines") or [st.get("say") or ""]) or [st.get("say") or ""]
+        if chk.get("kind") == "cloze" and chk.get("choice"):
+            a, b = sorted([chk["answer"].lower(), chk["choice"]], key=lambda w: (len(w), w))
+            ask, level = phrases.text(lang, "check_choice", a=a, b=b), 2  # next help: she says it
+        elif chk.get("kind") == "ready" or not chk:
+            ask, level = self._p("smaller_ready"), 1
+        else:
+            ask, level = chk.get("question") or self._p("smaller_ready"), 1
+        self.state["check_help"] = level
+        node = self._node()
+        msg = lesson_board.show_message(self.session.id, node, steps, i, lang, self.state.get("image"))
+        msg["lines"] = [f"{n}. {b}" for n, b in enumerate(bits, 1)] + ([chk["board"]] if chk.get("board") else [])
+        msg["support"] = "smaller"
+        if chk.get("kind") and chk["kind"] != "recall":
+            opts = self._check_options(chk, steps)
+            if opts:
+                msg.setdefault("check", {})["options"] = opts
+        self.out.append(msg)
+        stages.to(self.state, stages.ASKING_QUESTION, "smaller steps")
+        self.say(f"{self._p('smaller_start')} {' '.join(bits)} {self._p('smaller_ask')} {ask}", "encouraging",
+                 support="smaller", waiting_for_student=True, teach_step=i + 1)
+        self.out.append(expression("listening"))
+        stages.to(self.state, stages.WAITING_FOR_STUDENT, "smaller steps")
+        return self.out
 
     def explain_step_again(self):
         """ "I don't understand" during a step: the step again in simpler words (the model, from the step's

@@ -107,3 +107,21 @@ Tests: `mabixai/tests/test_approved_lesson.py`.
   python -m mabixai.backend.why Asha       # one child
   ```
   It prints each child's curricula (published or not, so taught or not), every lesson with its status and whether it has an approved plan, removed lessons, the next lesson, and any unfinished lesson she would continue first. It changes nothing.
+
+## Structure view
+
+The Structure card on the curriculum page shows:
+- **Subject › Grade** as one header line, with "N chapters · N lessons · N approved";
+- **each chapter as a dropdown**, showing "lessons · approved";
+- inside each chapter, **numbered lessons** (numbered in teaching order across chapters), each with:
+  - its plan status: ✓ Approved, Draft plan or No plan;
+  - its key-word and question counts;
+  - its subtopics, if any.
+
+To work with it:
+- **Expand all / Collapse all** buttons;
+- a chapter stays open or closed across edits;
+- clicking a chapter's or lesson's name opens it on the right; the arrow folds the chapter;
+- ▲ ▼ ＋ ✕ appear when you hover over a row.
+
+`GET /curricula/{id}` adds `plan` ("approved" | "draft" | null) to every node in the tree.

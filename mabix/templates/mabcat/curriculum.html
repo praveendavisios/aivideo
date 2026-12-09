@@ -37,14 +37,44 @@
     <div class="actions"><button class="btn sm" id="reindexBtn" title="Read every file again as a new version — lessons keep their ids, students keep their progress">{{ icon('refresh', 'sm') }} Read again</button></div></div>
   <div class="card-body stack"><div id="verDocs"></div><div class="table-wrap"><table class="table"><thead><tr><th>Version</th><th>Why</th><th>Status</th><th>Lessons</th><th>Chunks</th><th>Retrieval check</th><th>When</th></tr></thead><tbody id="verList"></tbody></table></div></div>
 </section>
-<div class="grid grid-3" style="margin-top:18px">
+<div class="grid cs-layout" style="margin-top:18px">
   <section class="card"><div class="card-head"><h2>Structure</h2><span class="subtle" id="curTitle"></span>
     <div class="actions"><button class="btn sm hidden" id="addChapter" title="Add a chapter the documents missed">{{ icon('plus', 'sm') }} Chapter</button></div></div>
     <div class="card-body" id="tree"><p class="subtle">Choose a curriculum above.</p></div></section>
-  <section class="card span-2"><div class="card-head"><h2 id="nodeTitle">Topic</h2><span id="nodeLevel" class="badge"></span></div>
+  <section class="card"><div class="card-head"><h2 id="nodeTitle">Topic</h2><span id="nodeLevel" class="badge"></span></div>
     <div class="card-body stack" id="node"><p class="subtle">Select a chapter or topic to see what was extracted, prepare the lesson plan and create materials.</p></div></section>
 </div>
 <style>
+  /* structure: subject › grade header, chapters as dropdowns, numbered lessons with their plan status */
+  .cs-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .cs-crumbs{font-weight:650}.cs-crumbs .tn{padding:2px 6px}.cs-crumbs .sep{color:var(--muted);margin:0 2px}
+  .cs-sum{color:var(--muted);font-size:13px;flex:1}
+  .cs-tools button{border:1px solid var(--line);background:none;border-radius:8px;padding:2px 8px;font-size:12px;cursor:pointer;color:var(--muted)}
+  .cs-tools button:hover{color:var(--brand-ink);border-color:var(--brand-ink)}
+  .cs-ch{border:1px solid var(--line);border-radius:12px;margin-bottom:8px;background:var(--panel, transparent)}
+  .cs-ch>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:9px 10px;cursor:pointer;border-radius:12px}
+  .cs-ch>summary::-webkit-details-marker{display:none}
+  .cs-ch>summary:hover{background:var(--brand-soft)}
+  .cs-chev{display:inline-block;transition:transform .15s;color:var(--muted);width:12px}.cs-ch[open]>summary .cs-chev{transform:rotate(90deg)}
+  .cs-ch>summary .tn{font-weight:650;flex:1;min-width:0}
+  .cs-meta{font-size:12px;color:var(--muted);white-space:nowrap}
+  .cs-lessons{list-style:none;margin:0;padding:0 8px 8px 30px}
+  .cs-lessons>li{display:flex;align-items:flex-start;gap:8px;padding:7px 4px;border-top:1px solid var(--line);flex-wrap:wrap}
+  .cs-i{min-width:22px;height:22px;border-radius:50%;background:var(--brand-soft);color:var(--brand-ink);font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+  .cs-t{flex:1;min-width:0}.cs-t .tn{display:inline-block}.cs-f{font-size:12px;color:var(--muted);padding-left:6px}
+  .cs-ch>summary .cs-meta,.cs-b{margin-top:1px}
+  .cs-layout{grid-template-columns:minmax(340px,2fr) 3fr;align-items:start}
+  @media (max-width:1100px){.cs-layout{grid-template-columns:1fr}}
+  .cs-b{font-size:11px;font-weight:650;padding:1px 7px;border-radius:99px;white-space:nowrap;background:rgba(127,127,127,.12);color:var(--muted)}
+  .cs-b.ok{background:#e3f7ea;color:#17703a}.cs-b.dr{background:#fff1d6;color:#9a5b00}
+  .cs-sub{list-style:none;margin:2px 0 0 30px;padding:0;width:100%}.cs-sub li{font-size:13px;display:flex;gap:6px;align-items:center}
+  .cs-sub li::before{content:"•";color:var(--muted)}
+  .cs-ch .tx,.cs-lessons .tx,.cs-sub .tx{display:none;white-space:nowrap}
+  .cs-ch>summary:hover>.tx,.cs-lessons>li:hover>.tx,.cs-sub li:hover>.tx{display:inline}
+  .cs-ch .tx button,.cs-lessons .tx button,.cs-sub .tx button{border:0;background:none;cursor:pointer;padding:0 3px;color:var(--muted);font-size:13px}
+  .cs-ch .tx button:hover,.cs-lessons .tx button:hover,.cs-sub .tx button:hover{color:var(--brand-ink)}
+  #tree .tn{cursor:pointer;border-radius:7px;padding:2px 6px}
+  #tree .tn:hover,#tree .tn.on{background:var(--brand-soft);color:var(--brand-ink)}
   .tree{list-style:none;margin:0;padding-left:14px}.tree li{margin:2px 0}
   .tree .tn{cursor:pointer;padding:3px 7px;border-radius:7px;display:inline-block;font-weight:550}
   .tree .tn:hover,.tree .tn.on{background:var(--brand-soft);color:var(--brand-ink)}
@@ -192,6 +222,44 @@
     }, e.currentTarget, 'Uploading…');
   }
 
+  /* ---------- the structure: Subject › Grade, then each chapter as a dropdown with its numbered lessons ---------- */
+  const ADD = { grade: 'chapter', subject: 'chapter', chapter: 'topic', topic: 'subtopic' };
+  const PLAN = { approved: ['✓ Approved', 'ok', 'Mab Cat teaches this approved plan word for word'],
+    draft: ['Draft plan', 'dr', 'Not approved yet: Mab Cat teaches only the book\'s sentences'],
+    none: ['No plan', '', 'No lesson plan yet: Mab Cat teaches only the book\'s sentences'] };
+  const openCh = new Set(); let openFor = null;
+  const tools = (n, i, sibs) => `<span class="tx">${i > 0 ? `<button data-up="${n.id}" data-pos="${i - 1}" title="Move up">▲</button>` : ''}${i < sibs - 1 ? `<button data-up="${n.id}" data-pos="${i + 1}" title="Move down">▼</button>` : ''}${ADD[n.level] ? `<button data-addin="${n.id}" data-level="${ADD[n.level]}" title="Add a ${ADD[n.level]} inside">＋</button>` : ''}<button data-delnode="${n.id}" data-name="${esc(n.title)}" title="Delete">✕</button></span>`;
+  const csBadge = (n) => { const [l, k, t] = PLAN[n.plan || 'none']; return `<span class="cs-b ${k}" title="${esc(t)}">${l}</span>`; };
+  const facts = (n) => [n.counts.definitions ? `${n.counts.definitions} key word${n.counts.definitions > 1 ? 's' : ''}` : '', n.counts.questions ? `${n.counts.questions} Q` : ''].filter(Boolean).join(' · ');
+  function structure(tree, cid) {
+    const crumbs = [], chapters = [], loose = [];
+    const walk = (nodes) => nodes.forEach((n, i) => {
+      if (n.level === 'subject' || n.level === 'grade') { crumbs.push(n); walk(n.children); }
+      else if (n.level === 'chapter') chapters.push({ n, i, sibs: nodes.length });
+      else loose.push({ n, i, sibs: nodes.length });
+    });
+    walk(tree);
+    if (loose.length) chapters.unshift({ n: { id: '', title: 'Lessons', level: '', children: loose.map((x) => x.n), counts: {} }, i: 0, sibs: 0, loose: true });
+    if (openFor !== cid) { openFor = cid; openCh.clear(); if (chapters[0]) openCh.add(chapters[0].n.id); }
+    const lessons = (ch) => ch.n.children.length ? ch.n.children : [ch.n];  // a chapter with no topics is itself the lesson
+    const all = chapters.flatMap(lessons), ok = all.filter((n) => n.plan === 'approved').length;
+    let num = 0;
+    const head = `<div class="cs-head"><div class="cs-crumbs" style="width:100%">${crumbs.map((n) => `<span class="tn" data-node="${n.id}" title="${esc(n.level)}">${esc(n.title)}</span>`).join('<span class="sep">›</span>') || ''}</div>
+      <div class="cs-sum">${chapters.length} chapter${chapters.length === 1 ? '' : 's'} · ${all.length} lesson${all.length === 1 ? '' : 's'} · ${ok} approved</div>
+      <div class="cs-tools"><button data-expand="1">Expand all</button> <button data-expand="0">Collapse all</button></div></div>`;
+    return head + chapters.map((ch, ci) => {
+      const ls = ch.n.children, ap = lessons(ch).filter((n) => n.plan === 'approved').length;
+      const body = ls.length ? `<ol class="cs-lessons">${ls.map((n, i) => `<li><span class="cs-i">${++num}</span>
+          <div class="cs-t"><span class="tn" data-node="${n.id}">${esc(n.title)}</span>${facts(n) ? `<div class="cs-f">${facts(n)}</div>` : ''}</div>${csBadge(n)}${ch.loose ? '' : tools(n, i, ls.length)}
+          ${n.children.length ? `<ul class="cs-sub">${n.children.map((x, j) => `<li><span class="tn" data-node="${x.id}">${esc(x.title)}</span>${csBadge(x)}${tools(x, j, n.children.length)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ol>`
+        : `<div class="subtle" style="padding:0 12px 10px 38px">${csBadge(ch.n)} This chapter is taught as one lesson. ＋ adds topics to it.</div>`;
+      if (!ls.length) num++;
+      return `<details class="cs-ch" data-ch="${ch.n.id}" ${openCh.has(ch.n.id) ? 'open' : ''}><summary><span class="cs-chev">▸</span>
+        ${ch.loose ? `<b>${esc(ch.n.title)}</b><span style="flex:1"></span>` : `<span class="tn" data-node="${ch.n.id}">${esc(ch.n.title)}</span>`}
+        <span class="cs-meta">${lessons(ch).length} lesson${lessons(ch).length === 1 ? '' : 's'} · ${ap}/${lessons(ch).length} approved</span>${ch.loose ? '' : tools(ch.n, ch.i, ch.sibs)}</summary>${body}</details>`;
+    }).join('');
+  }
+
   async function openCur(id) {
     curId = id; $('#searchQ').disabled = false;
     loadVersions().catch((e) => ui.toast(e.message, 'bad'));
@@ -199,14 +267,7 @@
     $('#curTitle').textContent = c.title;
     showReview(c);
     $('#addChapter').classList.remove('hidden');
-    const ADD = { grade: 'chapter', subject: 'chapter', chapter: 'topic', topic: 'subtopic' };
-    const render = (nodes) => `<ul class="tree">${nodes.map((n, i) => `<li><span class="tn" data-node="${n.id}">${esc(n.title)}</span>
-      <span class="subtle">${n.level !== 'topic' && n.level !== 'subtopic' ? n.level : ''}${n.counts.questions ? ` · ${n.counts.questions}Q` : ''}${n.counts.definitions ? ` · ${n.counts.definitions} def` : ''}</span>
-      <span class="tx">${['chapter', 'topic', 'subtopic'].includes(n.level) ? `<button data-up="${n.id}" data-pos="${i - 1}" title="Move up" ${i ? '' : 'disabled'}>▲</button><button data-up="${n.id}" data-pos="${i + 1}" title="Move down" ${i < nodes.length - 1 ? '' : 'disabled'}>▼</button>` : ''}
-        ${ADD[n.level] ? `<button data-addin="${n.id}" data-level="${ADD[n.level]}" title="Add a ${ADD[n.level]} here">＋</button>` : ''}
-        ${['chapter', 'topic', 'subtopic'].includes(n.level) ? `<button data-delnode="${n.id}" data-name="${esc(n.title)}" title="Delete">✕</button>` : ''}</span>
-      ${n.children.length ? render(n.children) : ''}</li>`).join('')}</ul>`;
-    $('#tree').innerHTML = c.tree.length ? render(c.tree) : '<p class="subtle">Nothing extracted yet.</p>';
+    $('#tree').innerHTML = c.tree.length ? structure(c.tree, id) : '<p class="subtle">Nothing extracted yet.</p>';
     if (!kidsLoaded) {
       kidsLoaded = true;
       const kids = await mc.api('/students').catch(() => []);
@@ -518,7 +579,13 @@
         mc.guard(async () => { const r = await mc.api('/nodes/' + del.dataset.delnode, { method: 'DELETE' }); ui.toast(`${r.deleted} removed, ${r.archived} kept for history`); openCur(curId); });
       return; }
   });
+  $('#tree').addEventListener('toggle', (e) => { const d = e.target.closest('.cs-ch'); if (d) (d.open ? openCh.add(d.dataset.ch) : openCh.delete(d.dataset.ch)); }, true);
+  $('#tree').addEventListener('click', (e) => {
+    const x = e.target.closest('[data-expand]'); if (!x) return;
+    document.querySelectorAll('#tree .cs-ch').forEach((d) => { d.open = x.dataset.expand === '1'; });
+  });
   $('#tree').addEventListener('click', (e) => { const t = e.target.closest('[data-node]'); if (!t) return;
+    if (t.closest('summary')) e.preventDefault();  // the chapter's name opens it on the right; the arrow folds it
     document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on')); t.classList.add('on'); mc.guard(() => openNode(t.dataset.node)); });
   $('#searchQ').addEventListener('keydown', (e) => { if (e.key !== 'Enter' || !curId) return;
     mc.guard(async () => {

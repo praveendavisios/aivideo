@@ -112,11 +112,12 @@ def test_2_i_dont_know_teaches_the_same_step_again(client, home):
         send(ws, type="student_message", text="I don't know", input="voice")
         got = until_said(ws)
         r = got[-1]
-        assert r["support"] == "reteach" and r["waiting_for_student"] is True
-        assert "green plants make their own food" in r["text"] and "P" in r["text"]  # the idea again, a clue
-        assert not any(g["type"] == "teach_show" for g in got)
+        assert r["support"] == "smaller" and r["waiting_for_student"] is True  # smaller pieces at once, no clue
+        assert "one small piece" in r["text"] and "green plants make their own food" in r["text"]
+        board = next(g for g in got if g["type"] == "teach_show")
+        assert board["step"] == 2 and board["support"] == "smaller" and board["lines"][0].startswith("1. ")
         s = state(client, home, sid)
-        assert s["step"] == 2 and s["help_level"] == 1 and s["stage"] == stages.WAITING_FOR_STUDENT
+        assert s["step"] == 2 and s["help_level"] >= 1 and s["stage"] == stages.WAITING_FOR_STUDENT
         assert stages.RE_EXPLAINING in s["stage_log"]
         end(ws)
 
@@ -290,7 +291,7 @@ def test_10_two_students_keep_their_own_lessons(client, home):
         until_said(b)
         sa, sb = state(client, home, sid_a), state(client, home, sid_b)
         assert sid_a != sid_b and sa["node_id"] != sb["node_id"]
-        assert (sa["step"], sa["help_level"]) == (3, 0) and (sb["step"], sb["help_level"]) == (1, 0)
+        assert (sa["step"], sa["help_level"]) == (3, 0) and (sb["step"], sb["help_level"]) == (1, 1)
         assert sb["stage"] == sa["stage"] == stages.WAITING_FOR_STUDENT
         r = client.get(f"/api/v1/sessions/{sid_b}/state", headers=home["stranger"])
         assert r.status_code in (403, 404)  # another family cannot see this child's lesson
@@ -338,4 +339,41 @@ def test_a_steps_sum_opens_the_board_and_the_written_answer_moves_on(client, hom
         assert stages.EVALUATING_ANSWER in state(client, home, sid)["stage_log"]
         send(ws, type="teach_close")
         recv_until(ws, {"teach_close"})
+        end(ws)
+
+
+# ---------------------------------------------------------------- "I don't know" by meaning, and "help me"
+def test_help_me_or_no_idea_in_any_words_gets_smaller_pieces_at_once(client, home):
+    from mabixai.backend.teaching import teacher
+    for t in ("can you help me, I don't have any idea", "I didn't understand", "hmm", "no", "nothing",
+              "I'm stuck", "too hard", "എനിക്ക് മനസ്സിലായില്ല", "मदद करो"):
+        assert teacher.means_dont_know(t, use_llm=False), t
+    for t in ("chlorophyll", "it is the green pigment", "Is it the sun?"):
+        assert not teacher.means_dont_know(t, use_llm=False), t
+    assert not teacher._nothing("No", expected="no")  # "No" is the answer wanted: an answer
+    for words in ("Can you help me? I don't have any idea", "hmm"):
+        with client.websocket_connect(DEVICE) as ws:
+            sid, _ = start(ws, home)
+            to_step(ws, 3)  # "____ is a green pigment ..."
+            send(ws, type="student_message", text=words, input="voice")
+            r = until_said(ws)[-1]
+            assert r["support"] == "smaller" and "one small piece" in r["text"], (words, r["text"])
+            assert "green pigment" in r["text"] and " or " in r["text"]  # its own words, then a choice of two
+            assert "starts with" not in r["text"]  # no first-letter hint
+            assert state(client, home, sid)["step"] == 3
+            end(ws)
+
+
+def test_with_a_model_a_reply_that_means_i_dont_know_is_not_a_wrong_answer(client, home, monkeypatch):
+    from mabixai.backend.teaching import llm, teacher
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "chat_json", lambda msgs, **kw: {"meaning": "dont_know"} if "trying to answer" in
+                        msgs[-1]["content"] else (_ for _ in ()).throw(llm.LLMUnavailable("off")))
+    assert teacher.means_dont_know("my brain is empty today", "What is chlorophyll?")
+    with client.websocket_connect(DEVICE) as ws:
+        sid, _ = start(ws, home)
+        to_step(ws, 3)
+        send(ws, type="student_message", text="my brain is empty today", input="voice")
+        r = until_said(ws)[-1]
+        assert r["support"] == "smaller"
         end(ws)

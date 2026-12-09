@@ -68,6 +68,14 @@ def test_the_approved_plan_is_taught_word_for_word(client, home):
             said, chks = _lesson(ws, home, node)
         assert "Chlorophyll traps the energy of sunlight" in said and "make sugar" in said
         assert not any("AI teacher" in (c.get("question", "") + c.get("board", "")) for c in chks)
+        cid = client.get(f"/api/v1/nodes/{node}", headers=home["admin"]).json()
+        cid = cid.get("curriculum_id") or cid.get("node", {}).get("curriculum_id")
+        flat, todo = {}, list(client.get(f"/api/v1/curricula/{cid}", headers=home["admin"]).json()["tree"])
+        while todo:
+            n = todo.pop()
+            flat[n["id"]] = n
+            todo += n["children"]
+        assert flat[node]["plan"] == "approved"  # the structure shows it as approved
         pv = client.get(f"/api/v1/nodes/{node}/preview", headers=home["admin"]).json()
         assert pv["plan"]["id"] == ok and pv["steps_by"] == "plan" and not pv["will_rewrite"]
     finally:

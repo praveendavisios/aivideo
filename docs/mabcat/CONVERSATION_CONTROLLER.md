@@ -108,3 +108,23 @@ The child can skip it at any moment ("let's start the lesson", "a worksheet", a 
 reply is a `teacher_response` with `offer: "chat"` and `small_talk: true` until the lesson offer. The friendly
 talk happens once per session. `MABCAT_SMALL_TALK=0` turns it off (straight to the lesson offer, as before).
 Tests: `mabixai/tests/test_small_talk.py`.
+
+## "I don't know" by meaning, and smaller pieces at once
+
+- **Recognised by meaning, not exact words.** All of these mean "I don't know" (`teacher.means_dont_know`):
+  - the usual ways in all six languages;
+  - asking for help ("can you help me", "I need help", "I'm stuck", "too hard");
+  - not understanding ("I didn't understand", "I don't have any idea", "മനസ്സിലായില്ല", "मदद करो");
+  - a non-answer: "hmm", "no", "nothing" (unless that is the answer wanted);
+  - with a language model: anything the model reads as "I don't know / help" when the answer was not right.
+
+  The child never has to say a special word.
+- **No hint first.** On a step's question, the first "I don't know" or "help" gets `smaller_steps` at once:
+  1. The step's own sentences are cut into small pieces of a few words (`checks.pieces`). Only the lesson's words; nothing is made up.
+  2. The pieces are written on the board numbered 1, 2, 3 (`teach_show` with `support:"smaller"`) and said one at a time.
+  3. Then an easier question: a choice of two when there is one.
+
+  After that comes the rest of the ladder: the choice, then Mab Cat says it. The first-letter clue is only for a wrong answer.
+- In a quiz question, "I don't know" (by meaning) goes straight to a small worked example. "Give me a hint" still gives a hint.
+
+Tests: `test_controller.py::test_help_me_or_no_idea_in_any_words_gets_smaller_pieces_at_once` and `test_with_a_model_a_reply_that_means_i_dont_know_is_not_a_wrong_answer`.

@@ -637,8 +637,9 @@ def test_i_dont_know_during_a_lesson_step_shows_it_again(client, home):
         step = got[-1]["step"]
         recv_spoken(ws)
         send(ws, type="student_message", text="I don't know")
-        got, _ = recv_until(ws, {"teach_show"})
+        got, _ = recv_until(ws, {"teacher_response"})
         said = " ".join(g.get("text", "") for g in got)
+        got = [g for g in got if g["type"] == "teach_show"]
         assert said.strip() and "couldn't find" not in said and got[-1]["step"] == step  # kind words, the same step
         recv_spoken(ws)
         send(ws, type="student_message", text="worksheet")  # changing her mind in the middle of a lesson
