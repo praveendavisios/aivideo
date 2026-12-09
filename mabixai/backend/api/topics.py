@@ -320,6 +320,20 @@ def report(db, c):
     errors = sum(i["severity"] == "error" for i in issues)
     rs = review.state(c)
     failed = c.status == "failed" or (last is not None and last.status == "failed")
+    from ..curriculum import pipeline_log
+    live = {"published": ("done", "Published") if review.published(c) else ("pending", "Not published")}
+    if rs in ("NEEDS_REVIEW", "STRUCTURED"):
+        live["awaiting_approval"] = ("warning" if errors else "running",
+                                     f"{errors} errors to fix first" if errors else "Waiting for a teacher to approve")
+    elif rs == "APPROVED":
+        live["awaiting_approval"] = ("done", "Approved; publish it to teach it")
+    elif rs == "PUBLISHED":
+        live["awaiting_approval"] = ("done", "Approved")
+    if service.busy(c.id) or c.status == "processing":
+        live["awaiting_approval"] = ("pending", "Reading the files")
+    pipeline = pipeline_log.stages(last.log if last else [], live)
+    failed_docs = [{"filename": d.filename, "error": d.error, "stage": d.stage} for d in c.documents
+                   if d.status == "failed"]
     stages = [("uploaded", "Uploaded", True),
               ("processing", "Processing" if c.status == "processing" or service.busy(c.id) else "Processed",
                c.status in ("processing", "ready") or service.busy(c.id)),
@@ -336,6 +350,8 @@ def report(db, c):
                                                           "hit_rate": val.get("hit_rate")},
             "issues": issues, "errors": errors, "warnings": len(issues) - errors,
             "stages": [{"key": k, "label": lbl, "done": bool(d)} for k, lbl, d in stages],
+            "pipeline": pipeline, "log": (last.log or [])[-200:] if last else [], "version": last.version if last else None,
+            "failed_documents": failed_docs, "evaluation": val.get("eval"),
             "ready_to_publish": errors == 0 and c.status == "ready" and not failed}
 
 
@@ -355,3 +371,16 @@ def extraction_report(cid: str, db: Session = Depends(get_db), user=Depends(curr
     if not can_see_answers(db, user, c):  # an issue can quote an answer
         r["issues"] = [i for i in r["issues"] if "Answer key says" not in i["message"]]
     return r
+
+
+@router.get("/curricula/{cid}/retrieval-eval", tags=["curriculum"])
+def retrieval_evaluation(cid: str, k: int = 5, max_problems: int | None = None, db: Session = Depends(get_db),
+                         user=Depends(current_user)):
+    """Run the retrieval evaluation now (curriculum/retrieval_eval.py): Recall@K, Precision@K and MRR for topic,
+    keyword, semantic, standard-code, problem and procedure lookups, curriculum and version filtering, answer-key
+    protection, and the counts extracted / indexed / retrievable. Teachers and admins."""
+    c = get_curriculum(db, user, cid)
+    if user.role not in ("admin", "teacher") and c.owner_id != user.id:
+        raise HTTPException(403, "Teachers and admins only")
+    from ..curriculum import retrieval_eval
+    return retrieval_eval.evaluate(db, c, k=max(1, min(k, 20)), max_problems=max_problems)

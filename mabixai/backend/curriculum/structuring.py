@@ -109,7 +109,7 @@ def _new_section(level, title, page):
 # a part of a topic (topic_parts.py) and how its lines are read: objectives and examples as before; problems,
 # answers and standards are kept whole and made into questions once the section is read
 PART_MODE = {"objective": "objectives", "examples": "examples", "practice": "practice", "assessment": "assessment",
-             "answers": "answers", "standards": "standards"}
+             "answers": "answers", "standards": "standards", "hints": "hints", "misconceptions": "misconceptions"}
 
 
 def structure(pages, title_hint=""):
@@ -189,7 +189,7 @@ def structure(pages, title_hint=""):
             if mode == "answers":
                 unit["kind"] = "answer_key"
                 continue
-            if mode == "standards":
+            if mode in ("standards", "hints", "misconceptions"):
                 continue
             am = ANSWER_RE.match(text)
             if am and last_q is not None:
@@ -266,7 +266,9 @@ def chunk_section(sec, words=120, overlap=30):
 # ---------------------------------------------------------------- semantic chunks
 CHUNK_WORDS = 160          # explanation text is packed up to about this many words, at line/sentence ends
 EXAMPLE_MAX_WORDS = 480    # a worked example longer than this starts a new chunk at its next line
-CONTENT_TYPES = ("explanation", "definition", "example", "exercise", "question", "activity", "objective", "answer_key")
+CONTENT_TYPES = ("explanation", "definition", "example", "exercise", "question", "activity", "objective", "answer_key",
+                 "description", "procedure", "step", "hint", "misconception", "problem", "assessment", "standard",
+                 "instructions")
 FORMULA_RE = re.compile(r"[=±×÷√∑∫≤≥≠^]|\d\s*[-+*/]\s*\d|\b(?:sin|cos|tan|log)\b")
 NEW_EXAMPLE_RE = re.compile(r"^\W*(for example|example\b|e\.g\.|illustration\b|solved example)", re.I)
 HARD_Q_RE = re.compile(r"\b(prove|justify|analy[sz]e|evaluate|compare|differentiate|derive|calculate|solve)\b", re.I)

@@ -14,7 +14,8 @@ import re
 
 from sqlalchemy import select
 
-PARTS = ("objective", "explanation", "procedure", "examples", "practice", "answers", "assessment", "standards")
+PARTS = ("objective", "explanation", "procedure", "examples", "practice", "answers", "assessment", "standards",
+         "hints", "misconceptions")
 # after the part's name only a number ("Exercise 1.1") or a label ("– Topic 1.1", "(Teacher Only)", ": Set A"),
 # never a value: "Answer: 69" is an answer, not a heading
 _TAIL = (r"(?:\s*\d+(?:\.\d+)*)?(?:\s*[:\-–—]?\s*\(?\s*(?:for\s+)?(?:topic|chapter|unit|lesson|section|part|set|"
@@ -30,6 +31,10 @@ PART_RE = {
     "answers": r"answers?(?:\s+key)?|answer\s+sheet|solutions?(?:\s+key)?|key to (?:practice|exercises)",
     "assessment": r"(?:topic|chapter|unit|lesson|end of (?:topic|chapter|unit))\s+(?:assessment|test|quiz|review|check)"
                   r"|assessment|exit ticket|check (?:your|for) understanding|self[\s-]check",
+    "hints": r"(?:teaching\s+|teacher\s+)?(?:hints?|tips?)(?:\s+(?:and|&)\s+(?:tips?|hints?|scaffolds?))?(?:\s+for\s+(?:teachers?|students?))?"
+             r"|scaffolds?|scaffolding|support (?:ideas|strategies)",
+    "misconceptions": r"(?:common\s+)?(?:misconceptions?|mistakes?|errors?|misunderstandings?)(?:\s+(?:to watch for|and fixes))?"
+                      r"|watch out(?: for)?|look out for",
     "standards": r"(?:curriculum\s+|learning\s+|content\s+)?standards?(?:\s+(?:codes?|alignment|addressed))?"
                  r"|standard codes?|curriculum alignment|common core(?: standards?)?|ccss",
 }
@@ -348,3 +353,85 @@ def strip_answers(v):
         v[sec] = s
     v["answer_key"] = []
     return v
+
+
+# ------------------------------------------------------------------ chunks for retrieval, one meaning each
+STEP_RE = re.compile(r"^\s*(?:step\s*\d+|\d{1,2}\s*[.)]|[-•*▪●])\s*[:.\-–]?\s*", re.I)
+CHUNK_TYPES = ("description", "objective", "explanation", "procedure", "step", "example", "hint", "misconception",
+               "problem", "assessment", "answer_key", "standard", "instructions")
+
+
+def _pack(lines, words=160):
+    out, cur, n = [], [], 0
+    for ln in lines:
+        w = len(ln["text"].split())
+        if cur and n + w > words:
+            out.append(cur)
+            cur, n = [], 0
+        cur.append(ln)
+        n += w
+    if cur:
+        out.append(cur)
+    return out
+
+
+def chunks(parts, title, topic_id):
+    """The retrieval chunks of one topic, by its parts: its description, objectives, the whole procedure and
+    each teaching step, every worked example, explanations, hints, misconceptions, each practice and
+    assessment problem on its own (WITHOUT its answer: answers stay in SQL, linked by problem_id), the answer
+    key (teachers only) and the standards. Each: {page, pages, text, content_type, problem_id}."""
+    out = []
+
+    def add(ctype, lines, text=None, problem_id=None):
+        lines = [ln for ln in lines if (ln.get("text") or "").strip()]
+        body = (text if text is not None else "\n".join(ln["text"].strip() for ln in lines)).strip()
+        if not body:
+            return
+        pages = sorted({ln.get("page") or 1 for ln in lines}) or [1]
+        out.append({"page": pages[0], "pages": pages, "text": f"{title}: {body}", "content_type": ctype,
+                    "problem_id": problem_id})
+
+    for group in _pack(parts.get("body") or []):
+        add("description", group)
+    add("objective", parts.get("objective") or [])
+    for group in _pack(parts.get("explanation") or []):
+        add("explanation", group)
+    proc = parts.get("procedure") or []
+    for group in _pack(proc):
+        add("procedure", group)
+    steps = []
+    for ln in proc:  # each teaching step on its own: "Step 2: Add the tens." (and the lines under it)
+        t = (ln.get("text") or "").strip()
+        if STEP_RE.match(t) or not steps:
+            steps.append([ln])
+        else:
+            steps[-1].append(ln)
+    if len(steps) > 1:
+        for st in steps:
+            add("step", st)
+    for ex in worked_examples(parts.get("examples") or []):
+        add("example", [ex])
+    for kind, ctype in (("hints", "hint"), ("misconceptions", "misconception")):
+        lines = parts.get(kind) or []
+        items_ = []
+        for ln in lines:
+            t = (ln.get("text") or "").strip()
+            if BULLET_RE.match(t) or ITEM_RE.match(t) or not items_:
+                items_.append([ln])
+            else:
+                items_[-1].append(ln)
+        for it in items_:
+            add(ctype, it)
+    for kind, ctype, tag in (("practice", "problem", "p"), ("assessment", "assessment", "a")):
+        got = items(parts.get(kind) or [])
+        if got["instructions"]:
+            add("instructions", [], "\n".join(got["instructions"]))
+        label = "Practice problem" if kind == "practice" else "Assessment question"
+        for it in got["items"]:  # the problem's own words only: never its "Answer:" line
+            add(ctype, [it], f"{label} {it['n']}: {it['text']}", problem_id=f"{topic_id}:{tag}{it['n']}")
+    add("answer_key", parts.get("answers") or [])
+    codes = standards([ln.get("text") or "" for ln in parts.get("standards") or []])
+    if codes or parts.get("standards"):
+        add("standard", parts.get("standards") or [], "Standards: " + (", ".join(codes) if codes else
+                                                                      " ".join(ln["text"] for ln in parts["standards"])))
+    return out

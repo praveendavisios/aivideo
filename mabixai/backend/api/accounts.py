@@ -57,6 +57,7 @@ class StudentIn(BaseModel):
 class ConsentIn(BaseModel):
     learning: bool
     audio: bool
+    training: bool | None = None  # anonymised, educator-reviewed examples may be used to evaluate/improve the AI
 
 
 class DeviceIn(BaseModel):
@@ -74,6 +75,7 @@ def student_out(s):
     return {"id": s.id, "display_name": s.display_name, "grade": s.grade, "age": s.age, "level": s.level,
             "preferred_language": s.preferred_language, "subjects": s.subjects, "persona": s.persona,
             "consent_learning": s.consent_learning, "consent_audio": s.consent_audio,
+            "consent_training": bool(s.consent_training),
             "daily_limit_minutes": s.daily_limit_minutes, "center_id": s.center_id, "parent_id": s.parent_id,
             "curiosity_mode": bool(s.curiosity_mode), "accessibility_needs": (s.accessibility or {}).get("needs") or []}
 
@@ -264,7 +266,10 @@ def set_consent(student_id: str, body: ConsentIn, db: Session = Depends(get_db),
     if user.role not in ("parent", "admin"):
         raise HTTPException(403, "Only the parent can give consent")
     s.consent_learning, s.consent_audio, s.consent_at = body.learning, body.audio and body.learning, utcnow()
-    audit(db, user.id, "student.consent", s.id, learning=body.learning, audio=s.consent_audio)
+    if body.training is not None:
+        s.consent_training = bool(body.training and body.learning)
+    audit(db, user.id, "student.consent", s.id, learning=body.learning, audio=s.consent_audio,
+          training=s.consent_training)
     db.commit()
     return student_out(s)
 

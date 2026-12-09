@@ -79,6 +79,15 @@ def act(db, cur, action, user, note=""):
         cur.published_at = cur.reviewed_at
     audit(db, user.id, f"curriculum.review.{action}", cur.id, **{"from": now, "to": dst, "note": cur.review_note,
                                                                "version": cur.version})
+    from . import pipeline_log, rag
+    rag.set_approval(db, cur)  # the chunks' approval_status, and children's retrieval sees only published ones
+    who = getattr(user, "email", user.id)
+    if dst == PUBLISHED:
+        pipeline_log.append(db, cur, "published", "done", f"published by {who}")
+    elif dst == APPROVED:
+        pipeline_log.append(db, cur, "awaiting_approval", "done", f"approved by {who}" + (" (unpublished)" if now == PUBLISHED else ""))
+    else:
+        pipeline_log.append(db, cur, "awaiting_approval", "warning", f"changes requested by {who}: {cur.review_note or ''}")
     return dst
 
 

@@ -68,6 +68,8 @@ class Student(TimestampMixin, Base):
     consent_learning: Mapped[bool] = mapped_column(Boolean, default=False)  # parent consent to AI tutoring
     consent_audio: Mapped[bool] = mapped_column(Boolean, default=False)     # parent consent to voice processing
     consent_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    consent_training: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # parent allows anonymised examples for AI evaluation/training
+    pseudonym: Mapped[str | None] = mapped_column(String(40), nullable=True)  # used in analytics and datasets, never the name
     daily_limit_minutes: Mapped[int] = mapped_column(Integer, default=60)
     level: Mapped[str] = mapped_column(String(20), default="beginner")
     center_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
@@ -201,6 +203,8 @@ class Chunk(Base):
     pages: Mapped[list | None] = mapped_column(JSON, nullable=True)               # every page the chunk spans
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String(100), nullable=True)  # what made `embedding` (MABCAT_EMBEDDINGS)
+    problem_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)  # {topic}:p{n} for a problem chunk
+    approval_status: Mapped[str | None] = mapped_column(String(20), nullable=True)  # the curriculum's review state
 
 
 class CurriculumVersion(Base):
@@ -216,6 +220,7 @@ class CurriculumVersion(Base):
     documents: Mapped[list] = mapped_column(JSON, default=list)   # [{id, filename, path, checksum}] as they were
     stats: Mapped[dict] = mapped_column(JSON, default=dict)       # nodes added/kept/archived/deleted, chunks
     validation: Mapped[dict] = mapped_column(JSON, default=dict)  # retrieval check: lessons checked, found, hit rate
+    log: Mapped[list | None] = mapped_column(JSON, nullable=True)  # the processing log: [{at, stage, n, status, message, counts}]
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
@@ -271,6 +276,12 @@ class TeachingSession(TimestampMixin, Base):
     started_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
     ended_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
     active_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    # learning history (history/): what was taught, in which version, how it ended
+    curriculum_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chapter_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    teaching_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)  # lesson|worksheet|chat|fun
+    language: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    completion_status: Mapped[str | None] = mapped_column(String(20), nullable=True)  # completed|stopped|interrupted
 
 
 class Turn(Base):
@@ -282,6 +293,9 @@ class Turn(Base):
     language: Mapped[str] = mapped_column(String(20), default="")
     meta: Mapped[dict] = mapped_column(JSON, default=dict)  # stt provider, sources, emotion…
     created_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
+    message_type: Mapped[str | None] = mapped_column(String(20), nullable=True)  # voice|text|touch|system
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    teaching_state: Mapped[str | None] = mapped_column(String(40), nullable=True)  # stages.py stage at the time
 
 
 class Attempt(Base):
@@ -297,6 +311,10 @@ class Attempt(Base):
     correct: Mapped[bool] = mapped_column(Boolean, default=False)
     evaluator: Mapped[str] = mapped_column(String(40), default="")
     created_at: Mapped[object] = mapped_column(DateTime, default=utcnow)
+    problem_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    misconception: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    attempt_number: Mapped[int | None] = mapped_column(Integer, nullable=True)  # this child's try at this question
+    hint_count: Mapped[int | None] = mapped_column(Integer, nullable=True)       # hints before this answer
 
 
 class Progress(TimestampMixin, Base):
@@ -318,6 +336,8 @@ class Progress(TimestampMixin, Base):
     wrong_streak: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     help_run: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)  # help since the last right answer
     finished_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)  # went through the whole lesson once
+    last_practiced_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+    next_review_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
 
 
 class AuditLog(Base):
@@ -509,3 +529,150 @@ class WebhookDelivery(Base):
     error: Mapped[str] = mapped_column(String(300), default="")
     ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+# ------------------------------------------------------------------ learning history and audit (history/)
+class TeachingEvent(Base):
+    """What happened in a lesson: CONCEPT_INTRODUCED, QUESTION_ASKED, ANSWER_CORRECT, HINT_PROVIDED, …"""
+    __tablename__ = "teaching_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    student_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(40), index=True)
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    problem_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class RetrievalLog(Base):
+    """One curriculum search: the query, filters, each ranking (BM25, vectors, SQL, fused, reranked), what was
+    used, how long it took. Never shown to children."""
+    __tablename__ = "rag_retrieval_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(30), default="")  # chat|reteach|teacher_search|eval|validation
+    query_text: Mapped[str] = mapped_column(Text, default="")
+    curriculum_ids: Mapped[list] = mapped_column(JSON, default=list)
+    curriculum_versions: Mapped[dict] = mapped_column(JSON, default=dict)
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    filters: Mapped[dict] = mapped_column(JSON, default=dict)
+    bm25_results: Mapped[list] = mapped_column(JSON, default=list)
+    semantic_results: Mapped[list] = mapped_column(JSON, default=list)
+    sql_results: Mapped[list] = mapped_column(JSON, default=list)
+    fused_results: Mapped[list] = mapped_column(JSON, default=list)
+    reranked_results: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    selected_ids: Mapped[list] = mapped_column(JSON, default=list)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="ok")  # ok|empty|error
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class TeachingDecision(Base):
+    """Why Mab Cat did what it did next: from which state, which action, the reason and the evidence."""
+    __tablename__ = "teaching_decision_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    previous_state: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    action: Mapped[str] = mapped_column(String(40))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    context: Mapped[dict] = mapped_column(JSON, default=dict)  # the child's performance that led to it
+    retrieved_ids: Mapped[list] = mapped_column(JSON, default=list)
+    next_state: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class StudentMisconception(TimestampMixin, Base):
+    """A suspected misconception of one child in one topic, with its evidence. One wrong answer is a suspicion,
+    not a fact: confidence grows with repeated evidence and falls when the child gets such problems right."""
+    __tablename__ = "student_misconceptions"
+    __table_args__ = (UniqueConstraint("student_id", "topic_id", "kind"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[str] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), index=True)
+    topic_id: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(40))
+    evidence: Mapped[int] = mapped_column(Integer, default=0)      # wrong answers showing it
+    counter: Mapped[int] = mapped_column(Integer, default=0)       # right answers to the same kind of problem since
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(20), default="suspected")  # suspected|likely|resolved
+    examples: Mapped[list] = mapped_column(JSON, default=list)     # [{problem_id, question, answer, at}] (last 5)
+    last_seen_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
+
+
+class FeedbackRecord(TimestampMixin, Base):
+    """A teacher's or admin's note about a session: a wrong explanation, poor retrieval, a curriculum mismatch."""
+    __tablename__ = "feedback_records"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    student_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    turn_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retrieval_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    feedback_type: Mapped[str] = mapped_column(String(30))  # wrong_explanation|poor_retrieval|curriculum_mismatch|good_example|other
+    content: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    review_status: Mapped[str] = mapped_column(String(20), default="open")  # open|accepted|rejected|fixed
+
+
+class PromptVersion(TimestampMixin, Base):
+    """A version of a teaching prompt or strategy, with its evaluation results; one is active per name."""
+    __tablename__ = "prompt_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(60), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    evaluation: Mapped[dict] = mapped_column(JSON, default=dict)
+    active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class DatasetRecord(TimestampMixin, Base):
+    """A candidate example for evaluating or training a model, made from a real session but anonymised: the
+    child is a pseudonym, names are removed. Enters a dataset only when its privacy review passed, an educator
+    approved it, and the child's guardian allowed it (Student.consent_training)."""
+    __tablename__ = "training_dataset_records"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_session_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    source_turn_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pseudonym: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    curriculum_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    curriculum_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    category: Mapped[str] = mapped_column(String(30), default="")  # correct|incorrect|dont_know|repeat_mistake|repeat_request|bilingual|barge_in|retrieval
+    input_context: Mapped[dict] = mapped_column(JSON, default=dict)
+    expected_behavior: Mapped[str] = mapped_column(Text, default="")
+    approved_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    criteria: Mapped[list] = mapped_column(JSON, default=list)
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    privacy_review_status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|passed|failed
+    annotation_status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|rejected
+    reviewed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    split: Mapped[str | None] = mapped_column(String(10), nullable=True)  # train|validation|test (by pseudonym)
+    dataset_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class DatasetVersion(TimestampMixin, Base):
+    """A frozen, versioned dataset: which records are in it, by split, and evaluations run on it."""
+    __tablename__ = "dataset_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[int] = mapped_column(Integer, unique=True)
+    purpose: Mapped[str] = mapped_column(String(20), default="evaluation")  # evaluation|training
+    record_ids: Mapped[dict] = mapped_column(JSON, default=dict)  # {train: [...], validation: [...], test: [...]}
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    evaluations: Mapped[list] = mapped_column(JSON, default=list)  # [{model, prompt_version, scores, at, by}]
+
+
+class ModelVersion(TimestampMixin, Base):
+    """A model that may answer children: only one approved by an admin, after comparison on a test split, is used."""
+    __tablename__ = "model_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120))
+    provider: Mapped[str] = mapped_column(String(40), default="")
+    status: Mapped[str] = mapped_column(String(20), default="candidate")  # candidate|approved|retired
+    evaluation: Mapped[dict] = mapped_column(JSON, default=dict)
+    dataset_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)

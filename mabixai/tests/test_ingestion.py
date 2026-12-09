@@ -349,8 +349,12 @@ def test_upload_reads_as_version_1_with_metadata(client, people, tmp_path):
         assert all(r.tenant_id == c.center_id and r.board == "Kerala SCERT" and r.grade == "5" and r.subject == "Science"
                    and r.language == "en" and r.version == 1 and r.chapter_name == "Chapter 1: Living Things"
                    and r.content_type and r.difficulty_level in (1, 2, 3) for r in rows)
-        qa = [r for r in rows if r.content_type == "exercise"]
-        assert len(qa) == 1 and "Answer: Sunlight and water." in qa[0].text and qa[0].topic_name == "Plants"
+        qa = [r for r in rows if r.content_type == "problem"]  # the problem alone; its answer stays in SQL
+        assert len(qa) == 1 and "What do plants need to make food?" in qa[0].text and qa[0].topic_name == "Plants"
+        assert "Sunlight" not in qa[0].text and qa[0].problem_id == f"{qa[0].node_id}:p1"
+        from mabixai.backend.models import CurriculumNode
+        node = db.get(CurriculumNode, qa[0].node_id)
+        assert any(q["answer"] == "Sunlight and water." for q in node.questions)
         assert all(r.learning_objective == "Tell living things from non-living things." for r in rows)
 
 

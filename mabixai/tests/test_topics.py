@@ -200,13 +200,17 @@ def test_topic_content_grouped_and_answers_only_for_teachers(client, maths):
 
 def test_retrieval_for_a_child_never_returns_the_answer_key(client, maths):
     from mabixai.backend.db import session_scope
-    cid = maths["ids"]["txt"]
+    cid = maths["ids"]["docx"]  # published: a child's search only ever covers published curricula
     with session_scope() as db:
+        assert rag.search(db, [maths["ids"]["txt"]], "35 + 42", k=20, min_score=0.0, student=True) == []
         everything = rag.search(db, [cid], "1. 77 2. 37 3. 73", k=20, min_score=0.0)
         child = rag.search(db, [cid], "1. 77 2. 37 3. 73", k=20, min_score=0.0, student=True)
         assert any("77 —" in h["text"] for h in everything)
         assert child and not any("77 —" in h["text"] for h in child)
-        tid = next(h["node_id"] for h in everything if "35 + 42" in h["text"])
+        probs = rag.search(db, [cid], "35 + 42 = ___", k=5, min_score=0.0, student=True)
+        assert probs[0]["problem_id"].endswith(":p1") and "sql" in probs[0]["via"]  # found by its exact text
+        assert "77" not in probs[0]["text"]  # the problem alone, never its answer
+        tid = probs[0]["node_id"]
         only = rag.search(db, [cid], "add count tens", k=20, min_score=0.0, only_nodes=[tid], student=True)
         assert only and all(h["node_id"] == tid for h in only)  # the topic being taught, nothing else
 

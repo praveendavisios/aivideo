@@ -26,7 +26,8 @@
 <div id="manage" class="hidden">
   <section class="card" id="repCard" style="margin-top:14px">
     <div class="card-head"><h2>Extraction report</h2><span class="subtle" id="repSub"></span></div>
-    <div class="card-body stack"><div class="rep-stages" id="repStages"></div><div class="rep-grid" id="repNums"></div>
+    <div class="card-body stack"><div id="repStages"></div><div class="rep-grid" id="repNums"></div><div id="repEval"></div>
+      <details><summary style="cursor:pointer;font-weight:650" id="repLogSum">Processing log</summary><ul class="rep-log" id="repLog"></ul></details>
       <details id="repIssuesBox"><summary style="cursor:pointer;font-weight:650" id="repIssuesSum">Issues</summary><ul class="rep-issues" id="repIssues"></ul></details>
       <form class="row" id="expForm" style="flex-wrap:wrap;gap:8px"><span class="subtle">Expected in the document:</span>
         <label class="subtle">chapters <input type="number" min="1" id="expCh" style="width:72px"></label>
@@ -156,6 +157,13 @@
   .rep-grid .bad b{color:#b3261e}.rep-issues{margin:6px 0 0;padding-left:18px;max-height:260px;overflow:auto}.rep-issues li.error{color:#b3261e}
   .doc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
   .doc-row .progress{width:120px}.doc-row .grow{flex:1;min-width:200px}
+  .pipe { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .pipe li { display: grid; grid-template-columns: 22px minmax(150px, 220px) 1fr; gap: 6px; align-items: baseline; font-size: 13.5px; }
+  .pipe .pm { font-weight: 700; text-align: center; } .pipe .pd { grid-column: 2 / -1; font-size: 12.5px; }
+  .ps-done .pm { color: var(--good, #15803d); } .ps-failed, .ps-failed .pm { color: var(--bad, #b91c1c); }
+  .ps-warning .pm { color: #b45309; } .ps-skipped .pm, .ps-pending .pm { color: var(--muted, #94a3b8); }
+  .rep-log { font-size: 12.5px; max-height: 320px; overflow: auto; padding-left: 16px; }
+  @media (max-width: 600px) { .pipe li { grid-template-columns: 22px 1fr; } .pipe li > .subtle { grid-column: 2; } }
 </style>
 {% endblock %}
 {% block scripts %}<script src="/console/pictures.js"></script><script>
@@ -427,7 +435,19 @@
     const c = r.counts, e = r.expected || {};
     const published = r.stages.some((x) => x.key === 'published' && x.done);
     $('#repSub').textContent = r.errors ? `${r.errors} error${r.errors === 1 ? '' : 's'} to fix before publishing` : published ? 'published' : 'ready to approve';
-    $('#repStages').innerHTML = r.stages.filter((s) => s.key !== 'failed' || s.done).map((s) => `<span class="${s.done ? (s.key === 'failed' ? 'bad' : 'done') : ''}">${s.done && s.key !== 'failed' ? '✓ ' : ''}${esc(s.label)}</span>`).join('');
+    const MARK = { done: '✓', skipped: '–', warning: '!', failed: '✗', running: '…', pending: '○' };
+    $('#repStages').innerHTML = `<ol class="pipe">${(r.pipeline || []).map((s) => `<li class="ps-${s.status}"><span class="pm">${MARK[s.status] || '○'}</span>
+      <b>${s.n}. ${esc(s.label)}</b><span class="subtle">${esc(s.message || (s.status === 'pending' ? 'not yet' : ''))}</span>
+      ${s.documents.filter((d) => d.status === 'failed' || d.status === 'warning').map((d) => `<div class="pd ps-${d.status}">${esc(d.document)}: ${esc(d.message)}</div>`).join('')}</li>`).join('')}</ol>`
+      + ((r.failed_documents || []).length ? `<div class="notice warn">${ui.icon('info')}<div><b>Files that could not be read</b>${r.failed_documents.map((d) => `<div>${esc(d.filename)}: ${esc(d.error || '')}</div>`).join('')}</div></div>` : '');
+    const ev = r.evaluation;
+    $('#repEval').innerHTML = ev ? `<table class="tbl"><thead><tr><th>Retrieval test (K=${ev.k})</th><th>Queries</th><th>Recall@K</th><th>Precision@K</th><th>MRR</th></tr></thead><tbody>${Object.entries(ev.kinds).map(([k, m]) => m.skipped
+        ? `<tr><td>${esc(k.replace('_', ' '))}</td><td colspan="4" class="subtle">${esc(m.skipped)}</td></tr>`
+        : m.queries ? `<tr><td>${esc(k.replace('_', ' '))}</td><td>${m.queries}</td><td>${m.recall_at_k}</td><td>${m.precision_at_k}</td><td>${m.mrr}</td></tr>` : '').join('')}</tbody></table>
+      <div class="subtle">Practice problems: ${ev.counts.practice_extracted} extracted · ${ev.counts.practice_indexed} indexed · ${ev.counts.practice_retrievable} retrievable ·
+      answer leaks to a child: <b>${ev.answer_protection.answer_leaks}</b> · hits outside this curriculum: ${ev.filters.hits_outside_curriculum} · from an old version: ${ev.filters.hits_from_inactive_version}</div>` : '';
+    $('#repLog').innerHTML = (r.log || []).map((e) => `<li class="ps-${e.status}"><span class="subtle">${esc(e.at.replace('T', ' '))}</span> ${e.n}/10 ${esc(e.document ? e.document + ' · ' : '')}${esc(e.message)}</li>`).join('') || '<li class="subtle">No log for this version.</li>';
+    $('#repLogSum').textContent = `Processing log${r.version ? ' · version ' + r.version : ''} (${(r.log || []).length})`;
     const want = (k, mult) => e[k] ? (mult ? e[k] * (e.topics || 0) : e[k]) : null;
     const box = (label, got, exp) => `<div class="${exp != null && got !== exp ? 'bad' : ''}"><b>${got}${exp != null ? ' / ' + exp : ''}</b><span>${label}</span></div>`;
     const hit = r.retrieval.checked ? Math.round(100 * r.retrieval.found / r.retrieval.checked) + '%' : '—';
