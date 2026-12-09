@@ -35,12 +35,16 @@ def start(db, student, node_id):
 
 
 def record_attempt(db, session, student, node_id, question, answer, expected, score, correct, evaluator, mastery=True,
-                   helped=False):
+                   helped=False, problem_id=None, misconception=None, hint_count=None):
     """Save an answer. mastery=False: kept as evidence only (a lesson step's small check question), the
     lesson's mastery comes from its real questions; a right one still ends a run of help. helped: the child
     had a hint or another try on this question (a right answer then is not one "without help")."""
+    tries = db.scalar(select(func.count()).select_from(Attempt).where(
+        Attempt.student_id == student.id, (Attempt.problem_id == problem_id) if problem_id else
+        ((Attempt.node_id == node_id) & (Attempt.question == question)))) or 0
     db.add(Attempt(session_id=session.id, student_id=student.id, node_id=node_id, question=question,
-                   answer=answer[:2000], expected=expected[:2000], score=score, correct=correct, evaluator=evaluator))
+                   answer=answer[:2000], expected=expected[:2000], score=score, correct=correct, evaluator=evaluator,
+                   problem_id=problem_id, misconception=misconception, attempt_number=tries + 1, hint_count=hint_count))
     if not node_id:
         return None
     r = mastery_rules.rules_for(db, student)
@@ -63,6 +67,8 @@ def record_attempt(db, session, student, node_id, question, answer, expected, sc
         p.streak = 0
         p.wrong_streak = (p.wrong_streak or 0) + 1
     _settle(db, student, p, r)
+    from ..history.learner import review_after
+    p.last_practiced_at, p.next_review_at = utcnow(), review_after(p.status)
     _update_level(db, student)
     return p
 

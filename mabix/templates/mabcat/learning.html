@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Learning history & AI quality{% endblock %}
+{% block crumb %}MabCat Robotic AI{% endblock %}
+{% block content %}
+<style>
+  .lh-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .lh-tabs button[aria-selected="true"]{background:var(--accent,#2563eb);color:#fff}
+  .tl{list-style:none;margin:0;padding:0}.tl li{padding:6px 8px;border-bottom:1px solid var(--line,#e5e7eb);font-size:13px}
+  .tl .k{display:inline-block;min-width:74px;font-size:11px;text-transform:uppercase;color:var(--muted,#6b7280)}
+  .tl .student{color:#0f766e}.tl .teacher{color:#1d4ed8}.tl .ok{color:#15803d}.tl .bad{color:#b91c1c}
+  .lh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px}
+  .lh-grid .card{padding:10px}.lh-grid b{display:block;font-size:20px}
+  pre.lh{white-space:pre-wrap;font-size:12px;max-height:360px;overflow:auto;background:var(--soft,#f8fafc);padding:8px}
+</style>
+<div class="page-head"><div><p class="muted">What each child learned, what Mab Cat said and why, which curriculum sources a search used,
+  and the reviewed, anonymised examples kept for improving the AI. Children's names are never shown on the RAG, quality or dataset tabs.</p></div></div>
+<div class="lh-tabs" role="tablist">
+  <button class="btn" data-tab="student" aria-selected="true">Student learning history</button>
+  <button class="btn" data-tab="rag">RAG retrieval logs</button>
+  <button class="btn" data-tab="quality">AI quality & feedback</button>
+  <button class="btn" data-tab="data">Training data</button>
+</div>
+<section id="tab-student">
+  <div class="toolbar"><select id="kid" aria-label="Child"></select>
+    <button class="btn" id="export">{{ icon('download', 'sm') }} Export</button>
+    <button class="btn danger" id="erase">Delete history</button></div>
+  <div id="sum"></div>
+  <div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Started</th><th>Topic</th><th>Mode</th><th>Language</th><th>Status</th><th></th></tr></thead>
+    <tbody id="sessions"></tbody></table></div></div>
+  <div class="card" id="timeline" hidden><h3 id="tlTitle">Conversation</h3><ul class="tl" id="tl"></ul></div>
+</section>
+<section id="tab-rag" hidden>
+  <div class="toolbar"><select id="ragStatus"><option value="">All results</option><option value="ok">ok</option><option value="empty">empty</option><option value="error">error</option></select>
+    <input id="ragSession" placeholder="Session id"></div>
+  <div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>Purpose</th><th>Query</th><th>Status</th><th>ms</th><th>Used</th><th></th></tr></thead>
+    <tbody id="rag"></tbody></table></div></div>
+  <div class="card" id="ragOne" hidden><h3>Search details</h3><pre class="lh" id="ragJson"></pre></div>
+</section>
+<section id="tab-quality" hidden><div id="quality"></div>
+  <div class="card"><h3>Feedback</h3><div class="table-wrap"><table class="table"><thead><tr><th>Type</th><th>Note</th><th>Session</th><th>Status</th><th></th></tr></thead><tbody id="fb"></tbody></table></div></div>
+</section>
+<section id="tab-data" hidden>
+  <div class="toolbar"><button class="btn" id="collect">Collect candidates</button><button class="btn" id="build">Build dataset version</button>
+    <select id="dsStatus"><option value="pending">Waiting for review</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="">All</option></select></div>
+  <div id="versions"></div>
+  <div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Learner</th><th>Category</th><th>Input</th><th>Expected behaviour</th><th>Privacy</th><th>Review</th></tr></thead>
+    <tbody id="records"></tbody></table></div></div>
+</section>
+{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const { $, esc } = ui;
+  const when = (t) => { try { return new Date(t + (String(t).endsWith('Z') ? '' : 'Z')).toLocaleString(); } catch (e) { return t || ''; } };
+  const fail = (el, cols) => (e) => { el.innerHTML = `<tr><td colspan="${cols}" class="subtle">${esc(e.status === 403 ? 'Not available for your role.' : e.message)}</td></tr>`; };
+  const tabs = { student: loadKids, rag: loadRag, quality: loadQuality, data: loadData };
+  document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-selected', x === b));
+    Object.keys(tabs).forEach((k) => { $('#tab-' + k).hidden = k !== b.dataset.tab; });
+    tabs[b.dataset.tab]();
+  });
+  // ---- student history
+  let kids = [];
+  async function loadKids() {
+    kids = await mc.api('/students').catch(() => []);
+    $('#kid').innerHTML = kids.map((k) => `<option value="${esc(k.id)}">${esc(k.display_name)}</option>`).join('') || '<option value="">No children</option>';
+    if (kids.length) loadKid();
+  }
+  async function loadKid() {
+    const id = $('#kid').value; if (!id) return;
+    $('#timeline').hidden = true;
+    const s = await mc.api(`/history/students/${id}/summary`);
+    const tile = (n, l) => `<div class="card"><b>${esc(n ?? '—')}</b><span class="subtle">${esc(l)}</span></div>`;
+    $('#sum').innerHTML = `<div class="lh-grid">${tile(s.sessions, 'sessions')}${tile(s.topics_studied, 'topics studied')}${tile(s.topics_mastered, 'mastered')}
+      ${tile(s.questions_attempted, 'questions')}${tile(s.correct, 'right')}${tile(s.incorrect, 'not yet right')}${tile(s.hints_used, 'hints')}
+      ${tile(s.recommended_next ? s.recommended_next.title : 'all done', 'next lesson')}</div>`
+      + (s.misconceptions.length ? `<div class="card"><h3>Possible misunderstandings</h3><ul>${s.misconceptions.map((m) =>
+        `<li>${esc(m.label)} — seen ${m.evidence}×, confidence ${Math.round(m.confidence * 100)}% (${esc(m.status)})</li>`).join('')}</ul></div>` : '');
+    const rows = await mc.api(`/history/students/${id}/sessions`);
+    $('#sessions').innerHTML = rows.map((r) => `<tr><td>${esc(when(r.started_at))}</td><td>${esc(r.topic || r.topic_id || '')}</td><td>${esc(r.teaching_mode || '')}</td>
+      <td>${esc(r.language || '')}</td><td>${esc(r.completion_status || r.status)}</td><td><button class="btn sm" data-s="${esc(r.id)}">Open</button></td></tr>`).join('')
+      || '<tr><td colspan="6" class="subtle">No lessons yet.</td></tr>';
+    $('#sessions').querySelectorAll('[data-s]').forEach((b) => b.onclick = () => openSession(b.dataset.s));
+  }
+  async function openSession(sid) {
+    const t = await mc.api(`/history/sessions/${sid}`);
+    $('#tlTitle').textContent = `Lesson ${when(t.session.started_at)}`;
+    $('#tl').innerHTML = t.timeline.map((i) => {
+      if (i.kind === 'turn') return `<li><span class="k ${esc(i.role)}">${esc(i.role)}</span>${esc(i.text)}</li>`;
+      if (i.kind === 'answer') return `<li><span class="k ${i.correct ? 'ok' : 'bad'}">answer</span>${esc(i.question)} → <b>${esc(i.answer)}</b> ${i.correct ? '✓' : '✗'}${i.misconception ? ' · ' + esc(i.misconception) : ''}</li>`;
+      if (i.kind === 'event') return `<li><span class="k">event</span>${esc(i.type)}${i.problem_id ? ' · ' + esc(i.problem_id) : ''}</li>`;
+      return `<li><span class="k">decision</span><b>${esc(i.action)}</b> — ${esc(i.reason)}</li>`;
+    }).join('');
+    $('#timeline').hidden = false;
+  }
+  $('#kid').onchange = () => loadKid().catch((e) => ui.toast(e.message, 'bad'));
+  $('#export').onclick = () => mc.guard(async () => {
+    const d = await mc.api(`/history/students/${$('#kid').value}/export`);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
+    a.download = 'learning-history.json'; a.click();
+  });
+  $('#erase').onclick = () => { if (confirm('Delete this child\'s learning history (conversations, answers, events)? Progress stays.'))
+    mc.guard(async () => { await mc.api(`/history/students/${$('#kid').value}`, { method: 'DELETE' }); ui.toast('History deleted'); loadKid(); }); };
+  // ---- RAG logs
+  async function loadRag() {
+    const q = new URLSearchParams({ limit: 200 }); if ($('#ragStatus').value) q.set('status', $('#ragStatus').value);
+    if ($('#ragSession').value.trim()) q.set('session_id', $('#ragSession').value.trim());
+    try {
+      const rows = await mc.api('/history/retrieval-logs?' + q);
+      $('#rag').innerHTML = rows.map((r) => `<tr><td>${esc(when(r.at))}</td><td>${esc(r.purpose)}</td><td>${esc(r.query)}</td><td>${esc(r.status)}</td>
+        <td>${r.latency_ms}</td><td>${(r.selected_ids || []).length}</td><td><button class="btn sm" data-r="${r.id}">Inspect</button></td></tr>`).join('')
+        || '<tr><td colspan="7" class="subtle">No searches logged yet.</td></tr>';
+      $('#rag').querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => {
+        $('#ragJson').textContent = JSON.stringify(await mc.api('/history/retrieval-logs/' + b.dataset.r), null, 2); $('#ragOne').hidden = false; });
+    } catch (e) { fail($('#rag'), 7)(e); }
+  }
+  $('#ragStatus').onchange = loadRag; $('#ragSession').onchange = loadRag;
+  // ---- quality and feedback
+  async function loadQuality() {
+    try {
+      const q = await mc.api('/history/quality');
+      const tile = (n, l) => `<div class="card"><b>${esc(n ?? '—')}</b><span class="subtle">${esc(l)}</span></div>`;
+      $('#quality').innerHTML = `<div class="lh-grid">${tile(q.retrieval.searches, 'searches')}${tile(Math.round(q.retrieval.empty_rate * 100) + '%', 'found nothing')}
+        ${tile(q.retrieval.avg_latency_ms, 'avg search ms')}${tile(q.answers.accuracy == null ? '—' : Math.round(q.answers.accuracy * 100) + '%', 'answers right')}
+        ${tile(q.feedback.open, 'open feedback')}${tile(q.dataset_records.pending || 0, 'examples to review')}</div>`;
+    } catch (e) { $('#quality').innerHTML = `<p class="subtle">${esc(e.status === 403 ? 'Not available for your role.' : e.message)}</p>`; }
+    try {
+      const fb = await mc.api('/history/feedback');
+      $('#fb').innerHTML = fb.map((f) => `<tr><td>${esc(f.feedback_type)}</td><td>${esc(f.content)}</td><td><code>${esc(f.session_id || '')}</code></td><td>${esc(f.review_status)}</td>
+        <td>${f.review_status === 'open' ? `<button class="btn sm" data-f="${f.id}">Mark fixed</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="subtle">No feedback yet.</td></tr>';
+      $('#fb').querySelectorAll('[data-f]').forEach((b) => b.onclick = () => mc.guard(async () => {
+        await mc.api('/history/feedback/' + b.dataset.f, { method: 'PATCH', body: { review_status: 'fixed' } }); loadQuality(); }));
+    } catch (e) { fail($('#fb'), 5)(e); }
+  }
+  // ---- datasets
+  async function loadData() {
+    try {
+      const v = await mc.api('/history/datasets/versions');
+      $('#versions').innerHTML = v.length ? `<div class="card"><h3>Dataset versions</h3><ul>${v.map((x) => `<li>v${x.version} (${esc(x.purpose)}): train ${x.counts.train || 0},
+        validation ${x.counts.validation || 0}, test ${x.counts.test || 0}${x.evaluations.length ? ` · ${x.evaluations.length} evaluation(s)` : ''}</li>`).join('')}</ul></div>` : '';
+    } catch (e) { $('#versions').innerHTML = ''; }
+    const q = $('#dsStatus').value ? '?status=' + $('#dsStatus').value : '';
+    try {
+      const rows = await mc.api('/history/datasets/records' + q);
+      $('#records').innerHTML = rows.map((r) => `<tr><td><code>${esc(r.pseudonym)}</code></td><td>${esc(r.category)}</td>
+        <td>${esc(r.input_context.question || r.input_context.student_turns || '')}${r.input_context.student_answer ? ' → ' + esc(r.input_context.student_answer) : ''}</td>
+        <td class="subtle">${esc(r.expected_behavior)}</td><td>${esc(r.privacy_review_status)}</td>
+        <td>${r.annotation_status === 'pending' && r.privacy_review_status === 'passed' ? `<button class="btn sm" data-a="${r.id}">Approve</button> <button class="btn sm" data-x="${r.id}">Reject</button>` : esc(r.annotation_status)}</td></tr>`).join('')
+        || '<tr><td colspan="6" class="subtle">No examples. Only children whose parent allowed it are collected.</td></tr>';
+      const act = (id, decision) => mc.guard(async () => { await mc.api(`/history/datasets/records/${id}/review`, { body: { decision } }); loadData(); });
+      $('#records').querySelectorAll('[data-a]').forEach((b) => b.onclick = () => act(b.dataset.a, 'approved'));
+      $('#records').querySelectorAll('[data-x]').forEach((b) => b.onclick = () => act(b.dataset.x, 'rejected'));
+    } catch (e) { fail($('#records'), 6)(e); }
+  }
+  $('#dsStatus').onchange = loadData;
+  $('#collect').onclick = () => mc.guard(async () => { const r = await mc.api('/history/datasets/collect', { method: 'POST' });
+    ui.toast(Object.values(r.added).reduce((a, b) => a + b, 0) + ' new examples'); loadData(); });
+  $('#build').onclick = () => mc.guard(async () => { const v = await mc.api('/history/datasets/versions', { body: {} }); ui.toast('Dataset v' + v.version + ' built'); loadData(); });
+  loadKids().catch((e) => ui.toast(e.message, 'bad'));
+})();
+</script>{% endblock %}

@@ -17,7 +17,7 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import db
-from .api import accounts, audio, curriculum, developer, school, stt, teaching, topics, websocket
+from .api import accounts, audio, curriculum, developer, history, school, stt, teaching, topics, websocket
 from .config import settings
 from .curriculum import materials
 from .curriculum import service as curriculum_service
@@ -38,7 +38,7 @@ def create_app(mount_studio=True, database_url=None):
     with db.session_scope() as s:
         bootstrap_admin(s)
 
-    for r in (accounts.router, school.router, developer.router, curriculum.router, topics.router, teaching.router, stt.router, audio.router, websocket.router):
+    for r in (accounts.router, school.router, developer.router, curriculum.router, topics.router, history.router, teaching.router, stt.router, audio.router, websocket.router):
         app.include_router(r)
 
     @app.get("/healthz", tags=["health"])

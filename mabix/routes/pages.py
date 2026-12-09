@@ -62,6 +62,12 @@ def mc_curriculum():
     return _mabcat_page("mabcat/curriculum.html", "mc-curriculum")
 
 
+@bp.route("/learning")
+@auth.role_required("teacher", "parent")
+def mc_learning():
+    return _mabcat_page("mabcat/learning.html", "mc-learning")
+
+
 @bp.route("/classes")
 @auth.role_required("teacher")
 def mc_classes():

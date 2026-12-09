@@ -36,6 +36,7 @@ from ..conversation.language import LanguageManager, describe as describe_langua
 from ..conversation.orchestrator import ConversationOrchestrator
 from ..conversation.self_echo import SelfEcho
 from . import protocol
+from .. import realtime
 
 try:  # lessons first: video jobs in the studio give way while a child is taught (mabix/gpu_guard.py)
     from mabix import gpu_guard
@@ -127,6 +128,7 @@ class Conn:
         self.self_echo = SelfEcho()  # what she just said, so her own voice is not taken for the child
         self.last_activity = time.time()
         self.closed = False
+        self.rt = realtime.Tracker()  # envelope (seq, message_id, ts, turn_id) and per-turn latency
 
     async def send(self, msg):
         if self.closed:
@@ -136,6 +138,7 @@ class Conn:
                 if isinstance(msg, (bytes, bytearray)):
                     await self.ws.send_bytes(bytes(msg))
                 else:
+                    msg = self.rt.stamp(dict(msg)) if isinstance(msg, dict) else msg
                     await self.ws.send_text(json.dumps(msg, default=str, ensure_ascii=False))
             except Exception:
                 self.closed = True
@@ -291,7 +294,7 @@ async def _start_voice(conn):
     conn.voice = await pipecat_session.VoiceSession(conn, st, language=getattr(conn, "language", None),
                                                     on_final=_make_on_final(conn, True)).start()
     conn.voice.choose_language = conn.langs.stt_language if conn.langs else None
-    conn.voice.on_interrupt = lambda reason, played_ms=None: _note_interrupt(conn, reason, played_ms)
+    conn.voice.on_interrupt = lambda reason, played_ms=None: _note_interrupt(conn, reason, played_ms, time.perf_counter())
     conn.voice.on_no_speech = lambda: _on_no_speech(conn)
 
 
@@ -401,6 +404,7 @@ async def teaching_ws(ws: WebSocket, device_id: str):
         pass
     finally:
         conn.closed = True
+        conn.rt.finish()
         hub.remove(device_id, conn)
         if conn.tts_task:
             conn.tts_task.cancel()
@@ -444,8 +448,13 @@ async def _start_session(conn, msg):
 
 async def _teach_message(conn, msg):
     t = msg.get("type")
+    if conn.rt.duplicate(msg):  # the same message sent again (a resend after a reconnect): answered once
+        log.info("duplicate message %s ignored", msg.get("message_id"))
+        return
     if t in CHILD_TURNS:
         _lesson_turn(conn)
+        if t != "tts_request":
+            conn.rt.begin(t, conn.session_id, str(msg.get("input") or "text")[:10])
     if t == "heartbeat":
         await conn.send({"type": "heartbeat_ack", "server_time": time.time(), "session_id": conn.session_id})
         return
@@ -495,9 +504,11 @@ async def _teach_message(conn, msg):
             conn.voice.robot_speaking = t == "playback_started"
         return
     if t == "interrupt":
+        t0 = time.perf_counter()
         await _stop_speaking(conn)
         await conn.send(expression("listening"))
         await _note_interrupt(conn, str(msg.get("reason") or "touch")[:20], msg.get("played_ms"))
+        realtime.barge_in((time.perf_counter() - t0) * 1000, str(msg.get("reason") or "touch")[:20], conn.session_id)
         return
     if t == "standby":  # the robot rests: only speech with the wake phrase ("Hey Mab Cat") is answered
         on = bool(msg.get("on", True))
@@ -665,7 +676,7 @@ async def _switch_language(conn, sw):
     await deliver(conn, out, lang)
 
 
-async def _note_interrupt(conn, reason, played_ms=None):
+async def _note_interrupt(conn, reason, played_ms=None, t0=None):
     """The child talked over Mab Cat (voice) or tapped her (touch): remember what was left unsaid and which
     lesson step was interrupted. The lesson then waits for "continue" (its step timer is held)."""
     remaining = conn.voice.remaining(played_ms) if conn.voice else []
@@ -675,6 +686,8 @@ async def _note_interrupt(conn, reason, played_ms=None):
                                 {"reason": reason, "unsaid": " ".join(remaining)[:600]})
     await conn.send({"type": "interrupt_ack", "session_id": conn.session_id, "reason": reason,
                      "unsaid_sentences": len(remaining)})
+    if t0 is not None:  # voice barge-in (the pipeline already cut the audio): noticed -> acknowledged
+        realtime.barge_in((time.perf_counter() - t0) * 1000, reason, conn.session_id)
 
 
 async def _on_no_speech(conn):
@@ -697,6 +710,7 @@ async def _end_session(conn):
         s.status, s.ended_at = "ended", utcnow()
         summary = student_engine.summary(db, st)
     await conn.send({"type": "session_ended", "session_id": conn.session_id, "summary": summary})
+    conn.rt.finish()
     if gpu_guard is not None:
         gpu_guard.ended(conn.session_id)
     await conn.send(expression("sleeping"))
@@ -722,6 +736,9 @@ def _make_on_final(conn, forward):
             await _on_no_speech(target)  # if it stopped her, she goes on where she stopped
             return
         target.interrupt_info = None  # real words: not a false interruption
+        end_t = getattr(conn.voice, "speech_end_t", None) if conn.voice else None
+        target.rt.begin("voice", target.session_id, "voice",
+                        (time.perf_counter() - end_t) * 1000 if end_t else None)  # STT + end-of-turn wait
         await target.send({"type": "student_transcript", "session_id": target.session_id, "text": ev["text"],
                            "language": ev["language"], "provider": ev["provider"]})
         lid = ev.get("lid") or {}
@@ -1179,3 +1196,26 @@ async def teach_on_robot(device_id: str, body: dict, user=Depends(current_user))
     return {"ok": True, "device_id": device_id, "session_id": robot.session_id,
             "board": "teach" in robot.features,
             "title": next((m.get("title") for m in out if m.get("type") == "lesson_update"), None)}
+
+
+# ------------------------------------------------------------- real-time diagnostics (developer, admin)
+@router.get("/api/v1/diagnostics/realtime", tags=["diagnostics"])
+def realtime_diagnostics(limit: int = 50, user: User = Depends(current_user)):
+    """Per-stage latency of recent turns (STT, first text, first audio, total), barge-in time, curriculum
+    search time, live connections and message counters. No child's words or names."""
+    if user.role not in ("admin", "developer"):
+        raise HTTPException(403, "Requires role: developer")
+    from sqlalchemy import select as _select
+    from ..models import RetrievalLog
+    out = realtime.summary(max(1, min(limit, 500)))
+    with session_scope() as db:
+        rows = db.execute(_select(RetrievalLog.latency_ms, RetrievalLog.status).order_by(RetrievalLog.id.desc())
+                          .limit(500)).all()
+    out["retrieval_ms"] = realtime._stats([r[0] for r in rows])
+    out["retrieval_status"] = {k: sum(1 for r in rows if r[1] == k) for k in {r[1] for r in rows}}
+    out["live"] = {"devices": sum(1 for v in hub.conns.values() if v),
+                   "connections": sum(len(v) for v in hub.conns.values()),
+                   "robots": sum(1 for v in hub.conns.values() for c in v if c.is_robot),
+                   "teaching_sessions": sum(1 for v in hub.conns.values() for c in v if c.kind == "teach" and c.session_id),
+                   "voice_pipelines": sum(1 for v in hub.conns.values() for c in v if c.voice)}
+    return out

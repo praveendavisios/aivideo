@@ -30,6 +30,11 @@ Clients that cannot send binary frames may send `{"type":"audio_chunk","sequence
 
 Sequence handling: a frame whose sequence ≤ the last one received is a duplicate/late frame and is dropped (counted in `dropped_chunks`); gaps are logged and tolerated.
 
+Envelope (every JSON message from the server, added to its own fields): `seq` (per connection, +1 per JSON
+message), `message_id` (`<connection>-<seq>`), `ts` (server epoch seconds) and, for replies to a child's message or
+speech, `turn_id`. Clients may send `message_id` with their own messages: a repeated id (a resend after a
+reconnect) is ignored. Old clients ignore these keys. See REALTIME_AUDIT.md.
+
 ## 2. Authentication (first message, within 10 s)
 
 ```json

@@ -15,7 +15,7 @@ from .db import get_db, utcnow
 from .models import ApiKey, ApiToken, AuditLog, ClassGroup, ClassMember, Device, Student, User
 
 log = logging.getLogger("mabcat.security")
-ROLES = ("admin", "teacher", "parent")
+ROLES = ("admin", "teacher", "parent", "developer")  # developer: retrieval/decision logs and anonymised data, no children
 
 
 def sha256(s):
@@ -168,6 +168,8 @@ def visible_student_ids(db, user):
         return None  # all
     if user.role == "parent":
         return set(db.scalars(select(Student.id).where(Student.parent_id == user.id)))
+    if user.role != "teacher":  # a developer sees no child
+        return set()
     # teacher: students in their classes, plus students of their center
     q = select(ClassMember.student_id).join(ClassGroup, ClassGroup.id == ClassMember.class_id) \
         .where(ClassGroup.teacher_id == user.id)

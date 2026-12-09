@@ -20,11 +20,12 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from ..curriculum import lesson_planner, rag, service, topic_parts
+from ..curriculum import context as cur_context, lesson_planner, rag, service, topic_parts
 from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress, Turn
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
+from ..history import learner as history_learner, log as hlog, misconceptions as hmis
 from . import accessibility, checks, fun, lesson_board, llm, mastery, math_eval, rough, scenes, stages, student_engine
 from .personas import persona_for_subject, system_prompt
 
@@ -204,9 +205,36 @@ class TeacherEngine:
                "engine": engine, "sources": sources or [], **extra}
         self.out.append(expression(emotion))
         self.out.append(msg)
-        self.db.add(Turn(session_id=self.session.id, role="teacher", text=msg["text"],
+        self.db.add(Turn(session_id=self.session.id, role="teacher", text=msg["text"], message_type="speech",
+                         topic_id=self.state.get("node_id"), teaching_state=self.state.get("stage"),
                          meta={"emotion": emotion, "engine": engine, "sources": msg["sources"], "kind": kind}))
         return msg
+
+    def _begin_history(self, node, mode, assessment=False):
+        """The session's place in the curriculum, the start event and decision, and the history Mab Cat uses:
+        a likely misconception is revised in one line first. The topic itself is never changed by history."""
+        ch = node
+        while ch is not None and ch.level != "chapter":
+            ch = self.db.get(CurriculumNode, ch.parent_id) if ch.parent_id else None
+        cur = self.db.get(Curriculum, node.curriculum_id)
+        s = self.session
+        s.chapter_id, s.curriculum_version, s.teaching_mode = (ch.id if ch else None), (cur.version if cur else None), mode
+        s.language, s.completion_status = self.state.get("lang") or self.student.preferred_language, None
+        nxt = student_engine.next_node(self.db, self.student)
+        why = "the next lesson in the curriculum order" if nxt and nxt["node_id"] == node.id else "chosen by the teacher or child"
+        hlog.event(self.db, s, "ASSESSMENT_STARTED" if assessment else "CONCEPT_INTRODUCED", node.id, mode=mode)
+        hlog.decision(self.db, s, f"start_{mode}", f"{node.title}: {why}", self.state.get("stage"), stages.LOADING_CURRICULUM,
+                      node.id, {"next_in_order": nxt and nxt["node_id"]})
+        if self.state.get("revised"):
+            return None
+        op = history_learner.opening(self.db, self.student, node)
+        if op:
+            self.state["revised"] = op["kind"]
+            hlog.event(self.db, s, "HISTORY_USED", node.id, misconception=op["kind"], confidence=op["confidence"])
+            hlog.decision(self.db, s, "revise_first", f"a likely misconception from earlier ({op['kind']}, seen "
+                          f"{op['evidence']} times): revise it in one line, then teach {node.title} as planned",
+                          topic_id=node.id, context=op)
+        return op
 
     def _save(self):
         self.session.state = self.state
@@ -336,6 +364,9 @@ class TeacherEngine:
                       "gentle": self._acc()["small_steps"], **keep}
         if course:
             self.state["course"] = node.curriculum_id
+        op = self._begin_history(node, "lesson")
+        if op:
+            self.say(op["say"], "encouraging", support="revise")
         if self.state.get("teach"):
             return self._start_board_lesson(node, plan, qs)
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title, "where": self._where(node),
@@ -418,6 +449,9 @@ class TeacherEngine:
                       "persona": plan.persona, "q_index": 0, "attempts": 0, "questions": qs, "correct": 0,
                       "difficulty": diff, "worksheet": True, "lang": lang, "status": progress.status,
                       "gentle": self._acc()["small_steps"], **keep}
+        op = self._begin_history(node, "worksheet", assessment=whole)
+        if op:
+            self.say(op["say"], "encouraging", support="revise")
         say = lead or phrases.text(lang, "worksheet_go", title=node.title)
         self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title, "where": self._where(node),
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs), "worksheet": True,
@@ -671,7 +705,16 @@ class TeacherEngine:
     def settle_stage(self):
         """After every turn: where the conversation is now (a lesson waiting for the child, paused, or done)."""
         st = self.state
+        was = st.get("stage")
+        out = self._settle(st)
+        if was == stages.PAUSED and out != stages.PAUSED:
+            hlog.event(self.db, self.session, "SESSION_RESUMED", st.get("node_id"))
+        return out
+
+    def _settle(self, st):
         if self.conv.get("paused"):
+            if st.get("stage") != stages.PAUSED:
+                hlog.event(self.db, self.session, "SESSION_PAUSED", st.get("node_id"))
             stages.to(st, stages.PAUSED, "paused")
         elif st.get("mode") == "lesson" and st.get("phase") in ("teaching", "awaiting_answer"):
             if st.get("stage") != stages.WAITING_FOR_STUDENT:
@@ -727,6 +770,7 @@ class TeacherEngine:
                              "reason": "waiting_for_student"})
             return self.out
         if action == "next":
+            hlog.event(self.db, self.session, "TEACHING_STEP_COMPLETED", st.get("node_id"), step=st["step"] + 1)
             self._advance()
         elif action == "back":
             st["step"] = max(0, st["step"] - 1)
@@ -825,6 +869,9 @@ class TeacherEngine:
             self._finish_lesson()
 
     def _close_lesson(self):
+        self.session.completion_status = "stopped"
+        hlog.decision(self.db, self.session, "stop_lesson", "the child or the teacher stopped the lesson",
+                      self.state.get("stage"), stages.LESSON_COMPLETED, self.state.get("node_id"))
         self.out.append({"type": "teach_close", "session_id": self.session.id, "reason": "stopped"})
         self.say(lesson_board.phrase(self.state.get("lang", "en"), "stopped"), "happy")
         self.state = {"mode": "chat", **{k: self.state[k] for k in self.KEEP if k in self.state}}
@@ -845,7 +892,12 @@ class TeacherEngine:
             msg["silent"] = True  # already said by the line before it
         self.out.append(msg)
         if announce:
-            self.db.add(Turn(session_id=self.session.id, role="teacher", text=text, meta={"kind": "quiz_question"}))
+            self.db.add(Turn(session_id=self.session.id, role="teacher", text=text, message_type="speech",
+                             topic_id=self.state.get("node_id"), teaching_state=stages.ASKING_QUESTION,
+                             meta={"kind": "quiz_question", "problem_id": q.get("problem_id")}))
+            self.state["q_hints"] = 0
+            hlog.event(self.db, self.session, "QUESTION_ASKED", self.state.get("node_id"), q.get("problem_id"),
+                       index=n, total=total, part=q.get("part"))
         self.out.append(expression("listening"))
         stages.to(self.state, stages.WAITING_FOR_STUDENT, "quiz")
 
@@ -949,6 +1001,10 @@ class TeacherEngine:
         worksheet = bool(self.state.get("worksheet"))
         if not worksheet:  # gone through to the end: the next chapter is not held up by it (student_engine.next_node)
             student_engine.mark_finished(self.db, self.student, node.id)
+        assessed = worksheet and any(q.get("part") == "assessment" for q in self.state["questions"])
+        hlog.event(self.db, self.session, "ASSESSMENT_COMPLETED" if assessed else "TOPIC_COMPLETED", node.id,
+                   right=right, total=total)
+        self.session.completion_status = "completed"
         following = (student_engine.next_node(self.db, self.student) if worksheet else self._following_lesson(node)) if board else None
         if following:
             following = {"node_id": following["node_id"], "title": following["title"],
@@ -1179,12 +1235,18 @@ class TeacherEngine:
         dont_know = bool(DONT_KNOW.search(text) or _nothing(text, q.get("expected_answer")))
         if not dont_know and llm.available() and not evaluate_offline(text, q.get("expected_answer", ""), q["question"])["correct"]:
             dont_know = means_dont_know(text, q["question"])  # "I have no clue what that is", in any words
+        nid, pid = self.state["node_id"], q.get("problem_id")
         if dont_know:
             self.state["attempts"] += 1
             if self.state["attempts"] >= len(self.SCAFFOLD):  # a try (score 0): the lesson shows as started, not mastered
-                student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"],
-                                              text, q.get("expected_answer", ""), 0.0, False, "dont_know")
+                student_engine.record_attempt(self.db, self.session, self.student, nid, q["question"],
+                                              text, q.get("expected_answer", ""), 0.0, False, "dont_know",
+                                              problem_id=pid, hint_count=self.state.get("q_hints", 0))
             kind, ex = self._pick_help(q, dont_know=True)
+            hlog.event(self.db, self.session, "STUDENT_RESPONDED", nid, pid, dont_know=True)
+            hlog.decision(self.db, self.session, f"help_{kind}", f"the child does not know yet (try {self.state['attempts']}): "
+                          "a smaller piece of help, never the answer", stages.EVALUATING_ANSWER, stages.WAITING_FOR_STUDENT,
+                          nid, {"attempts": self.state["attempts"], "hints": self.state.get("q_hints", 0)})
             return self._scaffold(q, {}, self._p("dont_know"), kind=kind, ex=ex)
         persona, engine = self._persona(), "offline"
         ev = math_eval.check(text, q.get("expected_answer", ""), q["question"])  # maths: never the model's guess
@@ -1197,13 +1259,40 @@ class TeacherEngine:
                 log.warning("LLM evaluation failed: %s", exc)
         ev = ev or evaluate_offline(text, q.get("expected_answer", ""), q["question"])
         self.state["attempts"] += 1
-        p = student_engine.record_attempt(self.db, self.session, self.student, self.state["node_id"], q["question"], text,
+        mis = None if ev["correct"] else math_eval.misconception(q["question"], text, q.get("expected_answer", ""))
+        p = student_engine.record_attempt(self.db, self.session, self.student, nid, q["question"], text,
                                           q.get("expected_answer", ""), ev["score"], ev["correct"], ev["evaluator"],
-                                          helped=self._helped())
+                                          helped=self._helped(), problem_id=pid, misconception=mis and mis["kind"],
+                                          hint_count=self.state.get("q_hints", 0))
+        hlog.event(self.db, self.session, "STUDENT_RESPONDED", nid, pid, attempt=self.state["attempts"])
+        hlog.event(self.db, self.session, "ANSWER_CORRECT" if ev["correct"] else "ANSWER_INCORRECT", nid, pid,
+                   evaluator=ev["evaluator"], score=ev["score"])
+        seen = None
+        if mis:  # one wrong answer is a suspicion: the evidence and its confidence are kept (history/misconceptions)
+            seen = hmis.note_wrong(self.db, self.student.id, nid, mis, pid, q["question"], text)
+            hlog.event(self.db, self.session, "MISCONCEPTION_DETECTED", nid, pid, kind=mis["kind"],
+                       evidence=seen.evidence, confidence=seen.confidence)
+            ev = {**ev, "misconception": mis["label"], "hint": ev.get("hint") or mis["hint"]}
+        elif ev["correct"]:
+            hmis.note_right(self.db, self.student.id, nid)
         verdict = mastery.verdict(ev["score"], ev["correct"], mastery.rules_for(self.db, self.student))
         if p is not None:
             self.state["status"] = p.status
         kind, ex = (None, None) if ev["correct"] else self._pick_help(q)
+        if seen is not None and seen.evidence >= 2 and kind == "hint":
+            kind, ex = "explain", None  # the same mistake again: the topic's procedure again, simpler, then an easier question
+        if not ev["correct"]:
+            hlog.decision(self.db, self.session, f"help_{kind}",
+                          f"wrong answer (try {self.state['attempts']})" + (f"; suspected misconception {mis['kind']} "
+                          f"(seen {seen.evidence}x, confidence {seen.confidence})" if mis else ""),
+                          stages.EVALUATING_ANSWER, stages.WAITING_FOR_STUDENT, nid,
+                          {"correct": False, "attempts": self.state["attempts"], "hints": self.state.get("q_hints", 0),
+                           "misconception": mis["kind"] if mis else None, "status": p.status if p is not None else None})
+        else:
+            hlog.decision(self.db, self.session, "next_question", "right answer: go on in the curriculum order",
+                          stages.EVALUATING_ANSWER, stages.ADVANCING_STEP, nid,
+                          {"correct": True, "attempts": self.state["attempts"],
+                           "status": p.status if p is not None else None})
         self.out.append({"type": "answer_evaluation", "session_id": self.session.id, "question_index": self.state["q_index"] + 1,
                          "score": ev["score"], "correct": ev["correct"], "verdict": verdict, "evaluator": ev["evaluator"],
                          "attempt": self.state["attempts"], "support": kind,
@@ -1281,6 +1370,9 @@ class TeacherEngine:
             self._noted(kind)
         if kind == "hint":
             hint = self._hint(q, ev)
+            self.state["q_hints"] = self.state.get("q_hints", 0) + 1
+            hlog.event(self.db, self.session, "HINT_PROVIDED", self.state.get("node_id"), q.get("problem_id"),
+                       misconception=ev.get("misconception"))
             self.say(f"{lead} {hint} {self._p('take_time')}", "encouraging", engine, support="hint")
             self._help("hint", [hint])
         elif kind == "example":  # a small example from the curriculum, step by step on the rough sheet
@@ -1515,6 +1607,8 @@ class TeacherEngine:
             self._help("hint", [fun.hint(q, self.state.get("lang", "en"))])
             return
         node = self.db.get(CurriculumNode, self.state["node_id"])
+        hlog.event(self.db, self.session, "RETEACH_TRIGGERED", node.id, q.get("problem_id"),
+                   misconception=ev.get("misconception"))
         step = self._teaching_step(q) if self.state.get("teach") else None
         if step:
             exp_words = set(str(q.get("expected_answer") or "").lower().split())
@@ -1522,9 +1616,13 @@ class TeacherEngine:
                        highlight=[h for h in step.get("highlight") or [] if h.lower() not in exp_words],
                        picture=scenes.for_step(step, self.state.get("lang", "en")))
         if llm.available():
-            hits = rag.search(self.db, [node.curriculum_id], q["question"], k=3, node_id=node.id,
-                              only_nodes=self._topic_nodes(node), student=True)  # this topic only, no answer key
-            ctx = "\n".join(f"[S{i + 1}] {h['text']}" for i, h in enumerate(hits))
+            trace = {}  # this topic only, never an answer key; the search is logged (history/log.py)
+            pack = cur_context.build(self.db, node, q["question"], self.student, question=q["question"],
+                                     step=(step or {}).get("title"), k=3, trace=trace,
+                                     misconceptions=[ev["misconception"]] if ev.get("misconception") else [])
+            hits = pack["hits"]
+            hlog.retrieval(self.db, trace, "reteach", self.session.id, node.id)
+            ctx = cur_context.render(pack)
             try:
                 data = llm.chat_json([
                     {"role": "system", "content": system_prompt(self._persona(), self.student, self.reply_language())},
@@ -1560,7 +1658,9 @@ class TeacherEngine:
         # in a lesson: only the active curriculum; never an answer key (the child has not answered yet)
         active = [self.session.curriculum_id] if node_id and self.session.curriculum_id in self._curricula() \
             else self._curricula()
-        hits = rag.search(self.db, active, text, k=4, node_id=node_id, student=True)
+        trace = {}
+        hits = rag.search(self.db, active, text, k=4, node_id=node_id, student=True, trace=trace)
+        hlog.retrieval(self.db, trace, "chat", self.session.id, node_id)
         reply = self.reply_language()
         if llm.available():
             ctx = "\n\n".join(f"[S{i + 1}] ({h['source']['filename']} p.{h['source']['page']}) {h['text']}" for i, h in enumerate(hits))
@@ -1639,7 +1739,9 @@ class TeacherEngine:
         if not text:
             return self.out
         lang = language or code_switching.label(text)  # e.g. "ml-en" keeps the mix
-        self.db.add(Turn(session_id=self.session.id, role="student", text=text, language=lang, meta=meta or {}))
+        self.db.add(Turn(session_id=self.session.id, role="student", text=text, language=lang, meta=meta or {},
+                         message_type="voice" if (meta or {}).get("stt") or (meta or {}).get("source") == "voice" else "text",
+                         topic_id=self.state.get("node_id"), teaching_state=self.state.get("stage")))
         self.out.append(expression("thinking"))
         lesson = self.state.get("mode") == "lesson"
         awaiting = lesson and self.state.get("phase") == "awaiting_answer"

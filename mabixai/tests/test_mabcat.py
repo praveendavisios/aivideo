@@ -394,7 +394,9 @@ def test_robot_commands_and_heartbeat(client, world):
         recv_until(ws, {"robot_expression"})
         ws.send_text(json.dumps({"type": "robot_expression", "expression": "listening", "ear_left": 25, "ear_right": 25}))
         got, _ = recv_until(ws, {"robot_expression"})
+        env = {k: got[-1].pop(k) for k in ("seq", "message_id", "ts", "turn_id") if k in got[-1]}
         assert got[-1] == {"type": "robot_expression", "expression": "listening", "ear_left": 25, "ear_right": 25, "echo": True}
+        assert env["seq"] >= 1 and env["message_id"].endswith(f"-{env['seq']}")
         ws.send_text(json.dumps({"type": "robot_expression", "expression": "happy", "ear_left": 200}))
         assert recv_until(ws, {"error"})[0][-1]["code"] == "bad_message"
         ws.send_text(json.dumps({"type": "heartbeat"}))
