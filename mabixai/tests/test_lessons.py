@@ -239,7 +239,10 @@ def test_dashboard_shows_what_a_curriculum_teaches_and_how(client, home):
     assert all(st["say"] and st["picture"] is not None for st in pv["steps"])
     assert all(st["picture"]["shapes"] for st in pv["steps"] if st["kind"] != "draw")
     find = next(st for st in pv["steps"] if st["kind"] == "find")
-    assert find["find"]["answer"] in [p["name"] for p in find["picture"]["parts"]]  # the teacher sees the answer
+    assert "answer" not in find["find"] and all("expected_answer" not in q for q in pv["questions"])  # a parent: no answers
+    adm = client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["admin"]).json()
+    afind = next(st for st in adm["steps"] if st["kind"] == "find")
+    assert afind["find"]["answer"] in [p["name"] for p in afind["picture"]["parts"]]  # the teacher sees the answer
     assert pv["questions"] and all(q["question"] for q in pv["questions"])
     assert client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=stranger).status_code == 404
     ml = client.get(f"/api/v1/nodes/{photo['node_id']}/preview", headers=home["admin"], params={"lang": "ml"}).json()

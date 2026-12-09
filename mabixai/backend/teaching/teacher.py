@@ -20,12 +20,12 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from ..curriculum import lesson_planner, rag, service
+from ..curriculum import lesson_planner, rag, service, topic_parts
 from ..models import CurriculumNode, Curriculum, LessonPlan, Material, Progress, Turn
 from ..speech.language import code_switching
 from .. import languages
 from ..conversation import phrases
-from . import accessibility, checks, fun, lesson_board, llm, mastery, rough, scenes, stages, student_engine
+from . import accessibility, checks, fun, lesson_board, llm, mastery, math_eval, rough, scenes, stages, student_engine
 from .personas import persona_for_subject, system_prompt
 
 log = logging.getLogger("mabcat.teacher")
@@ -123,7 +123,11 @@ def evaluate_offline(answer, expected, question=""):
 
     Words already in the question don't count (for "What is stomata?" saying "stomata" proves nothing).
     Long book definitions need ~a third of their key words; short answers need half.
+    Maths answers are marked by teaching/math_eval.py (77 = seventy-seven = 7 tens 7 ones; $1.25 = 125 cents).
     """
+    m = math_eval.check(answer, expected, question)
+    if m is not None:
+        return m
     exp = _tokens(expected) - _tokens(question)
     if not exp:
         return {"score": 0.5, "correct": True, "evaluator": "ungraded",
@@ -167,6 +171,22 @@ class TeacherEngine:
         # assigned and published only: the session's own curriculum_id is one of these (checked at session_start)
         return student_engine.curricula_for(self.db, self.student)
 
+    def _where(self, node):
+        """Where this lesson sits in the curriculum, for the child's screen: curriculum › chapter › topic, and
+        the topic's learning objective (never an answer)."""
+        cur = self.db.get(Curriculum, node.curriculum_id)
+        ch = node
+        while ch is not None and ch.level != "chapter":
+            ch = self.db.get(CurriculumNode, ch.parent_id) if ch.parent_id else None
+        return {"curriculum": {"id": cur.id, "title": cur.title} if cur else None,
+                "chapter": {"id": ch.id, "title": ch.title} if ch else None,
+                "topic": {"id": node.id, "title": node.title}, "objective": next(iter(node.objectives or []), None)}
+
+    def _topic_nodes(self, node):
+        """The topic and the part headings stored as nodes under it ("Teaching Procedure", "Worked Examples")."""
+        owned, _ = topic_parts.curriculum_parts(self.db, node.curriculum_id)
+        return [node.id] + [n.id for part, n in owned.get(node.id, []) if part != "answers"]
+
     def _persona(self):
         if self.state.get("persona"):
             return self.state["persona"]
@@ -209,11 +229,28 @@ class TeacherEngine:
         """The questions Mab Cat asks, from the curriculum only: a lesson plan a teacher approved (they checked
         every question), else the uploaded book's own questions (with the book's answer, or the plan's answer to
         that same question), then the book's definitions ("What is chlorophyll?"). Never a question a language
-        model made up for an unchecked plan."""
+        model made up for an unchecked plan.
+        A topic whose document has practice problems or a topic assessment (curriculum/topic_parts.py) is
+        taught from exactly those, practice first, each traceable by its problem id: the original problems
+        come before anything else."""
+        doc = [p for p in topic_parts.problems(self.db, node) if p["kind"] in ("practice", "assessment")]
         content = plan.content or {}
+        norm = lambda t: " ".join(re.findall(r"\w+", (t or "").lower()))  # noqa: E731
+        if doc:
+            out = [{"question": p["text"], "expected_answer": p["expected_answer"], "explanation": p["explanation"],
+                    "problem_id": p["problem_id"], "part": p["kind"], "difficulty": p["difficulty"],
+                    "curriculum_id": p["curriculum_id"], "chapter_id": p["chapter_id"], "topic_id": p["topic_id"],
+                    "source": p["source"]} for p in doc]
+            if plan.status == "approved":  # a teacher's own extra questions on this topic: after the practice
+                seen = {norm(q["question"]) for q in out}
+                extra = [q for q in content.get("questions") or [] if isinstance(q, dict) and q.get("question")
+                         and norm(q["question"]) not in seen]
+                at = next((i for i, q in enumerate(out) if q["part"] == "assessment"), len(out))
+                out[at:at] = [{**q, "part": "teacher", "topic_id": node.id, "curriculum_id": node.curriculum_id}
+                              for q in extra]
+            return out
         if plan.status == "approved":
             return [q for q in content.get("questions") or [] if isinstance(q, dict) and q.get("question")]
-        norm = lambda t: " ".join(re.findall(r"\w+", (t or "").lower()))  # noqa: E731
         planned = {norm(q.get("question")): q for q in content.get("questions") or [] if isinstance(q, dict)}
         out, seen = [], set()
         for q in node.questions or []:
@@ -277,6 +314,8 @@ class TeacherEngine:
         if not node or node.curriculum_id not in self._curricula():
             self.out.append({"type": "error", "code": "node_not_found", "message": "That lesson is not assigned to this student."})
             return self.out
+        if node.level == "chapter" and service.has_topics(self.db, node):  # the chapter assessment, after its topics
+            return self.start_worksheet(node.id)
         plan = self._plan(node)
         c = plan.content
         for k in ("offer", "paused", "interrupted"):
@@ -287,8 +326,8 @@ class TeacherEngine:
         if self._acc()["small_steps"]:  # accessibility: fewer questions, a worked example before any hint
             diff = 1
         qs = self._curriculum_questions(node, plan)
-        if diff == 1:
-            qs = qs[:4]
+        if diff == 1:  # a few practice problems, then the whole topic assessment (it decides the mastery)
+            qs = [q for q in qs if q.get("part") != "assessment"][:4] + [q for q in qs if q.get("part") == "assessment"]
         qs = self._with_options(qs)
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         self.state = {"mode": "lesson", "phase": "awaiting_answer" if qs else "done", "node_id": node.id,
@@ -299,7 +338,7 @@ class TeacherEngine:
             self.state["course"] = node.curriculum_id
         if self.state.get("teach"):
             return self._start_board_lesson(node, plan, qs)
-        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title, "where": self._where(node),
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs),
                          "objectives": c.get("learning_objectives", []), "step": "introduction"})
         name = self.student.display_name
@@ -338,7 +377,7 @@ class TeacherEngine:
         stages.to(self.state, stages.LOADING_CURRICULUM, "lesson")
         self.state.update(phase="teaching", steps=steps, step=0, lang=lang, steps_by=gen,
                           image=self._illustration(node))
-        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title, "where": self._where(node),
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs),
                          "objectives": plan.content.get("learning_objectives", []), "step": "introduction",
                          "board_steps": len(steps), "steps_by": gen, "course": bool(self.state.get("course"))})
@@ -371,7 +410,8 @@ class TeacherEngine:
         diff = student_engine.difficulty(self.student, progress)
         if self._acc()["small_steps"]:
             diff = 1
-        qs = self._with_options(qs[:4] if diff == 1 else qs[:self.WORKSHEET_QS])
+        whole = node.level == "chapter" or any(q.get("part") == "assessment" for q in qs)  # an assessment: all of it
+        qs = self._with_options(qs if whole else qs[:4] if diff == 1 else qs[:self.WORKSHEET_QS])
         keep = {k: self.state[k] for k in self.KEEP if k in self.state}
         lang = self._lang(node)
         self.state = {"mode": "lesson", "phase": "teaching", "node_id": node.id, "plan_id": plan.id,
@@ -379,7 +419,7 @@ class TeacherEngine:
                       "difficulty": diff, "worksheet": True, "lang": lang, "status": progress.status,
                       "gentle": self._acc()["small_steps"], **keep}
         say = lead or phrases.text(lang, "worksheet_go", title=node.title)
-        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title,
+        self.out.append({"type": "lesson_update", "session_id": self.session.id, "node_id": node.id, "title": node.title, "where": self._where(node),
                          "plan_id": plan.id, "plan_generator": plan.generator, "questions": len(qs), "worksheet": True,
                          "objectives": (plan.content or {}).get("learning_objectives", []), "step": "worksheet"})
         if self.state.get("teach"):
@@ -813,6 +853,9 @@ class TeacherEngine:
         n, total = self.state["q_index"] + 1, len(self.state["questions"])
         msg = {"type": "quiz_question", "session_id": self.session.id, "question_index": n, "total": total,
                "text": text, "input": "voice_or_touch", "options": q.get("options") or None}
+        if q.get("problem_id"):  # which curriculum problem this is (never its answer)
+            msg.update(problem_id=q["problem_id"], part=q.get("part"), topic_id=q.get("topic_id"),
+                       chapter_id=q.get("chapter_id"), curriculum_id=q.get("curriculum_id"))
         if self.state.get("teach"):
             msg["picture"] = fun.picture(q, self.state.get("lang", "en")) if q.get("fun") else self._question_picture(text)
         return msg
@@ -1144,8 +1187,8 @@ class TeacherEngine:
             kind, ex = self._pick_help(q, dont_know=True)
             return self._scaffold(q, {}, self._p("dont_know"), kind=kind, ex=ex)
         persona, engine = self._persona(), "offline"
-        ev = None
-        if llm.available():
+        ev = math_eval.check(text, q.get("expected_answer", ""), q["question"])  # maths: never the model's guess
+        if ev is None and llm.available():
             try:
                 ev = evaluate_llm(q["question"], q.get("expected_answer", ""), text, self.student, persona,
                                   self.reply_language())
@@ -1479,7 +1522,8 @@ class TeacherEngine:
                        highlight=[h for h in step.get("highlight") or [] if h.lower() not in exp_words],
                        picture=scenes.for_step(step, self.state.get("lang", "en")))
         if llm.available():
-            hits = rag.search(self.db, self._curricula(), q["question"], k=3, node_id=node.id)
+            hits = rag.search(self.db, [node.curriculum_id], q["question"], k=3, node_id=node.id,
+                              only_nodes=self._topic_nodes(node), student=True)  # this topic only, no answer key
             ctx = "\n".join(f"[S{i + 1}] {h['text']}" for i, h in enumerate(hits))
             try:
                 data = llm.chat_json([
@@ -1513,7 +1557,10 @@ class TeacherEngine:
 
     def chat(self, text, language=None):
         node_id = self.state.get("node_id")
-        hits = rag.search(self.db, self._curricula(), text, k=4, node_id=node_id)
+        # in a lesson: only the active curriculum; never an answer key (the child has not answered yet)
+        active = [self.session.curriculum_id] if node_id and self.session.curriculum_id in self._curricula() \
+            else self._curricula()
+        hits = rag.search(self.db, active, text, k=4, node_id=node_id, student=True)
         reply = self.reply_language()
         if llm.available():
             ctx = "\n\n".join(f"[S{i + 1}] ({h['source']['filename']} p.{h['source']['page']}) {h['text']}" for i, h in enumerate(hits))

@@ -4,6 +4,9 @@ Code: `mabixai/backend/curriculum/review.py`, the review and explorer endpoints 
 the page `mabix/templates/mabcat/curriculum.html` (admin panel → Courses & curricula). Tests:
 `mabixai/tests/test_review.py`.
 
+Topics, practice problems, answer keys, the extraction report and the publish gate (errors in the report block
+approving and publishing): [CURRICULUM_TEACHING.md](CURRICULUM_TEACHING.md).
+
 ## Why
 
 Mab Cat teaches only from the curriculum. Reading a book is never perfect (a title page, a heading read as a topic,

@@ -129,6 +129,9 @@ class Curriculum(TimestampMixin, Base):
     published_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
     # "find it" / "draw it" picture games added to its lessons (teaching/scenes.py); off unless a teacher turns them on
     picture_games: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # what the document should hold, set by its teacher ({"chapters", "topics", "practice_per_topic"}): the
+    # extraction report (api/topics.py) compares what was read with it, and a shortfall blocks publishing
+    expected_counts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     documents = relationship("Document", cascade="all, delete-orphan", back_populates="curriculum")
 
 
@@ -168,6 +171,9 @@ class CurriculumNode(TimestampMixin, Base):
     # gone from the document after a re-index or delete, but kept because students have progress, plans or
     # assignments on it: not taught, not shown in the tree
     archived: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # curriculum/topic_parts.py: the document's lines under each part heading of this topic ("procedure",
+    # "practice", "answers", "assessment", "standards"… and "body" for the rest); NULL in nodes read before
+    parts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class Chunk(Base):
@@ -194,6 +200,7 @@ class Chunk(Base):
     difficulty_level: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1 easy … 3 hard
     pages: Mapped[list | None] = mapped_column(JSON, nullable=True)               # every page the chunk spans
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(100), nullable=True)  # what made `embedding` (MABCAT_EMBEDDINGS)
 
 
 class CurriculumVersion(Base):

@@ -37,7 +37,7 @@ def _cur_out(c):
     return {"id": c.id, "title": c.title, "subject": c.subject, "grade": c.grade, "language": c.language,
             "board": c.board, "status": c.status, "error": c.error, "created_at": c.created_at, "center_id": c.center_id,
             "owner_id": c.owner_id, "version": c.version, "busy": service.busy(c.id),
-            "picture_games": bool(c.picture_games),
+            "picture_games": bool(c.picture_games), "expected_counts": c.expected_counts or {},
             "documents": [_doc_out(d) for d in c.documents]} | review.out(c)
 
 
@@ -261,6 +261,11 @@ def review_curriculum(cid: str, body: ReviewAction, db: Session = Depends(get_db
     change it (its owner, a teacher of its center, an admin)."""
     c = get_curriculum(db, user, cid, write=True)
     _not_busy(c)
+    if body.action in ("approve", "publish"):
+        blocking = publish_errors(db, c)
+        if blocking:
+            raise HTTPException(409, {"message": f"{len(blocking)} problem(s) in the extraction report must be fixed "
+                                                 f"first: " + "; ".join(blocking[:5]), "errors": blocking})
     review.act(db, c, body.action, user, body.note)
     db.commit()
     if body.action == "unpublish":  # robots teaching it stop offering it
@@ -269,8 +274,23 @@ def review_curriculum(cid: str, body: ReviewAction, db: Session = Depends(get_db
     return _cur_out(c)
 
 
+class ExpectedCounts(BaseModel):
+    chapters: int | None = None
+    topics: int | None = None
+    practice_per_topic: int | None = None
+
+
+def publish_errors(db, c):
+    """What stops approving or publishing: the extraction report's errors (fewer chapters, topics or practice
+    problems than expected; an answer key that disagrees with its sum; a problem number twice)."""
+    from .topics import report
+    return [i["message"] if not i.get("topic") else f"{i['topic']}: {i['message']}"
+            for i in report(db, c)["issues"] if i["severity"] == "error"]
+
+
 class CurriculumSettings(BaseModel):
-    picture_games: bool
+    picture_games: bool | None = None
+    expected_counts: ExpectedCounts | None = None  # what the document should hold (the extraction report)
 
 
 @router.put("/curricula/{cid}/settings", tags=["curriculum"])
@@ -278,8 +298,14 @@ def curriculum_settings(cid: str, body: CurriculumSettings, db: Session = Depend
     """How its lessons are taught. picture_games: add a "find it" and a "draw it" step (pictures from Mab Cat's
     own library, not from the book) to lessons about something that can be drawn. Off by default."""
     c = get_curriculum(db, user, cid, write=True)
-    c.picture_games = body.picture_games
-    audit(db, user.id, "curriculum.settings", c.id, picture_games=body.picture_games)
+    if body.picture_games is not None:
+        c.picture_games = body.picture_games
+    if body.expected_counts is not None:
+        exp = {k: v for k, v in body.expected_counts.model_dump().items() if v}
+        if any(v < 0 or v > 5000 for v in exp.values()):
+            raise HTTPException(422, "Expected counts must be between 1 and 5000")
+        c.expected_counts = exp or None
+    audit(db, user.id, "curriculum.settings", c.id, picture_games=c.picture_games, expected_counts=c.expected_counts)
     db.commit()
     return _cur_out(c)
 
@@ -347,8 +373,8 @@ def delete_curriculum(cid: str, force: bool = False, db: Session = Depends(get_d
 
 @router.get("/curricula/{cid}/search", tags=["curriculum"])
 def search(cid: str, q: str, k: int = 5, db: Session = Depends(get_db), user=Depends(current_user)):
-    get_curriculum(db, user, cid)
-    return {"query": q, "results": rag.search(db, [cid], q, k=min(k, 20))}
+    c = get_curriculum(db, user, cid)
+    return {"query": q, "results": rag.search(db, [cid], q, k=min(k, 20), student=not answers_for(db, user, c.id))}
 
 
 @router.get("/nodes/{node_id}", tags=["curriculum"])
@@ -356,10 +382,31 @@ def node_detail(node_id: str, db: Session = Depends(get_db), user=Depends(curren
     n = get_node(db, user, node_id)
     plans = db.scalars(select(LessonPlan).where(LessonPlan.node_id == n.id).order_by(LessonPlan.updated_at.desc())).all()
     mats = db.scalars(select(Material).where(Material.node_id == n.id).order_by(Material.created_at.desc())).all()
+    see = answers_for(db, user, n.curriculum_id)
     return {"id": n.id, "title": n.title, "level": n.level, "curriculum_id": n.curriculum_id, "objectives": n.objectives,
-            "definitions": n.definitions, "examples": n.examples, "activities": n.activities, "questions": n.questions,
-            "sources": n.sources, "plans": [_plan_out(p) for p in plans],
-            "materials": [_mat_out(materials.refresh_video_status(m)) for m in mats]}
+            "definitions": n.definitions, "examples": n.examples, "activities": n.activities,
+            "questions": n.questions if see else [{k: v for k, v in q.items() if k != "answer"} for q in n.questions or []],
+            "sources": n.sources, "plans": [_plan_out(p, see) for p in plans], "answers_visible": see,
+            "materials": [_mat_out(materials.refresh_video_status(m), see) for m in mats]}
+
+
+def answers_for(db, user, curriculum_id):
+    """May this user see answers, answer keys and worked solutions (api/topics.can_see_answers)?"""
+    from .topics import can_see_answers
+    c = db.get(Curriculum, curriculum_id)
+    return bool(c) and can_see_answers(db, user, c)
+
+
+ANSWER_KEYS = ("answer", "expected_answer", "answers", "solution", "explanation")
+
+
+def hide_answers(obj):
+    """The same data without any answer in it (lesson plans, materials, previews), for parents and children."""
+    if isinstance(obj, dict):
+        return {k: hide_answers(v) for k, v in obj.items() if k not in ANSWER_KEYS}
+    if isinstance(obj, list):
+        return [hide_answers(x) for x in obj]
+    return obj
 
 
 class NodeEdit(BaseModel):
@@ -524,9 +571,9 @@ def delete_node(node_id: str, db: Session = Depends(get_db), user=Depends(requir
 
 
 # ------------------------------------------------------------------ plans
-def _plan_out(p):
+def _plan_out(p, answers=True):
     return {"id": p.id, "node_id": p.node_id, "status": p.status, "persona": p.persona, "generator": p.generator,
-            "content": p.content, "updated_at": p.updated_at}
+            "content": p.content if answers else hide_answers(p.content), "updated_at": p.updated_at}
 
 
 @router.post("/nodes/{node_id}/plans", tags=["lesson plans"])
@@ -566,8 +613,9 @@ def edit_plan(plan_id: str, body: PlanEdit, db: Session = Depends(get_db), user=
 
 
 # -------------------------------------------------------------- materials
-def _mat_out(m):
-    return {"id": m.id, "node_id": m.node_id, "kind": m.kind, "status": m.status, "content": m.content,
+def _mat_out(m, answers=True):
+    return {"id": m.id, "node_id": m.node_id, "kind": m.kind, "status": m.status,
+            "content": m.content if answers else hide_answers(m.content),
             "has_file": bool(m.path), "studio_video_id": m.studio_video_id, "error": m.error,
             "approval": m.approval or "approved", "approval_note": m.approval_note, "approved_by": m.approved_by,
             "approved_at": m.approved_at.isoformat() + "Z" if m.approved_at else None}
@@ -672,6 +720,11 @@ def approve_all(body: ApproveAll, db: Session = Depends(get_db), user=Depends(re
             if service.busy(c.id) or any(d.status == "processing" for d in c.documents):
                 skipped.append({"kind": "curriculum", "id": c.id, "title": c.title, "why": "being read right now"})
                 continue
+            blocking = publish_errors(db, c)
+            if blocking:
+                skipped.append({"kind": "curriculum", "id": c.id, "title": c.title,
+                                "why": f"{len(blocking)} error(s) in the extraction report: {blocking[0]}"})
+                continue
             if review.state(c) == review.NEEDS_REVIEW:
                 review.act(db, c, "approve", user, note)
                 done["curricula"] += 1
@@ -725,10 +778,10 @@ def material(material_id: str, db: Session = Depends(get_db), user=Depends(curre
     m = db.get(Material, material_id)
     if not m:
         raise HTTPException(404, "Material not found")
-    get_node(db, user, m.node_id)
+    n = get_node(db, user, m.node_id)
     materials.refresh_video_status(m)
     db.commit()
-    return _mat_out(m)
+    return _mat_out(m, answers_for(db, user, n.curriculum_id))
 
 
 @router.get("/materials/{material_id}/file", tags=["materials"])
@@ -1017,7 +1070,8 @@ def lesson_preview(node_id: str, lang: str | None = None, db: Session = Depends(
     activities), then the questions. Never calls the language model: it shows the steps the model already
     made for this plan, or the ones built from the document."""
     n = get_node(db, user, node_id)
-    return _preview(db, n, lang, use_llm=False)
+    out = _preview(db, n, lang, use_llm=False)
+    return out if answers_for(db, user, n.curriculum_id) else hide_answers(out)
 
 
 @router.post("/nodes/{node_id}/preview", tags=["lesson plans"])

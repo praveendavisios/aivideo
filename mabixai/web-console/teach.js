@@ -271,17 +271,25 @@
       case 'teacher_response': { Lesson.talk(true); caption(m.text, m.waiting_for_student || !!m.support);
         const meta = `<span>${esc(m.engine)}</span>${m.mode === 'curiosity' ? '<span>curiosity mode</span>' : m.in_curriculum === false ? '<span>not in curriculum</span>' : ''}${m.support ? `<span>${esc(m.support)}</span>` : ''}${srcChips(m.sources)}`;
         bubble('teacher', esc(m.text), meta); break; }
-      case 'quiz_question': showQuiz(m); caption(m.text, true); break;
+      case 'quiz_question': showQuiz(m); caption(m.text, true);
+        if ($('#whereStep')) $('#whereStep').textContent = m.part ? ` · ${{ practice: 'Practice problem', assessment: 'Assessment', teacher: 'Teacher\'s question' }[m.part] || 'Question'} ${m.question_index} of ${m.total}` : ` · Question ${m.question_index} of ${m.total}`;
+        break;
       case 'quiz_help': Lesson.help(m); break;
       case 'answer_evaluation': Lesson.evaluated(m); bubble('system', `${m.correct ? '✅ correct' : '❌ not yet'} · score ${m.score} · ${esc(m.evaluator)} · attempt ${m.attempt}`); break;
       case 'lesson_update':
         $('#lessonPill').textContent = m.step === 'completed' ? `completed ${m.score}` : `lesson: ${m.title || ''}`;
         $('#lessonPill').className = 'pill ' + (m.step === 'completed' ? 'good' : 'brand');
+        if (m.where) {  // the curriculum, chapter and topic being taught, and its objective
+          const w = m.where;
+          $('#whereBox').innerHTML = `${[w.curriculum && w.curriculum.title, w.chapter && w.chapter.title, w.topic.title].filter(Boolean).map(esc).join(' › ')}<span id="whereStep"></span>${w.objective ? `<br>Objective: ${esc(w.objective)}` : ''}`;
+          $('#whereBox').classList.remove('hidden');
+        }
+        if (m.step === 'completed') $('#whereBox').classList.add('hidden');
         if (m.step === 'completed') { $('#quizBox').classList.add('hidden'); currentQuiz = null; loadLessons(); }
         if (m.plan_generator) bubble('system', `Lesson plan: ${esc(m.plan_generator)} · ${m.questions} questions`); break;
       case 'teach_show': Lesson.show(m); break;
       case 'teach_mark': Lesson.mark(m); break;
-      case 'teach_close': Lesson.close(); $('#quizBox').classList.add('hidden'); currentQuiz = null;
+      case 'teach_close': Lesson.close(); $('#quizBox').classList.add('hidden'); currentQuiz = null; $('#whereBox').classList.add('hidden');
         $('#lessonPill').textContent = 'free chat'; $('#lessonPill').className = 'pill'; break;
       case 'curriculum_changed': loadLessons(); bubble('system', `📚 Lessons ${m.action === 'revoked' ? 'removed' : 'added'} — the library is up to date`); break;
       case 'board_show': Board.open(m); break;

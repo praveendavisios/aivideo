@@ -3,46 +3,63 @@
 {% block title %}Curricula & lessons{% endblock %}
 {% block crumb %}Curriculum management{% endblock %}
 {% block content %}
-<ol class="steps" aria-label="AI teacher preparation">
-  <li class="done">Upload curriculum</li><li class="done">AI analysis</li><li class="now">Review structure</li><li>Approve</li><li>Publish</li><li>Teach with Mab Cat</li>
-</ol>
 {% if user_role == 'admin' %}
-<section class="card hidden" id="apprCard" style="margin-bottom:18px">
+<section class="card hidden" id="apprCard" style="margin-bottom:14px">
   <div class="card-head"><h2>Waiting for approval</h2><span class="subtle" id="apprSub"></span>
     <div class="actions"><button class="btn primary sm" id="apprAll">{{ icon('check', 'sm') }} Approve all…</button></div></div>
   <div class="card-body"><div class="grid grid-3 stats" id="apprStats"></div></div></section>
 {% endif %}
-<div class="grid grid-3">
-  <section class="card span-2">
-    <div class="card-head"><h2>Curricula</h2><button class="btn primary sm" id="uploadBtn">{{ icon('upload', 'sm') }} Upload curriculum</button></div>
-    <div class="table-wrap"><table class="table"><tbody id="curList"><tr><td><div class="skeleton" style="height:90px"></div></td></tr></tbody></table></div>
+<section class="card" id="curCard">
+  <div class="card-head"><h2>Curricula</h2><button class="btn primary sm" id="uploadBtn">{{ icon('upload', 'sm') }} Upload curriculum</button></div>
+  <div class="cur-list" id="curList"><div class="skeleton" style="height:60px;margin:12px"></div></div>
+</section>
+<section class="card hidden" id="dashCard" style="margin-top:14px">
+  <div class="card-body db-head">
+    <div class="db-name"><h2 id="dbTitle"></h2><div class="subtle" id="dbMeta"></div></div>
+    <div class="db-nums"><div><b id="dbCh">0</b><span>chapters</span></div><div><b id="dbTo">0</b><span>topics</span></div></div>
+    <div class="db-prog"><div class="db-prog-top"><span id="dbProgLbl">Progress</span><b id="dbPct">0%</b></div>
+      <div class="bar"><i id="dbBar" style="width:0"></i></div>
+      <select id="kid" aria-label="Progress of"><option value="">All assigned children</option></select></div>
+    <div class="db-act"><span id="dbState"></span><button class="btn sm" id="manageBtn" aria-expanded="false">{{ icon('settings', 'sm') }} Manage</button></div>
+  </div>
+</section>
+<div id="manage" class="hidden">
+  <section class="card" id="repCard" style="margin-top:14px">
+    <div class="card-head"><h2>Extraction report</h2><span class="subtle" id="repSub"></span></div>
+    <div class="card-body stack"><div class="rep-stages" id="repStages"></div><div class="rep-grid" id="repNums"></div>
+      <details id="repIssuesBox"><summary style="cursor:pointer;font-weight:650" id="repIssuesSum">Issues</summary><ul class="rep-issues" id="repIssues"></ul></details>
+      <form class="row" id="expForm" style="flex-wrap:wrap;gap:8px"><span class="subtle">Expected in the document:</span>
+        <label class="subtle">chapters <input type="number" min="1" id="expCh" style="width:72px"></label>
+        <label class="subtle">topics <input type="number" min="1" id="expTo" style="width:72px"></label>
+        <label class="subtle">practice problems per topic <input type="number" min="1" id="expPr" style="width:72px"></label>
+        <button class="btn sm">Save</button></form></div>
   </section>
-  <section class="card"><div class="card-head"><h2>Search curriculum</h2></div>
-    <div class="card-body stack"><div class="search" style="max-width:none">{{ icon('search', 'sm') }}<input type="search" id="searchQ" placeholder="e.g. what is chlorophyll" disabled></div>
-      <div id="searchOut" class="subtle">Select a curriculum, then search what Mab Cat can find in it.</div></div></section>
+  <section class="card hidden" id="revCard" style="margin-top:14px">
+    <div class="card-head"><h2>Review &amp; publishing</h2><span id="revBadge"></span><div class="actions" id="revActions"></div></div>
+    <div class="card-body stack"><div id="revNote" class="subtle"></div>
+      <label class="check"><input type="checkbox" id="picGames"> <span><b>Picture games in lessons</b> ("Find it" and "Draw it")<br><span class="subtle">Mab Cat adds a tap-the-picture and a draw-it step using her own pictures (e.g. the sun for photosynthesis). They are not from the book, so they are off unless you turn them on.</span></span></label>
+      <details><summary style="cursor:pointer;font-weight:650">History (audit trail)</summary><div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Details</th></tr></thead><tbody id="auditList"></tbody></table></div></details></div>
+  </section>
+  <section class="card hidden" id="verCard" style="margin-top:14px">
+    <div class="card-head"><h2>Files &amp; versions</h2><span class="subtle" id="verSub"></span>
+      <div class="actions"><button class="btn sm" id="reindexBtn" title="Read every file again as a new version — lessons keep their ids, students keep their progress">{{ icon('refresh', 'sm') }} Read again</button></div></div>
+    <div class="card-body stack"><div id="verDocs"></div><details><summary style="cursor:pointer;font-weight:650">Versions</summary><div class="table-wrap"><table class="table"><thead><tr><th>Version</th><th>Why</th><th>Status</th><th>Lessons</th><th>Chunks</th><th>Retrieval check</th><th>When</th></tr></thead><tbody id="verList"></tbody></table></div></details></div>
+  </section>
+  <section class="card" style="margin-top:14px"><div class="card-head"><h2>Search curriculum</h2></div>
+    <div class="card-body stack"><div class="search" style="max-width:none">{{ icon('search', 'sm') }}<input type="search" id="searchQ" placeholder="e.g. add two-digit numbers" disabled></div>
+      <div id="searchOut" class="subtle">Search what Mab Cat can find in this curriculum.</div></div></section>
+  <section class="card hidden" id="ovCard" style="margin-top:14px">
+    <div class="card-head"><h2>Lesson previews</h2><span class="subtle" id="ovSub"></span></div>
+    <div class="card-body stack"><div class="grid grid-4 stats" id="ovStats"></div><div id="ovBody"></div></div>
+  </section>
 </div>
-<section class="card hidden" id="ovCard" style="margin-top:18px">
-  <div class="card-head"><h2>What this curriculum teaches</h2><span class="subtle" id="ovSub"></span>
-    <div class="actions"><label class="subtle" for="ovKid">Progress of</label><select id="ovKid" style="width:auto"><option value="">(no child)</option></select></div></div>
-  <div class="card-body stack"><div class="grid grid-4 stats" id="ovStats"></div><div id="ovBody"></div></div>
-</section>
-<section class="card hidden" id="revCard" style="margin-top:18px">
-  <div class="card-head"><h2>Review &amp; publishing</h2><span id="revBadge"></span><div class="actions" id="revActions"></div></div>
-  <div class="card-body stack"><div id="revNote" class="subtle"></div>
-    <label class="check"><input type="checkbox" id="picGames"> <span><b>Picture games in lessons</b> ("Find it" and "Draw it")<br><span class="subtle">Mab Cat adds a tap-the-picture and a draw-it step using her own pictures (e.g. the sun for photosynthesis). They are not from the book, so they are off unless you turn them on.</span></span></label>
-    <details><summary style="cursor:pointer;font-weight:650">History (audit trail)</summary><div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Details</th></tr></thead><tbody id="auditList"></tbody></table></div></details></div>
-</section>
-<section class="card hidden" id="verCard" style="margin-top:18px">
-  <div class="card-head"><h2>Reading &amp; versions</h2><span class="subtle" id="verSub"></span>
-    <div class="actions"><button class="btn sm" id="reindexBtn" title="Read every file again as a new version — lessons keep their ids, students keep their progress">{{ icon('refresh', 'sm') }} Read again</button></div></div>
-  <div class="card-body stack"><div id="verDocs"></div><div class="table-wrap"><table class="table"><thead><tr><th>Version</th><th>Why</th><th>Status</th><th>Lessons</th><th>Chunks</th><th>Retrieval check</th><th>When</th></tr></thead><tbody id="verList"></tbody></table></div></div>
-</section>
-<div class="grid cs-layout" style="margin-top:18px">
-  <section class="card"><div class="card-head"><h2>Structure</h2><span class="subtle" id="curTitle"></span>
-    <div class="actions"><button class="btn sm hidden" id="addChapter" title="Add a chapter the documents missed">{{ icon('plus', 'sm') }} Chapter</button></div></div>
-    <div class="card-body" id="tree"><p class="subtle">Choose a curriculum above.</p></div></section>
-  <section class="card"><div class="card-head"><h2 id="nodeTitle">Topic</h2><span id="nodeLevel" class="badge"></span></div>
-    <div class="card-body stack" id="node"><p class="subtle">Select a chapter or topic to see what was extracted, prepare the lesson plan and create materials.</p></div></section>
+<div class="grid cs-layout hidden" id="mainGrid" style="margin-top:14px">
+  <section class="card"><div class="card-head"><h2>Chapters</h2>
+    <div class="actions"><button class="btn sm hidden" id="addChapter" title="Add a chapter the documents missed">{{ icon('plus', 'sm') }} Chapter</button>
+      <button class="btn ghost sm" id="editBtn" aria-pressed="false" title="Correct, add, move or delete chapters and topics">{{ icon('edit', 'sm') }} Edit</button></div></div>
+    <div class="card-body" id="tree"></div></section>
+  <section class="card" id="topicCard"><div class="card-head"><h2 id="nodeTitle">Topic</h2><span id="nodeLevel"></span></div>
+    <div class="card-body stack" id="node"><p class="subtle">Open a chapter and choose a topic.</p></div></section>
 </div>
 <style>
   /* structure: subject › grade header, chapters as dropdowns, numbered lessons with their plan status */
@@ -102,6 +119,41 @@
   .pv-step mark{background:#fff1a8;color:inherit;border-radius:3px;padding:0 2px}
   .pv-kind{align-self:flex-start;font-size:12px;font-weight:700;padding:2px 9px;border-radius:99px;background:var(--brand-soft);color:var(--brand-ink)}
   .pv-kind.k-find{background:#fde9f3;color:#b0236b}.pv-kind.k-draw{background:#fff1d6;color:#9a5b00}
+  /* the dashboard: one line per curriculum, a header with only what matters, chapters as dropdowns, one topic */
+  .cur-list{display:flex;flex-direction:column}
+  .cur-row{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);cursor:pointer}
+  .cur-row:hover,.cur-row.on{background:var(--brand-soft)}
+  .cur-row .grow{flex:1;min-width:0}.cur-row .grow b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  @media (max-width:600px){.cur-row{flex-wrap:wrap}.cur-row .grow{flex-basis:100%}.cur-row .grow b{white-space:normal}}
+  .db-head{display:grid;grid-template-columns:minmax(0,2fr) auto minmax(180px,1.4fr) auto;gap:18px;align-items:center}
+  .db-name h2{margin:0;font-size:19px}.db-nums{display:flex;gap:18px}
+  .db-nums div{display:flex;flex-direction:column;align-items:center}.db-nums b{font-size:22px;line-height:1.1}.db-nums span{font-size:12px;color:var(--muted)}
+  .db-prog{display:flex;flex-direction:column;gap:5px}.db-prog-top{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}
+  .db-prog select{font-size:13px;padding:3px 6px}.db-act{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+  .bar{height:8px;border-radius:99px;background:rgba(127,127,127,.15);overflow:hidden}.bar>i{display:block;height:100%;background:var(--good, #2f9e5b);border-radius:99px}
+  .bar.sm{height:5px;width:64px;display:inline-block;vertical-align:middle}
+  @media (max-width:900px){.db-head{grid-template-columns:1fr 1fr}.db-name{grid-column:1/-1}.db-act{align-items:flex-start;flex-direction:row}}
+  @media (max-width:520px){.db-head{grid-template-columns:1fr}}
+  .st{font-size:11px;font-weight:650;padding:1px 8px;border-radius:99px;white-space:nowrap;background:rgba(127,127,127,.12);color:var(--muted)}
+  .st.in_progress{background:#fff1d6;color:#9a5b00}.st.completed{background:#e2efff;color:#1d5fb4}.st.mastered{background:#e3f7ea;color:#17703a}
+  .tp-list{list-style:none;margin:0;padding:0 8px 8px 30px}
+  .tp{display:flex;align-items:center;gap:8px;padding:8px 6px;border-top:1px solid var(--line);cursor:pointer;border-radius:8px}
+  .tp:hover,.tp.on{background:var(--brand-soft)}.tp .grow{flex:1;min-width:0}.tp .t{font-weight:550}
+  .tp .m{font-size:12px;color:var(--muted)}.tp.assess .t{font-style:italic}
+  .sec{border:1px solid var(--line);border-radius:12px}.sec>summary{list-style:none;cursor:pointer;padding:9px 12px;font-weight:650;display:flex;gap:8px;align-items:center}
+  .sec>summary::-webkit-details-marker{display:none}.sec>summary .n{margin-left:auto;font-weight:500;color:var(--muted);font-size:13px}
+  .sec>div{padding:0 14px 12px}.sec p{margin:0 0 6px}.sec ol{margin:0;padding-left:22px}.sec li{margin:0 0 8px;white-space:pre-line}
+  .sec .src{font-size:12px;color:var(--muted)}
+  .pb{display:flex;flex-direction:column;gap:4px}.pb .ans{font-size:13px;color:#17703a}.pb .why{font-size:12px;color:var(--muted)}
+  .pb form{display:flex;gap:6px;align-items:center}.pb input{width:140px;padding:3px 7px}.pb .res{font-size:12px;font-weight:650}
+  .pb .res.ok{color:#17703a}.pb .res.no{color:#b3261e}
+  .teacher-only{font-size:11px;font-weight:650;color:#9a5b00;background:#fff1d6;border-radius:99px;padding:1px 8px}
+  .tp-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:var(--muted);font-size:13px}
+  .rep-stages{display:flex;flex-wrap:wrap;gap:6px}.rep-stages span{font-size:12px;padding:2px 9px;border-radius:99px;background:rgba(127,127,127,.12);color:var(--muted)}
+  .rep-stages span.done{background:#e3f7ea;color:#17703a}.rep-stages span.bad{background:#fde7e5;color:#b3261e}
+  .rep-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+  .rep-grid div{border:1px solid var(--line);border-radius:10px;padding:8px 10px}.rep-grid b{display:block;font-size:18px}.rep-grid span{font-size:12px;color:var(--muted)}
+  .rep-grid .bad b{color:#b3261e}.rep-issues{margin:6px 0 0;padding-left:18px;max-height:260px;overflow:auto}.rep-issues li.error{color:#b3261e}
   .doc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
   .doc-row .progress{width:120px}.doc-row .grow{flex:1;min-width:200px}
 </style>
@@ -133,18 +185,17 @@
     'curriculum.node.add': 'Topic added', 'curriculum.node.edit': 'Topic edited', 'curriculum.node.move': 'Topic moved',
     'curriculum.node.delete': 'Topic deleted', 'curriculum.plan.edit': 'Lesson plan edited', 'curriculum.plan.approve': 'Lesson plan approved', 'curriculum.settings': 'Settings changed', 'assignment.create': 'Assigned', 'assignment.delete': 'Assignment removed' };
 
+  const readingNote = (c) => { const d = c.documents.find((x) => x.status === 'processing'); return d ? `${STAGE[d.stage] || d.stage || ''} ${d.progress || 0}%` : ''; };
   async function loadList() {
     const [curs] = await Promise.all([mc.api('/curricula'), mc.centers().then((c) => { centers = c; })]);
-    $('#curList').innerHTML = curs.length ? curs.map((c) => `<tr class="expandable" data-cur="${c.id}">
-      <td><b>${esc(c.title)}</b><div class="subtle">${esc(c.subject || 'subject ?')} · grade ${esc(c.grade || '?')} · ${esc(c.language)} · ${esc(mc.centerName(centers, c.center_id))}</div>
-        ${c.documents.map((d) => `<div class="subtle">${ui.icon('book', 'sm')} ${esc(d.filename)} · ${d.pages || 0} p. ${d.method ? '· ' + esc(d.method) : ''} ${badge(d.status)}${d.status === 'processing' ? ` ${esc(STAGE[d.stage] || d.stage || '')} ${d.progress || 0}%` : ''}${d.error ? ' <span style="color:var(--bad)">' + esc(d.error) + '</span>' : ''}</div>`).join('')}
-        ${c.version ? `<div class="subtle">version ${c.version}${c.board ? ' · ' + esc(c.board) : ''}</div>` : ''}</td>
-      <td style="width:1%;white-space:nowrap">${badge(c.status)}<div style="margin-top:4px">${revBadge(c)}</div></td>
-      <td style="width:1%;white-space:nowrap"><button class="btn ghost sm" data-add="${c.id}" title="Add documents">${ui.icon('plus', 'sm')}</button>
-        <button class="btn ghost sm danger" data-del="${c.id}" title="Delete">${ui.icon('trash', 'sm')}</button></td></tr>`).join('')
-      : `<tr><td>${ui.empty('book', 'No curricula yet', 'Upload a syllabus, textbook chapter, worksheet or scanned pages — Mab Cat learns from it.', '<button class="btn primary" onclick="document.getElementById(\'uploadBtn\').click()">Upload curriculum</button>')}</td></tr>`;
+    $('#curList').innerHTML = curs.length ? curs.map((c) => `<div class="cur-row ${c.id === curId ? 'on' : ''}" data-cur="${c.id}">
+      <div class="grow"><b>${esc(c.title)}</b><span class="subtle">${['Grade ' + (c.grade || '?'), c.subject || 'Subject ?', LANGS[c.language] || c.language].map(esc).join(' · ')}</span></div>
+      ${c.status === 'ready' ? revBadge(c) : `${badge(c.status)}${c.status === 'processing' ? ` <span class="subtle">${esc(readingNote(c))}</span>` : ''}`}
+      <button class="btn ghost sm" data-add="${c.id}" title="Add documents">${ui.icon('plus', 'sm')}</button>
+      <button class="btn ghost sm danger" data-del="${c.id}" title="Delete">${ui.icon('trash', 'sm')}</button></div>`).join('')
+      : `<div style="padding:14px">${ui.empty('book', 'No curricula yet', 'Upload a syllabus, textbook chapter, worksheet or scanned pages — Mab Cat learns from it.', '<button class="btn primary" onclick="document.getElementById(\'uploadBtn\').click()">Upload curriculum</button>')}</div>`;
     if (curs.some((c) => c.status === 'processing' || c.busy)) setTimeout(loadList, 2500);
-    if (curId && curs.some((c) => c.id === curId)) loadVersions();
+    if (curId && curs.some((c) => c.id === curId) && manageOpen()) loadVersions();
   }
 
   /* ---------- reading progress, files and versions of the open curriculum ---------- */
@@ -260,21 +311,135 @@
     }).join('');
   }
 
+  /* ---------- the dashboard: name, grade, subject, language, chapters, topics, progress ---------- */
+  let kid = '', dash = null, editMode = false, topicId = null, kidsFor = null;
+  const STATE = { not_started: 'Not started', in_progress: 'In progress', completed: 'Completed', mastered: 'Mastered' };
+  const stChip = (s) => `<span class="st ${s}">${STATE[s] || s}</span>`;
+  const manageOpen = () => !$('#manage').classList.contains('hidden');
+  const openChapters = new Set();
   async function openCur(id) {
+    if (curId !== id) { openChapters.clear(); topicId = null; editMode = false; }
     curId = id; $('#searchQ').disabled = false;
-    loadVersions().catch((e) => ui.toast(e.message, 'bad'));
-    const c = await mc.api('/curricula/' + id);
-    $('#curTitle').textContent = c.title;
-    showReview(c);
-    $('#addChapter').classList.remove('hidden');
-    $('#tree').innerHTML = c.tree.length ? structure(c.tree, id) : '<p class="subtle">Nothing extracted yet.</p>';
-    if (!kidsLoaded) {
-      kidsLoaded = true;
+    document.querySelectorAll('.cur-row').forEach((r) => r.classList.toggle('on', r.dataset.cur === id));
+    if (kidsFor !== id) {
+      kidsFor = id;
       const kids = await mc.api('/students').catch(() => []);
-      $('#ovKid').innerHTML = '<option value="">(no child)</option>' + mc.opts(kids.map((k) => ({ id: k.id, label: k.display_name })));
-      if (kids.length === 1) $('#ovKid').value = kids[0].id;
+      $('#kid').innerHTML = '<option value="">All assigned children</option>' + mc.opts(kids.map((k) => ({ id: k.id, label: k.display_name })));
+      if (kids.some((k) => k.id === kid)) $('#kid').value = kid; else kid = '';
     }
-    await loadOverview();
+    await loadDash();
+    if (manageOpen()) loadManage();
+    if (topicId) openTopic(topicId).catch(() => {});
+    else $('#node').innerHTML = '<p class="subtle">Open a chapter and choose a topic.</p>';
+  }
+  async function loadDash() {
+    const id = curId;
+    const d = await mc.api(`/curricula/${id}/dashboard${kid ? '?student_id=' + encodeURIComponent(kid) : ''}`);
+    if (id !== curId) return;
+    dash = d;
+    const c = d.curriculum;
+    $('#dashCard').classList.remove('hidden'); $('#mainGrid').classList.remove('hidden');
+    $('#dbTitle').textContent = c.title;
+    $('#dbMeta').textContent = ['Grade ' + (c.grade || '?'), c.subject || 'Subject ?', LANGS[c.language] || c.language].join(' · ');
+    $('#dbCh').textContent = d.totals.chapters; $('#dbTo').textContent = d.totals.topics;
+    $('#dbPct').textContent = d.progress.students ? d.progress.percent + '%' : '—';
+    $('#dbBar').style.width = (d.progress.students ? d.progress.percent : 0) + '%';
+    $('#dbProgLbl').textContent = kid ? 'Topics completed' : d.progress.students ? `Average of ${d.progress.students} child${d.progress.students === 1 ? '' : 'ren'}` : 'Not assigned to a child yet';
+    $('#dbState').innerHTML = c.status === 'ready' ? revBadge(c) : badge(c.status);
+    $('#addChapter').classList.toggle('hidden', !editMode);
+    $('#editBtn').setAttribute('aria-pressed', String(editMode));
+    $('#editBtn').innerHTML = editMode ? `${ui.icon('check', 'sm')} Done` : `${ui.icon('edit', 'sm')} Edit`;
+    if (editMode) {
+      const full = await mc.api('/curricula/' + id);
+      $('#tree').innerHTML = full.tree.length ? structure(full.tree, id) : '<p class="subtle">Nothing extracted yet.</p>';
+    } else {
+      $('#tree').innerHTML = chaptersHtml(d);
+    }
+    if (c.status === 'processing' || c.busy) setTimeout(() => curId === id && mc.guard(loadDash), 3000);
+  }
+  function chaptersHtml(d) {
+    if (!d.chapters.length) return `<p class="subtle">${d.curriculum.status === 'processing' || d.curriculum.busy ? 'Mab Cat is still reading the files…' : 'No chapters found in the files yet.'}</p>`;
+    if (!openChapters.size) openChapters.add(d.chapters[0].id);
+    return d.chapters.map((ch) => {
+      const pr = ch.progress;
+      const right = kid ? (pr.status ? stChip(pr.status) : '') : `<span class="bar sm" title="${pr.percent}% completed"><i style="width:${pr.percent}%"></i></span>`;
+      return `<details class="cs-ch" data-ch="${ch.id}" ${openChapters.has(ch.id) ? 'open' : ''}><summary><span class="cs-chev">▸</span>
+        <span class="tn" style="cursor:inherit">${esc(ch.label)}</span><span class="cs-meta">${pr.total} topic${pr.total === 1 ? '' : 's'}</span>${right}</summary>
+        <ul class="tp-list">${ch.topics.map((t) => {
+          const meta = [t.practice ? `${t.practice} practice` : '', t.assessment ? `${t.assessment} assessment` : ''].filter(Boolean).join(' · ');
+          const prog = kid ? stChip(t.status) : (dash.progress.students ? `<span class="m">${t.students.completed + t.students.mastered}/${dash.progress.students} done</span>` : '');
+          return `<li class="tp ${t.kind === 'chapter_assessment' ? 'assess' : ''} ${t.id === topicId ? 'on' : ''}" data-topic="${t.id}" tabindex="0">
+            <div class="grow"><div class="t">${esc(t.label)}</div>${meta ? `<div class="m">${meta}</div>` : ''}</div>${prog}</li>`;
+        }).join('')}</ul></details>`;
+    }).join('');
+  }
+
+  /* ---------- one topic: objective, explanation, procedure, examples, practice, answer key, assessment, standards ---------- */
+  const secBox = (title, body, { open = false, count = null, tag = '' } = {}) => body
+    ? `<details class="sec" ${open ? 'open' : ''}><summary>${title}${tag}${count != null ? `<span class="n">${count}</span>` : ''}</summary><div>${body}</div></details>` : '';
+  const fromPlan = (x) => x === 'plan' ? '<p class="src">Not in the document: from the lesson plan.</p>' : '';
+  function problemsHtml(list, t, kind) {
+    return `<ol>${list.map((p) => `<li value="${p.n}"><div class="pb"><span>${esc(p.text)}</span>
+      ${t.answers_visible && p.expected_answer ? `<span class="ans">Answer: ${esc(p.expected_answer)}</span>${p.explanation ? `<span class="why">${esc(p.explanation)}</span>` : ''}` : ''}
+      ${kid && t.attempts_ok && p.expected_answer !== '' ? `<form data-try="${esc(p.problem_id)}"><input aria-label="Answer to ${kind} problem ${p.n}" placeholder="Child's answer" autocomplete="off"><button class="btn sm">Check</button>
+        <span class="res ${p.right ? 'ok' : p.tried ? 'no' : ''}">${p.right ? '✓ right' : p.tried ? 'tried' : ''}</span></form>` : ''}</div></li>`).join('')}</ol>`;
+  }
+  async function openTopic(id, tools) {
+    topicId = id;
+    document.querySelectorAll('#tree .tp, #tree .tn').forEach((x) => x.classList.toggle('on', x.dataset.topic === id || x.dataset.node === id));
+    const t = await mc.api(`/nodes/${id}/topic${kid ? '?student_id=' + encodeURIComponent(kid) : ''}`);
+    if (topicId !== id) return;
+    t.attempts_ok = !!kid;
+    const isAssess = t.level === 'chapter' && dash && dash.chapters.some((ch) => ch.id === id && ch.topics.some((x) => x.id === id && x.kind === 'chapter_assessment'));
+    $('#nodeTitle').textContent = isAssess ? `${t.title} — assessment` : (dash && dash.chapters.flatMap((ch) => ch.topics).find((x) => x.id === id) || {}).label || t.title;
+    $('#nodeLevel').innerHTML = t.progress ? stChip(t.progress.status) : '';
+    const pr = t.practice.problems, as = t.assessment.problems;
+    const ul = (a, f = esc) => `<ul style="margin:0;padding-left:18px">${a.map((x) => `<li>${f(x)}</li>`).join('')}</ul>`;
+    const lines = (a) => a.map((x) => `<p>${esc(x)}</p>`).join('');
+    const teacher = '<span class="teacher-only">Teachers only</span>';
+    $('#node').innerHTML = `<div class="tp-head">${t.chapter ? `<span>${esc(t.chapter.title)}</span>` : ''}${t.progress && t.progress.answers ? `<span>· ${t.progress.answers} answers · ${t.progress.correct} right</span>` : ''}</div>
+      ${secBox('Learning objective', t.objectives.length ? ul(t.objectives) : '', { open: true })}
+      ${secBox('Teaching explanation', t.explanation.lines.length ? lines(t.explanation.lines) + fromPlan(t.explanation.from) : '', { open: !isAssess })}
+      ${secBox('Step-by-step teaching procedure', t.procedure.lines.length ? `<ol>${t.procedure.lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>${fromPlan(t.procedure.from)}` : '', { count: t.procedure.lines.length || null })}
+      ${secBox('Worked examples', t.examples.length ? `<ol>${t.examples.map((x) => `<li>${esc(x.text)}</li>`).join('')}</ol>` : '', { count: t.examples.length })}
+      ${secBox(pr.some((p) => p.kind === 'book') ? 'Questions in the book' : 'Practice problems', pr.length ? (t.practice.instructions.length ? lines(t.practice.instructions) : '') + problemsHtml(pr, t, 'practice') : '', { open: isAssess ? false : !!kid, count: pr.length })}
+      ${t.answers_visible ? secBox('Answer key', t.answer_key.length ? lines(t.answer_key) : '', { tag: ' ' + teacher, count: t.answer_key.length || null }) : ''}
+      ${secBox(isAssess ? 'Chapter assessment' : 'Topic assessment', as.length ? problemsHtml(as, t, 'assessment') : '', { open: isAssess, count: as.length })}
+      ${secBox('Curriculum standards', t.standards.length ? `<div class="chips">${t.standards.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>` : '', { open: true })}
+      ${!t.answers_visible ? '<p class="subtle" style="margin:0">Answers and the answer key are shown to teachers only.</p>' : ''}
+      <details class="sec" id="toolsBox" ${tools ? 'open' : ''}><summary>${ui.icon('wand', 'sm')} Lesson plan, preview, materials &amp; corrections</summary><div id="tools"><p class="subtle">Loading…</p></div></details>`;
+    $('#toolsBox').addEventListener('toggle', (e) => { if (e.target.open && !e.target.dataset.loaded) { e.target.dataset.loaded = 1; mc.guard(() => openTools(id)); } });
+    if (tools) { $('#toolsBox').dataset.loaded = 1; await openTools(id); }
+    if (window.innerWidth < 1100) $('#topicCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  const openNode = (id) => openTopic(id, true);
+
+  async function loadManage() {
+    if (!curId) return;
+    const c = await mc.api('/curricula/' + curId);
+    showReview(c);
+    const e = c.expected_counts || {};
+    $('#expCh').value = e.chapters || ''; $('#expTo').value = e.topics || ''; $('#expPr').value = e.practice_per_topic || '';
+    await Promise.all([loadReport(), loadVersions(), loadOverview()]);
+  }
+  async function loadReport() {
+    const r = await mc.api(`/curricula/${curId}/report`);
+    const c = r.counts, e = r.expected || {};
+    const published = r.stages.some((x) => x.key === 'published' && x.done);
+    $('#repSub').textContent = r.errors ? `${r.errors} error${r.errors === 1 ? '' : 's'} to fix before publishing` : published ? 'published' : 'ready to approve';
+    $('#repStages').innerHTML = r.stages.filter((s) => s.key !== 'failed' || s.done).map((s) => `<span class="${s.done ? (s.key === 'failed' ? 'bad' : 'done') : ''}">${s.done && s.key !== 'failed' ? '✓ ' : ''}${esc(s.label)}</span>`).join('');
+    const want = (k, mult) => e[k] ? (mult ? e[k] * (e.topics || 0) : e[k]) : null;
+    const box = (label, got, exp) => `<div class="${exp != null && got !== exp ? 'bad' : ''}"><b>${got}${exp != null ? ' / ' + exp : ''}</b><span>${label}</span></div>`;
+    const hit = r.retrieval.checked ? Math.round(100 * r.retrieval.found / r.retrieval.checked) + '%' : '—';
+    $('#repNums').innerHTML = box('chapters', c.chapters, want('chapters')) + box('topics', c.topics, want('topics'))
+      + box('practice problems', c.practice, e.practice_per_topic && e.topics ? e.practice_per_topic * e.topics : null)
+      + box('answers linked', c.practice_answered, c.practice) + box('assessment problems', c.assessment, null)
+      + box('topics with objectives', c.with_objective, c.topics) + box('topics with procedures', c.with_procedure, c.topics)
+      + `<div><b>${r.vectors || r.chunks}</b><span>${r.vectors ? 'vector records' : 'indexed pieces (keyword)'}</span></div>`
+      + `<div><b>${hit}</b><span>retrieval test</span></div>` + `<div class="${r.errors ? 'bad' : ''}"><b>${r.errors}</b><span>validation errors</span></div>`;
+    $('#repIssuesSum').textContent = `Issues (${r.issues.length})`;
+    $('#repIssues').innerHTML = r.issues.map((i) => `<li class="${i.severity}">${i.topic ? `<b>${esc(i.topic)}</b>: ` : ''}${esc(i.message)}</li>`).join('') || '<li>None found.</li>';
+    $('#repIssuesBox').open = r.errors > 0;
   }
 
   /* ---------- review & publishing, and the audit trail ---------- */
@@ -307,7 +472,7 @@
     } else if (action === 'unpublish' && !await ui.confirmDialog({ title: 'Unpublish?', message: 'Mab Cat stops teaching it to the children it is assigned to. Their progress is kept.', confirmText: 'Unpublish', danger: true })) return;
     const c = await mc.api(`/curricula/${curId}/review`, { body: { action, note } });
     ui.toast({ approve: 'Approved', publish: 'Published — Mab Cat can teach it now', request_changes: 'Sent back for review', unpublish: 'Unpublished' }[action]);
-    showReview(c); loadList(); loadApprovals().catch(() => {});
+    showReview(c); loadList(); loadDash().catch(() => {}); loadReport().catch(() => {}); loadApprovals().catch(() => {});
   }
 
   /* ---------- chapter explorer: correct, add, move and delete topics ---------- */
@@ -355,7 +520,6 @@
   }
   async function loadOverview() {
     if (!curId) return;
-    const kid = $('#ovKid').value;
     const o = await mc.api(`/curricula/${curId}/overview${kid ? '?student_id=' + encodeURIComponent(kid) : ''}`);
     const c = o.curriculum, t = o.totals;
     $('#ovCard').classList.remove('hidden');
@@ -376,12 +540,12 @@
   }
 
   const list = (arr, f) => (arr && arr.length ? `<ul>${arr.map((x) => `<li>${f(x)}</li>`).join('')}</ul>` : '<p class="subtle">none found in the document</p>');
-  async function openNode(id) {
+  async function openTools(id) {
     nodeId = id;
     const n = await mc.api('/nodes/' + id);
-    $('#nodeTitle').textContent = n.title; $('#nodeLevel').textContent = n.level;
+    if (!$('#tools')) return;
     const plan = n.plans[0];
-    $('#node').innerHTML = `${nodeEditor(n)}<div class="card" id="pvCard"><div class="card-body"><div class="skeleton" style="height:120px"></div></div></div>
+    $('#tools').innerHTML = `${nodeEditor(n)}<div class="card" id="pvCard"><div class="card-body"><div class="skeleton" style="height:120px"></div></div></div>
       <details ${plan ? '' : 'open'}><summary style="cursor:pointer;font-weight:650">Extracted from the document</summary><div class="xsec">
         <h3>Learning objectives</h3>${list(n.objectives, esc)}
         <h3>Definitions</h3>${list(n.definitions, (d) => `<b>${esc(d.term)}</b>: ${esc(d.meaning)} <span class="badge">p.${d.page}</span>`)}
@@ -397,11 +561,11 @@
       await mc.api(`/nodes/${id}/plans${$('#persona').value ? '?persona=' + $('#persona').value : ''}`, { method: 'POST' });
       ui.toast('Lesson plan ready for review'); openNode(id);
     }, e.currentTarget, 'Preparing…');
-    $('#node').querySelectorAll('[data-mat]').forEach((b) => { b.onclick = () => mc.guard(async () => {
+    $('#tools').querySelectorAll('[data-mat]').forEach((b) => { b.onclick = () => mc.guard(async () => {
       await mc.api(`/nodes/${id}/materials?kind=${b.dataset.mat}`, { method: 'POST' });
       ui.toast(b.textContent + ' requested'); openNode(id);
     }, b, '…'); });
-    $('#node').querySelectorAll('[data-mrev]').forEach((b) => { b.onclick = () => mc.guard(async () => {
+    $('#tools').querySelectorAll('[data-mrev]').forEach((b) => { b.onclick = () => mc.guard(async () => {
       let note = '';
       if (b.dataset.mrev === 'reject') { note = prompt('What is wrong with this video?') || ''; if (!note.trim()) return; }
       await mc.api(`/materials/${b.dataset.mid}/review`, { method: 'POST', body: JSON.stringify({ action: b.dataset.mrev, note }) });
@@ -411,7 +575,7 @@
     bindEditor(n);
     loadPreview(id);
     loadImages();
-    if (n.materials.some((m) => ['pending', 'processing'].includes(m.status))) setTimeout(() => nodeId === id && openNode(id), 5000);
+    if (n.materials.some((m) => ['pending', 'processing'].includes(m.status))) setTimeout(() => nodeId === id && $('#tools') && openTools(id), 5000);
   }
   /* ---------- what Mab Cat will teach in this lesson, and how ---------- */
   function marked(text, keys) {
@@ -539,13 +703,32 @@
             if (!await ui.confirmDialog({ title: 'Students are learning this', message: err.message + ' Delete it anyway?', confirmText: 'Delete with their progress', danger: true })) return;
             await mc.api('/curricula/' + del.dataset.del + '?force=true', { method: 'DELETE' });
           }
-          if (del.dataset.del === curId) { curId = null; $('#verCard').classList.add('hidden'); }
+          if (del.dataset.del === curId) { curId = null; ['#verCard', '#dashCard', '#mainGrid', '#manage'].forEach((x) => $(x).classList.add('hidden')); }
           ui.toast('Curriculum deleted'); loadList();
         });
       return; }
     const row = e.target.closest('[data-cur]'); if (row) mc.guard(() => openCur(row.dataset.cur));
   });
-  $('#ovKid').onchange = () => mc.guard(loadOverview);
+  $('#kid').onchange = () => { kid = $('#kid').value; mc.guard(async () => { await loadDash(); if (topicId) await openTopic(topicId); if (manageOpen()) loadOverview(); }); };
+  $('#manageBtn').onclick = () => { const open = !manageOpen(); $('#manage').classList.toggle('hidden', !open); $('#manageBtn').setAttribute('aria-expanded', String(open)); if (open) mc.guard(loadManage); };
+  $('#editBtn').onclick = () => { editMode = !editMode; mc.guard(loadDash); };
+  $('#expForm').onsubmit = (e) => { e.preventDefault(); mc.guard(async () => {
+    const v = (x) => +$(x).value || null;
+    await mc.api(`/curricula/${curId}/settings`, { method: 'PUT', body: { expected_counts: { chapters: v('#expCh'), topics: v('#expTo'), practice_per_topic: v('#expPr') } } });
+    ui.toast('Saved — the report compares with these numbers'); loadReport();
+  }, e.submitter, 'Saving…'); };
+  $('#node').addEventListener('submit', (e) => {
+    const f = e.target.closest('[data-try]'); if (!f) return;
+    e.preventDefault();
+    const input = f.querySelector('input'), res = f.querySelector('.res');
+    if (!input.value.trim()) return;
+    mc.guard(async () => {
+      const r = await mc.api(`/nodes/${topicId}/practice/attempt`, { body: { student_id: kid, problem_id: f.dataset.try, answer: input.value } });
+      res.className = 'res ' + (r.correct ? 'ok' : 'no'); res.textContent = r.correct ? '✓ right' : '✗ not yet';
+      $('#nodeLevel').innerHTML = stChip(r.status); input.value = '';
+      loadDash(); setTimeout(() => topicId && mc.guard(() => openTopic(topicId)), 900);  // the counts under the title
+    }, f.querySelector('button'), '…');
+  });
   $('#reindexBtn').onclick = (e) => mc.guard(async () => { await mc.api(`/curricula/${curId}/index`, { method: 'POST' }); ui.toast('Reading every file again as a new version'); loadList(); loadVersions(); }, e.currentTarget, 'Starting…');
   $('#verDocs').addEventListener('click', async (e) => {
     const retry = e.target.closest('[data-retry]'), rep = e.target.closest('[data-replace]'), del = e.target.closest('[data-deldoc]');
@@ -556,9 +739,7 @@
   });
   $('#ovBody').addEventListener('click', (e) => {
     const b = e.target.closest('[data-preview]'); if (!b) return;
-    document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on'));
-    const t = document.querySelector(`.tn[data-node="${b.dataset.preview}"]`); if (t) t.classList.add('on');
-    mc.guard(async () => { await openNode(b.dataset.preview); $('#node').closest('section').scrollIntoView({ behavior: 'smooth', block: 'start' }); }, b, '…');
+    mc.guard(async () => { await openTopic(b.dataset.preview, true); $('#topicCard').scrollIntoView({ behavior: 'smooth', block: 'start' }); }, b, '…');
   });
   $('#picGames').onchange = (e) => mc.guard(async () => {
     const c = await mc.api(`/curricula/${curId}/settings`, { method: 'PUT', body: { picture_games: e.target.checked } });
@@ -579,14 +760,17 @@
         mc.guard(async () => { const r = await mc.api('/nodes/' + del.dataset.delnode, { method: 'DELETE' }); ui.toast(`${r.deleted} removed, ${r.archived} kept for history`); openCur(curId); });
       return; }
   });
-  $('#tree').addEventListener('toggle', (e) => { const d = e.target.closest('.cs-ch'); if (d) (d.open ? openCh.add(d.dataset.ch) : openCh.delete(d.dataset.ch)); }, true);
+  $('#tree').addEventListener('toggle', (e) => { const d = e.target.closest('.cs-ch'); if (!d) return;
+    const set = editMode ? openCh : openChapters; (d.open ? set.add(d.dataset.ch) : set.delete(d.dataset.ch)); }, true);
+  $('#tree').addEventListener('click', (e) => { const t = e.target.closest('[data-topic]'); if (t) mc.guard(() => openTopic(t.dataset.topic)); });
+  $('#tree').addEventListener('keydown', (e) => { const t = e.target.closest('[data-topic]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); mc.guard(() => openTopic(t.dataset.topic)); } });
   $('#tree').addEventListener('click', (e) => {
     const x = e.target.closest('[data-expand]'); if (!x) return;
     document.querySelectorAll('#tree .cs-ch').forEach((d) => { d.open = x.dataset.expand === '1'; });
   });
   $('#tree').addEventListener('click', (e) => { const t = e.target.closest('[data-node]'); if (!t) return;
     if (t.closest('summary')) e.preventDefault();  // the chapter's name opens it on the right; the arrow folds it
-    document.querySelectorAll('.tn.on').forEach((x) => x.classList.remove('on')); t.classList.add('on'); mc.guard(() => openNode(t.dataset.node)); });
+    mc.guard(() => openTopic(t.dataset.node)); });
   $('#searchQ').addEventListener('keydown', (e) => { if (e.key !== 'Enter' || !curId) return;
     mc.guard(async () => {
       const r = await mc.api(`/curricula/${curId}/search?q=${encodeURIComponent($('#searchQ').value)}`);

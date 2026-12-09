@@ -10,8 +10,11 @@ the document, each with its page reference.
 """
 import re
 
+from . import topic_parts
+
 CHAPTER_RE = re.compile(r"^(chapter|unit|lesson|module|part)\s+([\dIVXivx]+|[a-z]+)\b[\s:.\-–]*(.*)$", re.I)
 TOPIC_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\s+([^\d].{1,90})$")
+TOPIC_WORD_RE = re.compile(r"^topic\s+\d{1,2}(?:\.\d{1,2}){0,2}\s*[:.\-–]?\s+\S.{0,100}$", re.I)  # "Topic 1.1: Count within 1,000"
 SUBTOPIC_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{1,2})\s+(.{2,90})$")
 MD_RE = re.compile(r"^(#{1,4})\s+(.+)$")
 GRADE_RE = re.compile(r"\b(?:grade|class|std\.?|standard|year)\s*[-:]?\s*(\d{1,2}|[ivx]{1,4})\b", re.I)
@@ -65,6 +68,8 @@ def heading_level(line):
         if n == 1 or cm:
             return "chapter", title
         return ("topic" if n == 2 else "subtopic"), re.sub(r"^\d+(\.\d+)+\s+", "", title)
+    if TOPIC_WORD_RE.match(line) and not line.endswith("."):
+        return "topic", line
     m = CHAPTER_RE.match(line)
     if m and len(line) < 120:
         return "chapter", line
@@ -88,6 +93,7 @@ def merge_wrapped(text):
         line = clean_line(raw)
         if (out and out[-1] and line and len(out[-1]) >= 60 and not re.search(r"[.?!:;]$", out[-1])
                 and not BULLET_RE.match(line) and not MD_RE.match(line) and not heading_level(line)
+                and not topic_parts.heading(line)
                 and not ANSWER_RE.match(line)):
             out[-1] = out[-1] + " " + line
         else:
@@ -97,14 +103,20 @@ def merge_wrapped(text):
 
 def _new_section(level, title, page):
     return {"level": level, "title": title[:290], "page": page, "lines": [], "units": [], "objectives": [],
-            "definitions": [], "examples": [], "activities": [], "questions": [], "children": []}
+            "definitions": [], "examples": [], "activities": [], "questions": [], "children": [], "parts": {}}
+
+
+# a part of a topic (topic_parts.py) and how its lines are read: objectives and examples as before; problems,
+# answers and standards are kept whole and made into questions once the section is read
+PART_MODE = {"objective": "objectives", "examples": "examples", "practice": "practice", "assessment": "assessment",
+             "answers": "answers", "standards": "standards"}
 
 
 def structure(pages, title_hint=""):
     """Return {"meta": {...}, "chapters": [section…]} — sections nest chapter → topic → subtopic."""
     meta = detect_meta(pages, title_hint)
     chapters, chapter, topic, current = [], None, None, None
-    mode, last_q = None, None
+    mode, last_q, part = None, None, None
 
     def ensure_chapter(page):
         nonlocal chapter
@@ -119,10 +131,22 @@ def structure(pages, title_hint=""):
         for line in merge_wrapped(p["text"]):
             if not line:
                 continue
+            ph = topic_parts.heading(line)
+            if ph:  # "Practice Problems", "Answer Key"…: a part of the topic above, not a lesson of its own
+                part, scope = ph
+                if scope == "chapter":
+                    current = chapter or ensure_chapter(page)
+                else:
+                    current = current or ensure_chapter(page)
+                    lvl = topic_parts.md_level(line)
+                    if current["level"] == "subtopic" and topic is not None and lvl and lvl <= 3:
+                        current = topic  # a "### Practice" heading ends the subtopic before it
+                mode, last_q = PART_MODE.get(part), None
+                continue
             h = heading_level(line)
             if h:
                 level, title = h
-                mode = None
+                mode, part = None, None
                 if level == "chapter":
                     chapter = _new_section("chapter", title, page)
                     chapters.append(chapter)
@@ -154,6 +178,19 @@ def structure(pages, title_hint=""):
             sec["lines"].append((page, line))
             unit = {"page": page, "text": line, "kind": "text", "mode": mode}  # for the semantic chunker
             sec["units"].append(unit)
+            sec["parts"].setdefault(part or "body", []).append({"page": page, "text": line})
+            if mode in ("practice", "assessment"):
+                # a numbered problem starts a question chunk; its other lines stay with it
+                prev = sec["units"][-2] if len(sec["units"]) > 1 else None
+                starts = topic_parts.ITEM_RE.match(line) or BULLET_RE.match(line) or not prev \
+                    or prev.get("mode") != "questions"
+                unit["kind"], unit["mode"] = ("question" if starts else "answer"), "questions"
+                continue
+            if mode == "answers":
+                unit["kind"] = "answer_key"
+                continue
+            if mode == "standards":
+                continue
             am = ANSWER_RE.match(text)
             if am and last_q is not None:
                 last_q["answer"] = am.group(2).strip()
@@ -185,6 +222,12 @@ def structure(pages, title_hint=""):
                         term = m.group(1).strip()
                         if not any(d["term"].lower() == term.lower() for d in sec["definitions"]):
                             sec["definitions"].append({"term": term, "meaning": sent.strip(), **src})
+    def finish(sec):  # the problems of its practice and assessment parts, with the answer key's answers
+        sec["questions"] += topic_parts.questions_from(sec["parts"])
+        for c in sec["children"]:
+            finish(c)
+    for ch in chapters:
+        finish(ch)
     # a title page before the first chapter ("Mathematics", "Grade 2") is not a lesson of its own
     if len(chapters) > 1 and chapters[0].get("auto") and _front_matter(chapters[0]):
         chapters.pop(0)
@@ -223,7 +266,7 @@ def chunk_section(sec, words=120, overlap=30):
 # ---------------------------------------------------------------- semantic chunks
 CHUNK_WORDS = 160          # explanation text is packed up to about this many words, at line/sentence ends
 EXAMPLE_MAX_WORDS = 480    # a worked example longer than this starts a new chunk at its next line
-CONTENT_TYPES = ("explanation", "definition", "example", "exercise", "question", "activity", "objective")
+CONTENT_TYPES = ("explanation", "definition", "example", "exercise", "question", "activity", "objective", "answer_key")
 FORMULA_RE = re.compile(r"[=±×÷√∑∫≤≥≠^]|\d\s*[-+*/]\s*\d|\b(?:sin|cos|tan|log)\b")
 NEW_EXAMPLE_RE = re.compile(r"^\W*(for example|example\b|e\.g\.|illustration\b|solved example)", re.I)
 HARD_Q_RE = re.compile(r"\b(prove|justify|analy[sz]e|evaluate|compare|differentiate|derive|calculate|solve)\b", re.I)
@@ -300,6 +343,11 @@ def semantic_chunks(sec, words=CHUNK_WORDS):
                 add("example", u)
         elif kind == "objective" and last and last[0] == "objective":
             last[2].append(u)
+        elif kind == "answer_key":
+            if last and last[0] == "answer_key":
+                last[2].append(u)
+            else:
+                add("answer_key", u)
         elif kind in ("definition", "activity", "text", "answer"):
             kind = "text" if kind == "answer" else kind
             n_u = len(u["text"].split())

@@ -15,6 +15,9 @@ are produced by the same studio pipeline, queue and library.
    teaching/student_engine.py ── mastery, level, next lesson, revision, usage limits
    teaching/llm.py ── Ollama | OpenAI | Gemini (keys server-side) ; offline mode when none
    curriculum/ extraction (pdf/docx/pptx/txt/OCR) → structuring → chunks → rag (BM25 [+ embeddings])
+              topic_parts: a topic's objective, procedure, examples, practice, answer key, assessment,
+              standards; problems with stable IDs — see CURRICULUM_TEACHING.md
+   teaching/math_eval.py ── deterministic maths marking (numbers, words, place value, money, time, fractions)
               lesson_planner (LLM-grounded with [S#] citations | offline from extracted content)
               materials (flashcards, worksheet, quiz, illustration → studio GPU models, video → studio jobs)
    speech/    audio/ preprocessing · vad · noise_reduction · segmentation · recorder

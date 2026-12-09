@@ -18,7 +18,7 @@ from sqlalchemy import delete, func, inspect, select
 from ..db import session_scope, utcnow
 from ..models import (Assignment, Attempt, Chunk, Curriculum, CurriculumNode, CurriculumVersion, Document, LessonPlan,
                       Material, Progress, TeachingSession)
-from . import extraction, rag, review, structuring
+from . import extraction, rag, review, structuring, topic_parts
 
 log = logging.getLogger("mabcat.curriculum")
 SECTION_LEVELS = ("chapter", "topic", "subtopic")
@@ -58,6 +58,7 @@ def _fill_node(n, sec, doc):
     n.activities = [a | src for a in sec["activities"]]
     n.questions = [q | src for q in sec["questions"]]
     n.sources = [src | {"page": sec["page"]}]
+    n.parts = sec.get("parts") or None
 
 
 def _add_node(db, cur, parent_id, level, title, pos, sec=None, doc=None):
@@ -213,7 +214,7 @@ def ingest_document(db, cur, doc, version=None):
         vecs = rag.embed([r.text for r in rows])
         if vecs:
             for r, v in zip(rows, vecs):
-                r.embedding = v
+                r.embedding, r.embedding_model = v, rag.EMBEDDINGS
     rag.invalidate(cur.id)
     doc.status, doc.error, doc.stage, doc.progress, doc.version = "ready", None, "done", 100, version
     return {"pages": len(pages), "method": doc.method, **stats}
@@ -371,11 +372,15 @@ def delete_document_content(db, doc):
 
 
 def node_tree(db, curriculum_id):
+    """The curriculum's chapters and topics. Part headings stored as nodes by older readings ("Practice
+    Problems", "Answer Key"…) are not topics: they are left out here and shown inside their topic."""
     nodes = [n for n in db.scalars(select(CurriculumNode).where(CurriculumNode.curriculum_id == curriculum_id)
                                    .order_by(CurriculumNode.position)) if not n.archived]
+    _, parts = topic_parts.part_nodes(nodes)
     by_parent = {}
     for n in nodes:
-        by_parent.setdefault(n.parent_id, []).append(n)
+        if n.id not in parts:
+            by_parent.setdefault(n.parent_id, []).append(n)
 
     def build(n):
         return {"id": n.id, "level": n.level, "title": n.title,
@@ -387,7 +392,7 @@ def node_tree(db, curriculum_id):
 
 def node_context(db, node):
     """The node's own text plus its children's (used for grounding lesson plans)."""
-    ids = [node.id]
+    ids = [node.id] + [n.id for _, n in topic_parts.curriculum_parts(db, node.curriculum_id)[0].get(node.id, [])]
     frontier = [node.id]
     while frontier:
         kids = db.scalars(select(CurriculumNode.id).where(CurriculumNode.parent_id.in_(frontier))).all()
@@ -399,13 +404,27 @@ def node_context(db, node):
             for c, fn in chunks]
 
 
+def chapter_assessment(chapter, owned):
+    """True when the chapter has an assessment of its own ("Chapter Assessment" in the document)."""
+    return bool((chapter.parts or {}).get("assessment")) or any(p == "assessment" for p, _ in owned.get(chapter.id, []))
+
+
+def has_topics(db, node):
+    """The node has topics under it (part headings stored as nodes do not count)."""
+    _, parts = topic_parts.curriculum_parts(db, node.curriculum_id)
+    return any(not c.archived and c.id not in parts
+               for c in db.scalars(select(CurriculumNode).where(CurriculumNode.parent_id == node.id)))
+
+
 def leaf_nodes_in_order(db, curriculum_id):
     """Teachable nodes (topics/subtopics, or chapters without children) in document order."""
     nodes = [n for n in db.scalars(select(CurriculumNode).where(CurriculumNode.curriculum_id == curriculum_id))
              if not n.archived]  # archived lessons are kept for students' history, not taught
+    owned, parts = topic_parts.part_nodes(nodes)  # "Practice Problems", "Answer Key"…: taught with their topic
     kids = {}
     for n in nodes:
-        kids.setdefault(n.parent_id, []).append(n)
+        if n.id not in parts:
+            kids.setdefault(n.parent_id, []).append(n)
     out = []
 
     def walk(n):
@@ -414,6 +433,8 @@ def leaf_nodes_in_order(db, curriculum_id):
             out.append(n)
         for c in children:
             walk(c)
+        if n.level == "chapter" and children and chapter_assessment(n, owned):
+            out.append(n)  # the chapter assessment, after the chapter's topics
     for r in sorted(kids.get(None, []), key=lambda x: x.position):
         walk(r)
     return out
