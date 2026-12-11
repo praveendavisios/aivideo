@@ -161,11 +161,67 @@ classifiers need well under 1 GB; the optional VLM is loaded only if there's roo
 - Power: from the 4.3C's 5V/GND terminals after a load test (≥ 4.75 V with screen + speaker + camera
   streaming), otherwise from the MT3608 off the battery.
 
+### 4.10 When the camera fails, the robot keeps teaching
+
+**Rule:** the camera is an extra. With no camera, a broken camera or a crashed vision worker, every lesson runs
+exactly as it does today, with the same latency. The fault is detected, named and reported to the adults with a fix
+hint.
+
+**How it stays out of the way**
+- Frames are handled off the lesson path. The teacher never waits for vision: it reads the latest state if one
+  arrived in the last 10 s, otherwise `unknown`.
+- `unknown` means the teacher uses the answer-based signals it already has: wrong attempts, "I don't know",
+  pauses and misconceptions. Decisions with the camera off match today's.
+- The vision client has a 1 s timeout and a circuit breaker. After 3 failures in a row it stops sending for 60 s and
+  then tries one frame. A slow or crashed worker can't slow the lesson.
+- The camera reconnects by itself (like the robot); the server never blocks on it.
+
+**Faults and how each is detected**
+
+| Fault | Detected by | Reported as | Fix hint shown to the adult |
+|---|---|---|---|
+| Camera module off, unplugged or not on Wi-Fi | no `camera_hello` within 30 s of lesson start, or no frame or heartbeat for 10 s | `offline` | Check the camera's power and Wi-Fi |
+| Sensor not found (ribbon loose, wrong way, broken) | firmware: `esp_camera_init` / probe error (e.g. `0x105`, `0x20004`), retried every 30 s | `sensor_error` + code | Unplug, reseat the camera ribbon (latch down, contacts the right way) |
+| Capture keeps failing | firmware: more than 5 failed frame grabs in a row, then re-init | `capture_error` | Restart the camera; if it repeats, reseat or replace the camera |
+| Black picture (shutter closed, lens covered, dark room) | server: frame brightness below a floor for 5 s | `dark` | Open the shutter, uncover the lens, turn on a light |
+| Washed-out picture | server: brightness near maximum for 5 s | `overexposed` | Turn the robot away from the window or lamp |
+| Frozen picture | server: identical frames for 5 s | `frozen` | Restart the camera |
+| Blurry picture | server: sharpness score low for 10 s | `blurry` | Clean the lens; check the lens isn't loose |
+| Too few frames (weak Wi-Fi) | server: below half the requested fps for 15 s; camera reports Wi-Fi signal | `slow` + signal | Move the robot nearer the router |
+| Power dips | firmware: reset reason "brownout" in `camera_hello` | `power` | The 5V supply sags: use the MT3608 or a shorter, thicker wire |
+| Too hot | firmware: chip temperature above 75 °C | `hot` | Add air slots; the camera pauses until it cools |
+| Vision worker down or out of GPU memory | server: worker health check, timeouts, breaker open | `vision_down` | Start T4; check GPU memory on the diagnostics page |
+
+The child seeing nothing, or a face out of view, is **not** a fault: it's `away` or `no face`.
+
+**Self-test**
+- At camera start-up, and on the `camera test` console command or the portal's **Test camera** button:
+  probe the sensor, take 3 frames, and check brightness, sharpness and that the frames change.
+- The result is shown with the sensor name (e.g. OV3660) and firmware version.
+
+**Who is told, and how**
+- **Portal device page:** a camera health card with status, the last error, its fix hint and when it started.
+  Parents and admins get one notification per fault per day, not a stream.
+- **`/diagnostics/vision`:** live health, fps, worker timings and breaker state.
+- **Robot screen (later firmware):** a small "camera off" icon. Mab Cat doesn't announce faults in the middle of a
+  lesson, with one exception: for a child who answers by signs, Mab Cat says once "I can't see your signs right now,
+  so please tap your answer", and the tap buttons and captions take over (already part of the accessibility profile).
+- **Notebook:** if a snapshot fails, Mab Cat asks the child to say, tap or draw the answer on the board instead.
+- **Session history:** a `CAMERA_UNAVAILABLE` event (no images), so reports don't read a camera-less lesson as a
+  disengaged child.
+
+**Tests (when built)**
+- Every existing test passes with no camera configured.
+- A full lesson with the camera unplugged has the same decisions and latency as today.
+- The camera simulator injects each fault above (no hello, probe error, black, frozen, slow, worker down, timeout).
+  For each: the lesson continues, the right status and hint appear, and only one notification is sent.
+- A sign-language child with the camera failing gets the tap fallback.
+
 ## 5. Phases
 
 | Phase | Deliverable | Tests / acceptance |
 |---|---|---|
-| V0a | pull source for the HiWonder factory firmware (`/capture`, `/stream`) and the browser webcam, behind a developer setting | unit test with a fake HTTP camera; on hardware: frames arrive at the configured rate |
+| V0a | pull source for the HiWonder factory firmware (`/capture`, `/stream`) and the browser webcam, behind a developer setting; **health monitor, circuit breaker and fallback (§4.10)** | unit test with a fake HTTP camera; every fault in §4.10 injected: lesson continues with the same decisions and latency, right status and hint, one notification |
 | V0 | camera device + pairing, consents, kind-3 frames, router that drops frames without consent, camera simulator | unit tests: auth, pairing, consent gate, no frame reaches the worker without consent, nothing written to disk |
 | V1 | vision worker: face, landmarks, attention, presence; `/diagnostics/vision`; browser webcam mode | worker tests on sample images; latency p95 < 150 ms per frame on the 5080 |
 | V2 | expression + activity → learning state (with hysteresis), teacher actions, decision log | scripted sessions: wrong answers + "frustrated" frames → easier step; "away" → pause/resume; writing → no interruption |
