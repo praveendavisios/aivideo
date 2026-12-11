@@ -8,7 +8,8 @@ from ..models import RetrievalLog, TeachingDecision, TeachingEvent
 log = logging.getLogger("mabcat.history")
 EVENTS = ("CONCEPT_INTRODUCED", "TEACHING_STEP_COMPLETED", "QUESTION_ASKED", "STUDENT_RESPONDED", "ANSWER_CORRECT",
           "ANSWER_INCORRECT", "HINT_PROVIDED", "RETEACH_TRIGGERED", "MISCONCEPTION_DETECTED", "TOPIC_COMPLETED",
-          "ASSESSMENT_STARTED", "ASSESSMENT_COMPLETED", "SESSION_PAUSED", "SESSION_RESUMED", "HISTORY_USED")
+          "ASSESSMENT_STARTED", "ASSESSMENT_COMPLETED", "SESSION_PAUSED", "SESSION_RESUMED", "HISTORY_USED",
+          "CAMERA_UNAVAILABLE")
 
 
 def event(db, session, event_type, topic_id=None, problem_id=None, **data):

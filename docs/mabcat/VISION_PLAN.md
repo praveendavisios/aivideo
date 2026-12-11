@@ -1,7 +1,14 @@
-# Camera vision for Mab Cat: plan (proposal, nothing built yet)
+# Camera vision for Mab Cat: plan
 
-Status: **proposal**. Nothing in this document is implemented. Each phase lists how it will be tested; a phase is
-only reported done once its tests have run.
+Status: **V0a, V0, V1 and V2 are built and tested on the server** (camera devices, consents, frame sources,
+health and fallback, the vision worker, learning state and teacher reactions). What was built, how it was tested
+and its limits: [VISION.md](VISION.md). Not built yet: the camera simulator script, V3 (notebook), V4 (sign
+recognition), V5 (camera firmware, waiting for the pin list), V6. Each phase is reported done only once its tests
+have run.
+
+Changes from this plan while building: the camera has its own socket `/ws/mabcat/camera/{device_id}` (not a
+role on the teaching socket), so a camera token can never be used to teach; the worker runs on the CPU
+(MediaPipe, 40–55 ms a picture), not the GPU; the decision log records only `camera_gentler`, never the state.
 
 ## 1. Goal
 
@@ -72,7 +79,7 @@ picture. Production uses our firmware (§4.9), which pushes frames to the server
 ### 4.1 Camera as a device (server)
 - `Device.kind` (`"robot"` default, `"camera"`) and `Device.paired_device_id`: the camera belongs to one robot.
   The portal's RoboCat devices section gets "Add camera to this robot", which issues a token the same way.
-- The camera connects to the existing `/ws` with role `camera`, so there's no new endpoint and the same auth.
+- (Built differently: the camera has its own socket `/ws/mabcat/camera/{id}`; see VISION.md.)
   Its frames go to the session of its paired robot. A camera whose robot isn't connected gets
   `camera_mode {mode:"off"}`.
 - New messages, server → camera: `camera_mode {mode: off|presence|affect|sign|snapshot, fps, width, height}`, `snapshot_request {id}`.
@@ -232,7 +239,7 @@ The child seeing nothing, or a face out of view, is **not** a fault: it's `away`
 
 V0–V4 need no camera hardware; V5 is the only phase blocked on HiWonder.
 
-## 6. Files (planned)
+## 6. Files (planned; for what was actually built see VISION.md §4)
 
 ```
 mabixai/vision_worker/server.py          GPU service (FastAPI, 127.0.0.1:8020, optional token)

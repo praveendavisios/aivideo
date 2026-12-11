@@ -35,7 +35,7 @@ NEED_LABELS = {"hearing": "Deaf or hard of hearing", "vision": "Blind or low vis
 BASE = {"captions": False, "visual_cues": False, "tap_answers": False, "read_options": False, "skip_drawing": False,
         "text_size": "normal", "high_contrast": False, "dyslexia_font": False, "speech_rate": 1.0,
         "listen_longer": False, "small_steps": False, "describe_board": False, "key_points": False,
-        "no_repeat_after": False}
+        "no_repeat_after": False, "sign_language": "none"}
 FROM_NEED = {
     "hearing": {"captions": True, "visual_cues": True, "tap_answers": True, "speech_rate": 0.9},
     "vision": {"read_options": True, "skip_drawing": True, "text_size": "xl", "high_contrast": True,
@@ -61,6 +61,7 @@ STYLE = {
                 "and praise every small step.",
 }
 SIZES = ("normal", "large", "xl")
+SIGN_LANGUAGES = ("none", "isl", "asl")  # Indian / American Sign Language; read only with the parent's sign consent
 
 
 def clean(body):
@@ -79,6 +80,10 @@ def clean(body):
         elif k == "text_size":
             if v not in SIZES:
                 raise ValueError(f"text_size must be one of: {', '.join(SIZES)}")
+            settings[k] = v
+        elif k == "sign_language":
+            if v not in SIGN_LANGUAGES:
+                raise ValueError(f"sign_language must be one of: {', '.join(SIGN_LANGUAGES)}")
             settings[k] = v
         elif k == "speech_rate":
             try:
@@ -128,7 +133,7 @@ def out(student):
     return {"student_id": student.id, "needs": prof.get("needs") or [], "settings": prof.get("settings") or {},
             "notes": prof.get("notes") or "", "effective": effective(student),
             "choices": {"needs": [{"need": n, "label": NEED_LABELS[n]} for n in NEEDS], "settings": BASE,
-                        "text_sizes": SIZES, "from_need": FROM_NEED, "styles": STYLE}}
+                        "text_sizes": SIZES, "sign_languages": SIGN_LANGUAGES, "from_need": FROM_NEED, "styles": STYLE}}
 
 
 def options_for(q, others, n=3):

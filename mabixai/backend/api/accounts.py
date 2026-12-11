@@ -64,6 +64,14 @@ class DeviceIn(BaseModel):
     device_id: str = Field(pattern=r"^[A-Za-z0-9_\-]{3,64}$")
     name: str = "Mab Cat"
     student_id: str | None = None
+    kind: str = Field("robot", pattern=r"^(robot|camera)$")  # a camera module sees for one robot (paired_device_id)
+    paired_device_id: str | None = None
+
+
+class CameraConsentIn(BaseModel):
+    camera: bool          # the camera may be used during lessons (no pictures are kept)
+    affect: bool = False  # attention and expression cues are read from it, to adjust the help (never said to the child)
+    sign: bool = False    # sign language (ISL/ASL) is read from it
 
 
 def user_out(u):
@@ -76,6 +84,8 @@ def student_out(s):
             "preferred_language": s.preferred_language, "subjects": s.subjects, "persona": s.persona,
             "consent_learning": s.consent_learning, "consent_audio": s.consent_audio,
             "consent_training": bool(s.consent_training),
+            "consent_camera": bool(s.consent_camera), "consent_affect": bool(s.consent_affect),
+            "consent_sign": bool(s.consent_sign),
             "daily_limit_minutes": s.daily_limit_minutes, "center_id": s.center_id, "parent_id": s.parent_id,
             "curiosity_mode": bool(s.curiosity_mode), "accessibility_needs": (s.accessibility or {}).get("needs") or []}
 
@@ -268,8 +278,29 @@ def set_consent(student_id: str, body: ConsentIn, db: Session = Depends(get_db),
     s.consent_learning, s.consent_audio, s.consent_at = body.learning, body.audio and body.learning, utcnow()
     if body.training is not None:
         s.consent_training = bool(body.training and body.learning)
+    if not body.learning:  # no tutoring: no camera either
+        s.consent_camera = s.consent_affect = s.consent_sign = False
     audit(db, user.id, "student.consent", s.id, learning=body.learning, audio=s.consent_audio,
           training=s.consent_training)
+    db.commit()
+    return student_out(s)
+
+
+@router.put("/students/{student_id}/camera-consent", tags=["students"])
+def set_camera_consent(student_id: str, body: CameraConsentIn, db: Session = Depends(get_db),
+                       user=Depends(current_user)):
+    """Three separate permissions, all off until a parent turns them on. Cues and signs need the camera, and the
+    camera needs consent to tutoring. No picture is ever stored; see docs/mabcat/VISION.md."""
+    s = get_student_for(db, user, student_id, write=True)
+    if user.role not in ("parent", "admin"):
+        raise HTTPException(403, "Only the parent can give consent")
+    if body.camera and not s.consent_learning:
+        raise HTTPException(400, "Give consent to tutoring before turning on the camera")
+    s.consent_camera = bool(body.camera)
+    s.consent_affect = bool(body.camera and body.affect)
+    s.consent_sign = bool(body.camera and body.sign)
+    audit(db, user.id, "student.camera_consent", s.id, camera=s.consent_camera, affect=s.consent_affect,
+          sign=s.consent_sign)
     db.commit()
     return student_out(s)
 
@@ -373,7 +404,8 @@ def join_class(join_code: str, student_id: str, db: Session = Depends(get_db), u
 # ---------------------------------------------------------------- devices
 def device_out(d):
     return {"id": d.id, "name": d.name, "student_id": d.student_id, "enabled": d.enabled,
-            "last_seen": d.last_seen, "firmware": d.firmware}
+            "last_seen": d.last_seen, "firmware": d.firmware, "kind": d.kind or "robot",
+            "paired_device_id": d.paired_device_id}
 
 
 @router.post("/devices", tags=["devices"])
@@ -383,10 +415,19 @@ def register_device(body: DeviceIn, db: Session = Depends(get_db), user=Depends(
         raise HTTPException(409, "Device id already registered")
     if body.student_id:
         get_student_for(db, user, body.student_id, write=True)
+    paired = None
+    if body.kind == "camera":  # a camera sees for one of this parent's own robots, and teaches nobody itself
+        robot = db.get(Device, body.paired_device_id or "")
+        if not robot or robot.owner_id != user.id or (robot.kind or "robot") != "robot":
+            raise HTTPException(400, "paired_device_id must be one of your own robots")
+        paired = robot.id
+    elif body.paired_device_id:
+        raise HTTPException(400, "Only a camera is paired with a robot")
     token = new_device_token()
-    d = Device(id=body.device_id, owner_id=user.id, name=body.name, student_id=body.student_id, token_hash=sha256(token))
+    d = Device(id=body.device_id, owner_id=user.id, name=body.name, student_id=None if paired else body.student_id,
+               token_hash=sha256(token), kind=body.kind, paired_device_id=paired)
     db.add(d)
-    audit(db, user.id, "device.register", d.id)
+    audit(db, user.id, "device.register", d.id, kind=body.kind, paired=paired)
     db.commit()
     return device_out(d) | {"device_token": token}
 

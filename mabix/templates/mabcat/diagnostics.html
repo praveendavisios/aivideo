@@ -20,6 +20,11 @@
   <tbody id="turns"></tbody></table></div></div>
 <div class="card" style="margin-top:14px"><div class="card-head"><h2>Recent interruptions</h2></div>
   <div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>How</th><th>Stopped in</th><th>Session</th></tr></thead><tbody id="barge"></tbody></table></div></div>
+<div class="card" style="margin-top:14px"><div class="card-head"><h2>Camera vision</h2><span class="subtle" id="vworker"></span></div>
+  <p class="subtle" style="margin:0 0 8px">Cameras the server knows: source, mode, faults and the vision worker. Labels and numbers only:
+  no pictures are stored anywhere, and no names are shown. A fault never stops a lesson.</p>
+  <div class="table-wrap"><table class="table"><thead><tr><th>Robot</th><th>Source</th><th>Mode</th><th>Pictures</th><th>Quality</th><th>Reading</th><th>Faults</th></tr></thead>
+  <tbody id="vcams"></tbody></table></div></div>
 {% endblock %}
 {% block scripts %}<script>
 (() => {
@@ -50,6 +55,19 @@
       $('#barge').innerHTML = d.recent_barge_ins.map((b) => `<tr><td>${esc(when(b.at))}</td><td>${esc(b.reason)}</td><td>${ms('barge_in_ms', b.ms)} ms</td>
         <td><code>${esc(b.session_id || '')}</code></td></tr>`).join('') || '<tr><td colspan="4" class="subtle">No interruptions yet.</td></tr>';
     } catch (e) { ui.toast(e.message, 'bad'); }
+    try {
+      const v = await mc.api('/diagnostics/vision'), w = v.worker;
+      $('#vworker').innerHTML = `worker <span class="${w.health && w.health.ok ? 'dg-ok' : 'dg-bad'}">${w.health && w.health.ok ? 'running' : 'not reachable'}</span>
+        · breaker ${esc(w.breaker)}${w.last_ms != null ? ` · last ${w.last_ms} ms` : ''}${w.last_error ? ' · ' + esc(w.last_error) : ''}`;
+      $('#vcams').innerHTML = v.cameras.map((c) => { const h = c.health, q = h.quality || {}, st = c.state || {};
+        return `<tr><td><code>${esc(c.robot_id)}</code></td><td>${esc(c.source || '—')}${h.info && h.info.sensor ? ' · ' + esc(h.info.sensor) : ''}</td>
+        <td>${esc(c.mode)}${c.sign_language && c.sign_language !== 'none' ? ' · ' + esc(c.sign_language.toUpperCase()) : ''}</td>
+        <td>${h.fps} fps · ${c.frames.analysed} read · ${c.frames.dropped} dropped</td>
+        <td>${q.brightness != null ? `light ${q.brightness} · sharp ${q.sharpness}` : '—'}</td>
+        <td>${esc(st.state || '—')}</td>
+        <td>${h.faults.length ? h.faults.map((f) => `<span class="dg-bad" title="${esc(f.hint)}">${esc(f.code)}</span>`).join(' ') : '<span class="dg-ok">none</span>'}</td></tr>`; }).join('')
+        || '<tr><td colspan="7" class="subtle">No camera yet. Pair one in the portal, or set MABCAT_CAMERA_PULL for the HiWonder module.</td></tr>';
+    } catch (e) { $('#vworker').textContent = e.message; }
   }
   $('#reload').onclick = load;
   setInterval(() => { if ($('#auto').checked && !document.hidden) load(); }, 5000);

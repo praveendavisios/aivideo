@@ -7,6 +7,7 @@ JSON text frames carry control events. Binary frames carry audio:
   2      1     version (1)
   3      1     kind   1 = microphone audio (device → server)
                       2 = TTS audio       (server → device)
+                      3 = camera image    (camera → server): one JPEG, never stored
   4      4     stream_id  uint32 little-endian (audio session / TTS stream)
   8      4     sequence   uint32 little-endian, starts at 0, +1 per frame
   12     …     payload: PCM in the format declared by session_start / tts_audio_start
@@ -21,6 +22,7 @@ MAGIC = b"MC"
 VERSION = 1
 KIND_MIC = 1
 KIND_TTS = 2
+KIND_IMAGE = 3
 HEADER = struct.Struct("<2sBBII")
 PROTOCOL_VERSION = "1.0"
 

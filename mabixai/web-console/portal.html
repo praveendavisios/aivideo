@@ -53,8 +53,10 @@
         <p class="faint">Mab Cat only teaches a child after you give learning consent. Voice is processed only with voice consent; raw recordings are not kept by default.</p>
       </div></section>
       <section class="card"><h2>RoboCat devices</h2><div class="body stack">
-        <div class="row"><input id="dId" placeholder="Device id, e.g. mabcat-001" style="width:190px"><select id="dStu" style="width:170px"></select><button class="primary" id="dBtn">Register</button></div>
+        <div class="row"><input id="dId" placeholder="Device id, e.g. mabcat-001" style="width:190px"><select id="dKind" style="width:110px"><option value="robot">Robot</option><option value="camera">Camera</option></select><select id="dStu" style="width:170px"></select><select id="dPair" class="hidden" style="width:170px"></select><button class="primary" id="dBtn">Register</button></div>
+        <p class="faint">A camera sees for one robot. It is used only during lessons, only with the camera consent below, and no picture is ever stored.</p>
         <div id="dToken" class="hidden"></div>
+        <div id="camCard"></div>
         <table class="t"><thead><tr><th>Device</th><th>Child</th><th>Last seen</th><th></th></tr></thead><tbody id="devList"></tbody></table>
       </div></section>
     </div>

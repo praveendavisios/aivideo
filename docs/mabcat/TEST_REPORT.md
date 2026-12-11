@@ -76,3 +76,13 @@ no Docker daemon. Real speech for tests was synthesised with espeak-ng (en, ml, 
 **Not production-ready**: the speech models, LLM teaching quality, firmware and Docker image have not
 been verified end to end. The backend, protocol, curriculum pipeline and consoles are ready for testing on
 the GPU machine.
+
+## Camera vision, steps 1–3 (2026-12-11) — `pytest mabixai/tests` → **384 passed, 1 skipped**
+
+24 new tests (`test_vision_units.py` 15, `test_vision.py` 9); every earlier test still passes. Also run for
+real, outside pytest: the vision worker (MediaPipe 1.3.0, Python 3.12, CPU) on MediaPipe's sample photos
+(40–55 ms a picture), and a full lesson with the server pulling pictures from a local stand-in for the HiWonder
+`/capture` URL through the real worker (state "engaged", no faults, camera back to `off` after the lesson).
+Browser check of the portal (consents, pairing, health card, Test camera), the students page (sign language
+picker) and /diagnostics (vision panel): no page errors. Not tested: a real camera module on the socket (its
+firmware is not written yet), accuracy of the cues on children. Details: VISION.md §5–6.

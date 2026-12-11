@@ -1,0 +1,9 @@
+# Mab Cat vision worker (mabixai/vision_worker), in its OWN virtualenv:
+#   uv venv --seed --python 3.12 ~/venvs/vision && . ~/venvs/vision/bin/activate
+#   pip install -r requirements-vision.txt && python -m mabixai.vision_worker.download_models
+# CPU only. MediaPipe models are Apache-2.0 (Google). Tested with mediapipe 1.3.0 on Python 3.12.
+mediapipe>=0.10.14
+fastapi>=0.115
+uvicorn>=0.30
+pillow>=10.0
+numpy>=1.26

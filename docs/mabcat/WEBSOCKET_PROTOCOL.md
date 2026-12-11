@@ -569,3 +569,40 @@ all arrive as ordinary `teacher_response` / `teach_show` / `board_show` messages
 conversation layer have `engine: "conversation"`. Curiosity mode (off by default; `PUT
 /api/v1/students/{id}/curiosity` by a parent, teacher or admin) marks its answers `mode: "curiosity"`.
 
+
+## 10. Camera socket
+
+`/ws/mabcat/camera/{device_id}` — a camera module paired with a robot ([VISION.md](VISION.md)). Optional: no
+lesson waits for it.
+
+**Authentication** (first message, within 10 s): `{"type": "auth", "token": "<camera device token>"}` for a
+device registered with `kind: "camera"` and a `paired_device_id`; or `{"type": "auth", "user_token": "…"}` with
+`{device_id}` = the parent's own **robot** (the browser's webcam standing in for the robot's camera). A camera
+token on the teaching socket is refused with `camera_device`.
+
+Server → camera:
+
+| type | fields |
+|---|---|
+| `connected` | `robot_id`, `protocol`, `max_frame_bytes` (300 000) |
+| `camera_mode` | `mode` off \| presence \| affect \| sign \| test, `fps` (0, 1, 1, 12, 5), `max_width` (320, 640 in test) |
+| `heartbeat_ack` | |
+| `error` | `code` bad_frame \| frame_too_large \| auth_failed … |
+
+Camera → server:
+
+| type | fields |
+|---|---|
+| `camera_hello` | `firmware`, `sensor` (e.g. OV3660), `reset_reason` (poweron \| brownout \| …), `board` — send first |
+| `camera_status` | any of `rssi`, `temp_c`, `capture_fail` (failed grabs in a row), `error` (e.g. `0x105` sensor not found), `fps` |
+| `heartbeat` | every ≤ 30 s; the server closes after 90 s of silence |
+| binary | MC header (§1) with **kind 3** + one JPEG (≤ 300 KB) |
+| `frame` | `data`: base64 JPEG (clients that cannot send binary) |
+
+Send pictures only while `camera_mode` asks for them (`fps` > 0), and light the camera LED while sending. A
+picture that arrives in `off` is dropped unread. Pictures are never stored. A picture that arrives while the
+previous one is still being read is dropped, never queued.
+
+Teaching socket, consoles only (never the robot): `{"type": "vision_state", "mode", "state", "camera_ok",
+"faults": [codes]}` when the state or the faults change. Mab Cat's camera reactions arrive as ordinary
+`teacher_response` messages with `engine: "camera"` and `reason` welcome_back \| look_together \| cant_see_signs.

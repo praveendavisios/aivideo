@@ -1042,6 +1042,16 @@ class TeacherEngine:
     SCAFFOLD = ("hint", "example", "guided", "explain", "together")  # guided: worked out together, step by step
     FUN_HELP = ("hint", "guided", "together")
 
+    def _affect(self):
+        """The learning state from the camera, or None (no camera, no consent, a fault, or no fresh reading).
+        Only ever makes the help gentler; it never changes what is right or the curriculum. The state's name is
+        not kept in history: a decision records only that the camera made the help gentler (camera_gentler)."""
+        try:
+            from ..vision import state as vstate
+            return vstate.current(self.session.id)
+        except Exception:  # noqa: BLE001
+            return None
+
     def _pick_help(self, q, dont_know=False):
         """The next help for this question: (kind, rough sheet or None). Skips a rough sheet when the curriculum
         has no example for it, and "finish it together" when there is nothing to leave for the child. "I don't
@@ -1049,7 +1059,10 @@ class TeacherEngine:
         order = self.FUN_HELP if q.get("fun") else self.SCAFFOLD
         i = self.state.get("help_i", 0)
         # "I don't know", or a lesson begun stuck (NEEDS_HELP, _adapt_start): no bare hint, a worked example first
-        skip_hint = (dont_know or self.state.get("gentle")) and not q.get("fun")
+        # the camera reads the child as confused or frustrated (vision/state.py; None without a fresh reading):
+        # the same gentler path, never said out loud
+        skip_hint = (dont_know or self.state.get("gentle") or self._affect() in ("confused", "frustrated")) \
+            and not q.get("fun")
         while i < len(order):
             kind, ex = order[i], None
             i += 1
@@ -1246,7 +1259,8 @@ class TeacherEngine:
             hlog.event(self.db, self.session, "STUDENT_RESPONDED", nid, pid, dont_know=True)
             hlog.decision(self.db, self.session, f"help_{kind}", f"the child does not know yet (try {self.state['attempts']}): "
                           "a smaller piece of help, never the answer", stages.EVALUATING_ANSWER, stages.WAITING_FOR_STUDENT,
-                          nid, {"attempts": self.state["attempts"], "hints": self.state.get("q_hints", 0)})
+                          nid, {"attempts": self.state["attempts"], "hints": self.state.get("q_hints", 0),
+                                "camera_gentler": self._affect() in ("confused", "frustrated")})
             return self._scaffold(q, {}, self._p("dont_know"), kind=kind, ex=ex)
         persona, engine = self._persona(), "offline"
         ev = math_eval.check(text, q.get("expected_answer", ""), q["question"])  # maths: never the model's guess
@@ -1287,7 +1301,8 @@ class TeacherEngine:
                           f"(seen {seen.evidence}x, confidence {seen.confidence})" if mis else ""),
                           stages.EVALUATING_ANSWER, stages.WAITING_FOR_STUDENT, nid,
                           {"correct": False, "attempts": self.state["attempts"], "hints": self.state.get("q_hints", 0),
-                           "misconception": mis["kind"] if mis else None, "status": p.status if p is not None else None})
+                           "misconception": mis["kind"] if mis else None, "status": p.status if p is not None else None,
+                           "camera_gentler": self._affect() in ("confused", "frustrated")})
         else:
             hlog.decision(self.db, self.session, "next_question", "right answer: go on in the curriculum order",
                           stages.EVALUATING_ANSWER, stages.ADVANCING_STEP, nid,
@@ -1306,6 +1321,8 @@ class TeacherEngine:
             return
         if verdict == "partial":  # part of it is right: said so, then help with the rest (never "wrong")
             lead = ev.get("feedback") or self._p("check_partial", line="").strip()
+        elif self._affect() == "frustrated":  # a kinder, slower start; the child is never told why
+            lead = self._p("smaller_start")
         else:
             lead = ev.get("feedback") or self._p("try_again")
         self._scaffold(q, ev, lead, engine, kind, ex)

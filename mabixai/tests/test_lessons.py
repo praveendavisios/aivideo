@@ -829,7 +829,7 @@ def test_i_dont_know_on_a_worksheet_sum_skips_the_hint():
     def stub(example):
         t = SimpleNamespace(SCAFFOLD=TeacherEngine.SCAFFOLD, FUN_HELP=TeacherEngine.FUN_HELP, state={},
                             _rough_example=lambda q: example, _guided_lines=lambda q: (["7 + 5 = ?"], "…"),
-                            _walk_plan=lambda q: None)
+                            _walk_plan=lambda q: None, _affect=lambda: None)  # no camera reading
         return lambda q, **kw: TeacherEngine._pick_help(t, q, **kw)
 
     pick = stub({"lines": ["2 + 3 = 5"]})

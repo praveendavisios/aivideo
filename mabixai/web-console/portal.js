@@ -121,21 +121,47 @@
     const opts = stus.map((s) => `<option value="${s.id}">${esc(s.display_name)}</option>`).join('');
     $('#dStu').innerHTML = '<option value="">(no child)</option>' + opts; $('#jStu').innerHTML = opts;
     $('#stuList').innerHTML = stus.map((s) => `<tr><td><a href="#" data-prog="${s.id}"><b>${esc(s.display_name)}</b></a><div class="faint">grade ${esc(s.grade || '?')} · ${esc(s.preferred_language)} · ${s.level}</div></td>
-      <td><label class="row"><input type="checkbox" data-cl="${s.id}" ${s.consent_learning ? 'checked' : ''} style="width:auto"> learning</label><label class="row"><input type="checkbox" data-ca="${s.id}" ${s.consent_audio ? 'checked' : ''} style="width:auto"> voice</label></td>
+      <td><label class="row"><input type="checkbox" data-cl="${s.id}" ${s.consent_learning ? 'checked' : ''} style="width:auto"> learning</label><label class="row"><input type="checkbox" data-ca="${s.id}" ${s.consent_audio ? 'checked' : ''} style="width:auto"> voice</label>
+      <label class="row" title="The camera may be used during lessons. No picture is stored."><input type="checkbox" data-cc="${s.id}" ${s.consent_camera ? 'checked' : ''} ${s.consent_learning ? '' : 'disabled'} style="width:auto"> camera</label>
+      <label class="row" title="Attention and expression cues make the help gentler. Never said to your child, not kept in history."><input type="checkbox" data-cf="${s.id}" ${s.consent_affect ? 'checked' : ''} ${s.consent_camera ? '' : 'disabled'} style="width:auto"> cues</label>
+      <label class="row" title="Sign language (ISL / ASL) is read from the camera."><input type="checkbox" data-cs="${s.id}" ${s.consent_sign ? 'checked' : ''} ${s.consent_camera ? '' : 'disabled'} style="width:auto"> signs</label></td>
       <td>${s.daily_limit_minutes || '∞'} min</td><td><button class="sm danger" data-sdel="${s.id}">Delete</button></td></tr>`).join('');
-    $('#stuList').querySelectorAll('input[type=checkbox]').forEach((c) => { c.onchange = async () => {
+    $('#stuList').querySelectorAll('[data-cc],[data-cf],[data-cs]').forEach((c) => { c.onchange = async () => {
+      const id = c.dataset.cc || c.dataset.cf || c.dataset.cs, on = (k) => document.querySelector(`[data-${k}="${id}"]`).checked;
+      try { await api(`/api/v1/students/${id}/camera-consent`, { method: 'PUT', body: { camera: on('cc'), affect: on('cf'), sign: on('cs') } }); toast('Camera consent updated'); } catch (e) { toast(e.message); }
+      loadParent(); }; });
+    $('#stuList').querySelectorAll('[data-cl],[data-ca]').forEach((c) => { c.onchange = async () => {
       const id = c.dataset.cl || c.dataset.ca;
       await api(`/api/v1/students/${id}/consent`, { method: 'PUT', body: { learning: document.querySelector(`[data-cl="${id}"]`).checked, audio: document.querySelector(`[data-ca="${id}"]`).checked } });
       toast('Consent updated'); loadParent(); }; });
     $('#stuList').querySelectorAll('[data-sdel]').forEach((b) => { b.onclick = async () => { if (confirm('Delete this child and ALL their learning data?')) { await api('/api/v1/students/' + b.dataset.sdel, { method: 'DELETE' }); loadParent(); } }; });
     $('#stuList').querySelectorAll('[data-prog]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); progress(a.dataset.prog); }; });
-    $('#devList').innerHTML = devs.map((d) => `<tr><td><b>${esc(d.id)}</b><div class="faint">${esc(d.name)} ${d.firmware ? '· fw ' + esc(d.firmware) : ''}</div></td>
-      <td>${esc((stus.find((s) => s.id === d.student_id) || {}).display_name || '—')}</td><td class="faint">${d.last_seen ? new Date(d.last_seen + 'Z').toLocaleString() : 'never'}</td>
-      <td><button class="sm" data-dtog="${d.id}" data-en="${d.enabled}">${d.enabled ? 'Disable' : 'Enable'}</button><button class="sm" data-rot="${d.id}">New token</button><button class="sm danger" data-ddel="${d.id}">Remove</button></td></tr>`).join('');
+    const robots = devs.filter((d) => d.kind !== 'camera');
+    $('#dPair').innerHTML = robots.map((d) => `<option value="${esc(d.id)}">sees for ${esc(d.id)}</option>`).join('');
+    $('#devList').innerHTML = devs.map((d) => `<tr><td><b>${esc(d.id)}</b> ${d.kind === 'camera' ? '<span class="pill">camera</span>' : ''}<div class="faint">${esc(d.name)} ${d.firmware ? '· fw ' + esc(d.firmware) : ''}</div></td>
+      <td>${d.kind === 'camera' ? 'sees for ' + esc(d.paired_device_id) : esc((stus.find((s) => s.id === d.student_id) || {}).display_name || '—')}</td><td class="faint">${d.last_seen ? new Date(d.last_seen + 'Z').toLocaleString() : 'never'}</td>
+      <td><button class="sm" data-dtog="${d.id}" data-en="${d.enabled}">${d.enabled ? 'Disable' : 'Enable'}</button><button class="sm" data-rot="${d.id}">New token</button><button class="sm" data-cam="${d.id}">Camera</button><button class="sm danger" data-ddel="${d.id}">Remove</button></td></tr>`).join('');
     $('#devList').querySelectorAll('[data-dtog]').forEach((b) => { b.onclick = async () => { await api(`/api/v1/devices/${b.dataset.dtog}?enabled=${b.dataset.en !== 'true'}`, { method: 'PATCH' }); loadParent(); }; });
     $('#devList').querySelectorAll('[data-rot]').forEach((b) => { b.onclick = async () => { const r = await api(`/api/v1/devices/${b.dataset.rot}/rotate-token`, { method: 'POST' }); showToken(b.dataset.rot, r.device_token); }; });
+    $('#devList').querySelectorAll('[data-cam]').forEach((b) => { b.onclick = () => cameraCard(b.dataset.cam); });
+    if (location.hash.startsWith('#camera-')) cameraCard(location.hash.slice(8));
     $('#devList').querySelectorAll('[data-ddel]').forEach((b) => { b.onclick = async () => { if (confirm('Remove this device?')) { await api('/api/v1/devices/' + b.dataset.ddel, { method: 'DELETE' }); loadParent(); } }; });
   }
+  /* the camera's health card: faults with what to do, and a self-test. No pictures, no reading of the child. */
+  async function cameraCard(id, test) {
+    let c, t;
+    try { c = await api(`/api/v1/devices/${encodeURIComponent(id)}/camera`); } catch (e) { return toast(e.message); }
+    if (test) { $('#camCard').innerHTML = '<div class="card"><div class="body">Testing the camera…</div></div>'; t = await api(`/api/v1/devices/${encodeURIComponent(id)}/camera/test`, { method: 'POST' }).catch((e) => ({ ok: false, hint: e.message })); c = await api(`/api/v1/devices/${encodeURIComponent(id)}/camera`); }
+    const h = c.health, last = t || h.test;
+    const faults = h.faults.length ? h.faults.map((f) => `<li><b>${esc(f.title)}</b> — ${esc(f.hint)}</li>`).join('') : '';
+    $('#camCard').innerHTML = `<div class="card" id="camera-${esc(c.robot_id)}"><div class="head">Camera for ${esc(c.robot_id)} <span class="pill ${h.ok ? 'good' : c.paired ? 'bad' : ''}">${h.ok ? 'working' : h.connected ? 'needs attention' : c.paired ? 'not connected' : 'no camera'}</span><span class="spacer"></span><button class="sm" id="camTest">Test camera</button></div>
+      <div class="body"><dl class="kv"><dt>Source</dt><dd>${esc(c.source || '—')}</dd><dt>Sensor</dt><dd>${esc((h.info || {}).sensor || '—')}</dd><dt>Mode now</dt><dd>${esc(c.mode)}</dd>
+      <dt>Last picture</dt><dd>${h.last_frame_s == null ? 'none yet' : h.last_frame_s + ' s ago'}</dd><dt>Vision service</dt><dd>${c.worker_ok ? 'ok' : 'not reachable'}</dd>
+      <dt>Last test</dt><dd>${last ? (last.ok ? 'passed' : 'failed: ' + esc(last.hint || '')) + (last.at ? ' · ' + esc(last.at) : '') : '—'}</dd></dl>
+      ${faults ? '<ul>' + faults + '</ul>' : ''}<p class="faint">Lessons always go on without the camera: Mab Cat then teaches from answers, voice and taps.</p></div></div>`;
+    $('#camTest').onclick = () => cameraCard(id, true);
+  }
+  $('#dKind').onchange = () => { const cam = $('#dKind').value === 'camera'; $('#dPair').classList.toggle('hidden', !cam); $('#dStu').classList.toggle('hidden', cam); };
   function showToken(id, token) {
     $('#dToken').classList.remove('hidden');
     $('#dToken').innerHTML = `<div class="card"><div class="body"><b>Device token for ${esc(id)}</b> — shown once. Put it in the robot's configuration (secure storage), never in source code.<br><span class="mono">${esc(token)}</span></div></div>`;
@@ -145,7 +171,8 @@
     try { await api('/api/v1/students', { body: { display_name: $('#sName').value, grade: $('#sGrade').value, age: +$('#sAge').value || null, preferred_language: $('#sLang').value, daily_limit_minutes: +$('#sLimit').value } }); $('#sName').value = ''; loadParent(); } catch (e) { toast(e.message); }
   };
   $('#dBtn').onclick = async () => {
-    try { const d = await api('/api/v1/devices', { body: { device_id: $('#dId').value.trim(), student_id: $('#dStu').value || null } }); showToken(d.id, d.device_token); loadParent(); } catch (e) { toast(e.message); }
+    try { const cam = $('#dKind').value === 'camera';
+      const d = await api('/api/v1/devices', { body: { device_id: $('#dId').value.trim(), kind: $('#dKind').value, student_id: cam ? null : ($('#dStu').value || null), paired_device_id: cam ? $('#dPair').value : null } }); showToken(d.id, d.device_token); loadParent(); } catch (e) { toast(e.message); }
   };
   $('#jBtn').onclick = async () => { try { const r = await api(`/api/v1/classes/join?join_code=${encodeURIComponent($('#jCode').value)}&student_id=${$('#jStu').value}`, { method: 'POST' }); toast('Joined ' + r.class); } catch (e) { toast(e.message); } };
   async function progress(id) {

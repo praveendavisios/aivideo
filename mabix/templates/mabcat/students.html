@@ -16,7 +16,8 @@
   <thead><tr><th>Student</th><th>Grade</th><th>Center</th>{% if user_role == 'admin' %}<th>Parent</th>{% endif %}<th>Consent</th><th>Daily limit</th><th>Level</th><th></th></tr></thead>
   <tbody id="rows"><tr><td colspan="8"><div class="skeleton" style="height:120px"></div></td></tr></tbody>
 </table></div></div>
-<p class="subtle" style="margin-top:12px">Mab Cat teaches a child only after a parent (or admin) gives learning consent; voice is processed only with voice consent. Raw voice recordings are not kept by default.</p>
+<p class="subtle" style="margin-top:12px">Mab Cat teaches a child only after a parent (or admin) gives learning consent; voice is processed only with voice consent. Raw voice recordings are not kept by default.
+  The camera, its attention and expression cues, and sign language each need their own consent; no picture is ever stored.</p>
 {% endblock %}
 {% block scripts %}<script>
 (() => {
@@ -38,8 +39,11 @@
       <td>${esc(s.grade || '—')}</td><td>${esc(mc.centerName(centers, s.center_id))}</td>
       ${ROLE === 'admin' ? `<td class="subtle">${esc(pname(s.parent_id))}</td>` : ''}
       <td>${canEdit ? `<label class="check"><input type="checkbox" data-cl="${s.id}" ${s.consent_learning ? 'checked' : ''}> learning</label><br>
-          <label class="check"><input type="checkbox" data-ca="${s.id}" ${s.consent_audio ? 'checked' : ''}> voice</label>`
-          : `${mc.pill(s.consent_learning, 'learning', 'no learning consent')} ${mc.pill(s.consent_audio, 'voice', 'no voice')}`}</td>
+          <label class="check"><input type="checkbox" data-ca="${s.id}" ${s.consent_audio ? 'checked' : ''}> voice</label><br>
+          <label class="check" title="The camera may be used during lessons. No picture is stored."><input type="checkbox" data-cc="${s.id}" ${s.consent_camera ? 'checked' : ''} ${s.consent_learning ? '' : 'disabled'}> camera</label><br>
+          <label class="check" title="Attention and expression cues make the help gentler. Never said to the child, not kept in history."><input type="checkbox" data-cf="${s.id}" ${s.consent_affect ? 'checked' : ''} ${s.consent_camera ? '' : 'disabled'}> cues</label><br>
+          <label class="check" title="Sign language (ISL / ASL) is read from the camera."><input type="checkbox" data-cs="${s.id}" ${s.consent_sign ? 'checked' : ''} ${s.consent_camera ? '' : 'disabled'}> signs</label>`
+          : `${mc.pill(s.consent_learning, 'learning', 'no learning consent')} ${mc.pill(s.consent_audio, 'voice', 'no voice')} ${mc.pill(s.consent_camera, 'camera', 'no camera')}`}</td>
       <td>${s.daily_limit_minutes ? s.daily_limit_minutes + ' min' : 'No limit'}</td><td><span class="badge brand">${esc(s.level)}</span></td>
       <td style="white-space:nowrap"><button class="btn ghost sm" data-prog="${s.id}">${ui.icon('eye', 'sm')} Progress</button>
         <button class="btn ghost sm" data-acc="${s.id}" title="How Mab Cat teaches this child: hearing, vision, speech, movement, learning needs">♿ Accessibility${(s.accessibility_needs || []).length ? ` <span class="badge info">${s.accessibility_needs.length}</span>` : ''}</button>
@@ -86,6 +90,7 @@
     key_points: ['Repeat the key point', 'After each right answer Mab Cat says the main sentence again'],
     no_repeat_after: ['No "say it after me"', 'A tap or any answer is enough; she never asks the child to repeat a sentence'],
   };
+  const SIGN_NAMES = { none: 'None', isl: 'Indian Sign Language (ISL)', asl: 'American Sign Language (ASL)' };
   async function accessibility(id) {
     const a = await mc.api(`/students/${id}/accessibility`);
     const st = students.find((x) => x.id === id) || {};
@@ -108,6 +113,7 @@
       <div class="form-grid" style="grid-template-columns:1fr 1fr">
         <div class="field"><label for="a-size">Text size</label><select id="a-size">${a.choices.text_sizes.map((t) => `<option ${eff.text_size === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
         <div class="field"><label for="a-rate">Mab Cat's speaking speed: <b id="a-rate-v">${eff.speech_rate}</b></label><input type="range" id="a-rate" min="0.6" max="1.2" step="0.05" value="${eff.speech_rate}"></div>
+        <div class="field"><label for="a-sign">Sign language (read by the camera, with the parent's sign consent)</label><select id="a-sign">${(a.choices.sign_languages || ['none']).map((t) => `<option value="${t}" ${(eff.sign_language || 'none') === t ? 'selected' : ''}>${SIGN_NAMES[t] || t}</option>`).join('')}</select></div>
       </div>
       <div class="field"><label for="a-notes">Notes for teachers (what helps this child)</label><textarea id="a-notes" rows="3">${esc(a.notes)}</textarea></div>
     </div>`, footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="a-save">Save</button>' });
@@ -130,6 +136,7 @@
       m.el.querySelectorAll('[data-set]').forEach((c) => { if (c.checked !== !!auto[c.dataset.set]) settings[c.dataset.set] = c.checked; });
       if ($('#a-size', m.el).value !== auto.text_size) settings.text_size = $('#a-size', m.el).value;
       if (+$('#a-rate', m.el).value !== auto.speech_rate) settings.speech_rate = +$('#a-rate', m.el).value;
+      if ($('#a-sign', m.el).value !== 'none') settings.sign_language = $('#a-sign', m.el).value;
       await mc.api(`/students/${id}/accessibility`, { method: 'PUT', body: { needs: needs(), settings, notes: $('#a-notes', m.el).value } });
       ui.toast('Accessibility saved — Mab Cat uses it from the next lesson'); m.close(); load();
     }, e.currentTarget, 'Saving…');
@@ -147,6 +154,12 @@
         || '<tr><td colspan="5" class="subtle">No lessons yet.</td></tr>'}</tbody></table></div>` });
   }
   $('#rows').addEventListener('change', (e) => {
+    const cam = e.target.dataset.cc || e.target.dataset.cf || e.target.dataset.cs;
+    if (cam) return mc.guard(async () => {
+      const on = (k) => $(`[data-${k}="${cam}"]`).checked;
+      await mc.api(`/students/${cam}/camera-consent`, { method: 'PUT', body: { camera: on('cc'), affect: on('cf'), sign: on('cs') } });
+      ui.toast('Camera consent updated'); load();
+    });
     const id = e.target.dataset.cl || e.target.dataset.ca; if (!id) return;
     mc.guard(async () => {
       await mc.api(`/students/${id}/consent`, { method: 'PUT', body: { learning: $(`[data-cl="${id}"]`).checked, audio: $(`[data-ca="${id}"]`).checked } });

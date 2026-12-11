@@ -69,6 +69,9 @@ class Student(TimestampMixin, Base):
     consent_audio: Mapped[bool] = mapped_column(Boolean, default=False)     # parent consent to voice processing
     consent_at: Mapped[object | None] = mapped_column(DateTime, nullable=True)
     consent_training: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # parent allows anonymised examples for AI evaluation/training
+    consent_camera: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # parent allows the camera during lessons (no pictures kept)
+    consent_affect: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # ... and reading attention/expression cues from it
+    consent_sign: Mapped[bool | None] = mapped_column(Boolean, nullable=True)    # ... and reading sign language (ISL/ASL) from it
     pseudonym: Mapped[str | None] = mapped_column(String(40), nullable=True)  # used in analytics and datasets, never the name
     daily_limit_minutes: Mapped[int] = mapped_column(Integer, default=60)
     level: Mapped[str] = mapped_column(String(20), default="beginner")
@@ -107,6 +110,8 @@ class Device(TimestampMixin, Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen: Mapped[object | None] = mapped_column(DateTime, nullable=True)
     firmware: Mapped[str] = mapped_column(String(40), default="")
+    kind: Mapped[str | None] = mapped_column(String(10), nullable=True, default="robot")  # robot | camera
+    paired_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # a camera: the robot it sees for
 
 
 class Curriculum(TimestampMixin, Base):

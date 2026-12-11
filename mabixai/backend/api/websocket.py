@@ -35,7 +35,7 @@ from ..conversation import intents as conv_intents
 from ..conversation.language import LanguageManager, describe as describe_language
 from ..conversation.orchestrator import ConversationOrchestrator
 from ..conversation.self_echo import SelfEcho
-from . import protocol
+from . import camera, protocol
 from .. import realtime
 
 try:  # lessons first: video jobs in the studio give way while a child is taught (mabix/gpu_guard.py)
@@ -158,6 +158,8 @@ async def _authenticate(ws, device_id):
     with session_scope() as db:
         if msg.get("token"):
             d = authenticate_device(db, device_id, msg["token"])
+            if d and (d.kind or "robot") == "camera":
+                return None, "camera_device"  # a camera module signs in at /ws/mabcat/camera/{id}, and never teaches
             if d:
                 d.last_seen = utcnow()
                 d.firmware = str(msg.get("firmware", d.firmware))[:40]
@@ -406,6 +408,8 @@ async def teaching_ws(ws: WebSocket, device_id: str):
         conn.closed = True
         conn.rt.finish()
         hub.remove(device_id, conn)
+        if conn.session_id and hub.teaching_session(device_id) is None:
+            await camera.lesson_ended(device_id)
         if conn.tts_task:
             conn.tts_task.cancel()
         await _stop_voice(conn)
@@ -483,6 +487,8 @@ async def _teach_message(conn, msg):
                          "next_lesson": info["next"], "voice_pipeline": "pipecat" if use_pipecat() else "classic",
                          "language": conn.language, "language_switch": conn.langs.policy,
                          "accessibility": conn.acc})
+        # the camera (if any, and only with the parent's consent) starts in the background: never waited for
+        asyncio.create_task(camera.lesson_started(conn.device_id, conn.session_id, conn.student_id))
         if use_pipecat():
             await _start_voice(conn)
         # greeting by name and time of day, with the lesson to continue or the next one
@@ -716,6 +722,7 @@ async def _end_session(conn):
     await conn.send(expression("sleeping"))
     conn.session_id = None
     conn.board = None
+    await camera.lesson_ended(conn.device_id)
     await _stop_voice(conn)
 
 
