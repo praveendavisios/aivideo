@@ -57,6 +57,18 @@ never writes them to disk, and answers with labels and numbers, never images.
 
 ## 4. The pieces
 
+### 4.0 Development shortcut: HiWonder's own firmware as the camera (tested on the hardware)
+Tested 2026-12-11 on the owner's module: ESP32-S3 (QFN56 rev 0.2), 8 MB embedded PSRAM, 8 MB flash, OV3660 fitted.
+The factory firmware starts an open access point `HW_ESP32S3CAM_<id>` at `192.168.5.1` and serves
+`GET /capture` (one JPEG, `200 image/jpeg`) and `/stream` (MJPEG). Its strings list drivers for OV2640, OV3660,
+OV5640 and GC2145, and `sta.ssid` settings. The factory image is backed up (`hiwonder_factory.bin`).
+
+So phases V1–V4 can run **before our own camera firmware exists**: the PC joins the camera's access point
+with its Wi-Fi card (the server stays on Ethernet) and `backend/vision/sources.py` pulls frames from
+`http://192.168.5.1/capture` (1 fps) or `/stream` (sign mode). This source is **development only**:
+the factory firmware has no password, no device token and no consent gate, so anyone near it can see the
+picture. Production uses our firmware (§4.9), which pushes frames to the server with its device token.
+
 ### 4.1 Camera as a device (server)
 - `Device.kind` (`"robot"` default, `"camera"`) and `Device.paired_device_id`: the camera belongs to one robot.
   The portal's RoboCat devices section gets "Add camera to this robot", which issues a token the same way.
@@ -153,6 +165,7 @@ classifiers need well under 1 GB; the optional VLM is loaded only if there's roo
 
 | Phase | Deliverable | Tests / acceptance |
 |---|---|---|
+| V0a | pull source for the HiWonder factory firmware (`/capture`, `/stream`) and the browser webcam, behind a developer setting | unit test with a fake HTTP camera; on hardware: frames arrive at the configured rate |
 | V0 | camera device + pairing, consents, kind-3 frames, router that drops frames without consent, camera simulator | unit tests: auth, pairing, consent gate, no frame reaches the worker without consent, nothing written to disk |
 | V1 | vision worker: face, landmarks, attention, presence; `/diagnostics/vision`; browser webcam mode | worker tests on sample images; latency p95 < 150 ms per frame on the 5080 |
 | V2 | expression + activity → learning state (with hysteresis), teacher actions, decision log | scripted sessions: wrong answers + "frustrated" frames → easier step; "away" → pause/resume; writing → no interruption |
