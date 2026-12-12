@@ -222,7 +222,8 @@ def test_cue_functions():
     assert cues.hands_summary([hand_low], chin_y=0.5) == (1, False, True)
     out = cues.labels([face_pts(pitch=0.75)], {}, [hand_low], "affect")
     assert out["faces"] == 1 and out["looking"] == "down" and out["writing"] is True
-    assert cues.labels([face_pts()], {"mouthSmileLeft": 1}, [], "presence") == {"faces": 1}  # presence: nothing else
+    pres = cues.labels([face_pts()], {"mouthSmileLeft": 1}, [], "presence")
+    assert set(pres) == {"faces", "face_box"}  # presence: is there a face, and how big (too far?) — no cues
     assert "cues" not in cues.labels([face_pts()], {}, [hand_up], "sign")  # signs without the cues consent
 
 

@@ -95,7 +95,7 @@ def labels(faces, blendshapes, hands, mode):
     sign = "sign" in mode
     out = {"faces": len(faces or [])}
     main = faces[0] if faces else None
-    if (affect or sign) and main is not None:
+    if main is not None:  # its size says whether the child is too far from the camera
         out["face_box"] = [round(v, 3) for v in face_box(main)]
     if affect and main is not None:
         out["looking"] = head_direction(main)

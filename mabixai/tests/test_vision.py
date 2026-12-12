@@ -190,6 +190,18 @@ def test_no_consent_no_looking_and_mode_follows_consent(client, home, camera):
     consent(client, home, camera=False)
 
 
+def said_for(ws, reason, all_msgs=False, limit=20):
+    """The next teacher_response from the camera with this reason (all messages up to it with all_msgs)."""
+    seen = []
+    for _ in range(limit):
+        got = until_said(ws)
+        seen += got
+        hit = [g for g in got if g["type"] == "teacher_response" and g.get("reason") == reason]
+        if hit:
+            return seen if all_msgs else hit[-1]
+    raise AssertionError(f"Mab Cat did not say {reason}")
+
+
 # ---------------------------------------------------------------- away and back
 def test_away_then_welcome_back(client, home, camera, monkeypatch):
     monkeypatch.setattr(vstate, "AWAY_S", 0.3)
@@ -205,19 +217,55 @@ def test_away_then_welcome_back(client, home, camera, monkeypatch):
             push(cam, 10 + i)
             time.sleep(0.25)
         assert wait(lambda: manager.get(ROBOT).away)
+        from mabixai.backend.conversation import phrases
+        closer = said_for(ws, "come_closer")  # out of the picture: asked by name to come closer
+        assert closer["text"] in [t.format(name="Asha") for t in phrases.P["en"]["come_closer"]]
         fake.labels = {"faces": 1, "looking": "screen", "cues": {}}
         push(cam, 20)
         time.sleep(0.1)
         push(cam, 21)
-        got = until_said(ws)
-        back = [g for g in got if g["type"] == "teacher_response"][-1]
-        from mabixai.backend.conversation import phrases
-        assert back["reason"] == "welcome_back" and back["text"] in phrases.P["en"]["welcome_back"]
+        got = said_for(ws, "welcome_back", all_msgs=True)
+        back = got[-1]
+        assert back["text"] in phrases.P["en"]["welcome_back"]
         # what the camera read goes to consoles only, never to the robot's screen, never said to the child
         assert all("frustrated" not in g.get("text", "") for g in got)
         end(ws)
     ev = db_events(started["session_id"], {"SESSION_PAUSED", "SESSION_RESUMED"})
     assert ev == [("SESSION_PAUSED", {"reason": "child_away"}), ("SESSION_RESUMED", {"reason": "child_back"})]
+    consent(client, home, camera=False)
+
+
+# ---------------------------------------------------------------- concentrate, come closer (by name)
+def test_concentrate_and_come_closer_by_name(client, home, camera, monkeypatch):
+    monkeypatch.setattr(manager, "DISTRACTED_S", 0.0)
+    monkeypatch.setattr(manager, "FAR_S", 0.2)
+    fake = FakeVision({"faces": 1, "looking": "away", "cues": {}, "face_box": [0.3, 0.2, 0.6, 0.6]})
+    vclient.set_client(fake)
+    consent(client, home, camera=True, affect=True)
+    from mabixai.backend.conversation import phrases
+    with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
+            client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        cam_connect(cam, camera)
+        open_session(ws, home)
+        mode(cam, "affect")
+        for i in range(8):  # looking away, reading after reading
+            push(cam, 60 + i)
+            time.sleep(0.15)
+        msg = said_for(ws, "concentrate")
+        assert msg["text"] in [t.format(name="Asha") for t in phrases.P["en"]["concentrate"]]
+        assert "Asha" in msg["text"] and msg["engine"] == "camera"
+        fake.labels = {"faces": 1, "looking": "screen", "cues": {}, "face_box": [0.47, 0.45, 0.52, 0.5]}  # small face
+        for i in range(6):
+            push(cam, 80 + i)
+            time.sleep(0.15)
+        msg = said_for(ws, "come_closer")
+        assert msg["text"] in [t.format(name="Asha") for t in phrases.P["en"]["come_closer"]]
+        n_closer = manager.get(ROBOT).last_closer
+        for i in range(4):  # still far: not said again within a minute
+            push(cam, 90 + i)
+            time.sleep(0.15)
+        assert manager.get(ROBOT).last_closer == n_closer
+        end(ws)
     consent(client, home, camera=False)
 
 

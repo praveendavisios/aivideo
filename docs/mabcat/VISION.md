@@ -19,7 +19,7 @@ a dark room, or the vision worker switched off: Mab Cat teaches exactly as befor
 | Vision worker | Separate process and venv (`mabixai/vision_worker`, port 8020). MediaPipe Face Landmarker (with blendshapes) and Hand Landmarker on the CPU. Returns labels only: faces, looking (screen/down/away), cues (smile, surprise, puzzled, upset, sad, neutral), hands, hands_up, writing. |
 | Learning state | `engaged`, `present`, `writing`, `confused`, `frustrated`, `distracted`, `away`, from a 10 s window. **A face never decides alone**: frustrated needs the upset cue and 2+ wrong answers or "I don't know"s in two minutes; confused needs the puzzled cue and at least one. A new state must hold two readings in a row. Older than 10 s → no state. |
 | Teacher | Confused or frustrated: the bare hint is skipped (the same gentler path as "I don't know"); frustrated also starts with "That's okay! Let's go slowly…". It never changes what is right, the curriculum, or the answer. The decision log records only `camera_gentler: true/false`, never the state's name. |
-| Reactions | Away 10 s: `SESSION_PAUSED` (reason child_away), nothing said. Back: "Welcome back!" and `SESSION_RESUMED`. Distracted 20 s while a question waits: "Let's look at this together!" at most every 2 minutes. A camera fault while the child is signing: once, "I can't see your signs right now, so please tap your answer on the screen." All in six languages. |
+| Reactions | Out of the picture 10 s: `SESSION_PAUSED` (reason child_away) and "{name}, please come a little closer so I can see you!". Back: "Welcome back!" and `SESSION_RESUMED`. Too far (face narrower than 8% of the picture, about 1.1 m with the 80° lens) for 4 s: "{name}, please come a little closer so I can see you!", at most once a minute. Looking away or doing something else for 10 s, during the lesson or a question: "{name}, please concentrate. Let's look at this together!", at most once a minute. A camera fault while the child is signing: once, "I can't see your signs right now, so please tap your answer on the screen." All in six languages. |
 | Never | No picture is stored, logged or sent anywhere but the worker on the same PC. No face recognition (nobody is identified). Mab Cat never says what she read ("you look sad"). The robot's screen never shows a state; consoles get `vision_state`. States are not kept in history. Nothing is trained on children's video. |
 
 ## 2. Run it
@@ -37,6 +37,8 @@ On a minimal Linux without a desktop MediaPipe also needs `sudo apt install -y l
 
 Settings (server): `MABCAT_VISION_URL` (default `http://127.0.0.1:8020`), `MABCAT_VISION_TOKEN` (when the worker
 listens beyond 127.0.0.1; set `VISION_TOKEN` on the worker), `MABCAT_VISION_TIMEOUT_S` (1.0),
+`MABCAT_DISTRACTED_S` (10), `MABCAT_NUDGE_EVERY_S` (60), `MABCAT_FAR_FACE_W` (0.08), `MABCAT_FAR_S` (4),
+`MABCAT_CLOSER_EVERY_S` (60) — when Mab Cat asks the child to concentrate or come closer,
 `MABCAT_CAMERA_PULL` (development only: `mabcat-001=http://192.168.5.1/capture`, or just the URL for every robot).
 
 Development with the HiWonder module and its factory firmware: join its open Wi-Fi `HW_ESP32S3CAM_xx` from the PC,

@@ -176,7 +176,13 @@ async def _reactor(robot_id, event, data):
         if not conn:
             return
         lang = getattr(conn, "language", "en") or "en"
-        text = phrases.pick(lang, data["key"])
+        name = ""
+        if conn.student_id:
+            from ..models import Student
+            with session_scope() as db:
+                st = db.get(Student, conn.student_id)
+                name = st.display_name if st else ""
+        text = phrases.pick(lang, data["key"], name=name or "friend")
         await wsmod.deliver(conn, [{"type": "teacher_response", "session_id": conn.session_id, "text": text,
                                     "emotion": "happy", "engine": "camera", "sources": [],
                                     "reason": data["key"]}], lang)

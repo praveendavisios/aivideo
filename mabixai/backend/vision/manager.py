@@ -28,8 +28,11 @@ log = logging.getLogger("mabcat.vision")
 FPS = {"off": 0, "presence": 1, "affect": 1, "sign": 12, "test": 5}
 SIGN_HOLD_S = 20.0      # back from sign mode this long after the hands go down
 HANDS_UP_S = 1.0        # hands raised this long switch to sign mode
-NUDGE_EVERY_S = 120.0   # "Let's look at this together!" at most this often
-DISTRACTED_S = 20.0
+NUDGE_EVERY_S = float(os.environ.get("MABCAT_NUDGE_EVERY_S", "60"))       # "{name}, please concentrate" at most this often
+DISTRACTED_S = float(os.environ.get("MABCAT_DISTRACTED_S", "10"))         # looking away / doing something else this long
+FAR_FACE_W = float(os.environ.get("MABCAT_FAR_FACE_W", "0.08"))           # face narrower than this share of the picture: too far
+FAR_S = float(os.environ.get("MABCAT_FAR_S", "4"))                        # ... for this long
+CLOSER_EVERY_S = float(os.environ.get("MABCAT_CLOSER_EVERY_S", "60"))     # "{name}, please come closer" at most this often
 STRUGGLE_WINDOW_S = 120
 TICK_S = 1.0
 BLOCKING = {"offline", "sensor_error", "capture_error", "dark", "overexposed", "frozen", "blurry", "vision_down"}
@@ -85,6 +88,8 @@ class Camera:
         self.sign_until = 0.0
         self.away = False
         self.last_nudge = 0.0
+        self.far_since = None
+        self.last_closer = -1e9
         self.told = set()
         self.struggle_cache = (0.0, 0)
         self.task = None
@@ -169,15 +174,6 @@ def _struggles(session_id):
     return sum(1 for t, d in rows if t == "ANSWER_INCORRECT" or (d or {}).get("dont_know"))
 
 
-def _awaiting_answer(session_id):
-    from ..db import session_scope
-    from ..models import TeachingSession
-    with session_scope() as db:
-        s = db.get(TeachingSession, session_id)
-        st = (s.state or {}) if s else {}
-        return st.get("phase") == "awaiting_answer"
-
-
 def _event(session_id, event_type, **data):
     from ..db import session_scope
     from ..history import log as hlog
@@ -224,7 +220,8 @@ async def session_started(robot_id, session_id, student_id):
     cam.consents = info.get("consents") or {}
     cam.sign_pref = info.get("sign") or "none"
     cam.paired = bool(info.get("paired") or cam.pull or cam.conn is not None)
-    cam.told, cam.away, cam.last_nudge, cam.sign_until = set(), False, 0.0, 0.0
+    cam.told, cam.away, cam.last_nudge, cam.sign_until = set(), False, -1e9, 0.0
+    cam.far_since, cam.last_closer = None, -1e9
     cam.health.faults.clear()
     await cam.apply_mode()
     cam.health.expecting(cam.mode != "off")
@@ -361,25 +358,44 @@ async def after_labels(cam, labels, now=None):
             cam.hands_up_since = None
         await cam.apply_mode()
     await reactions(cam, before, after, now)
+    await distance(cam, labels, now)
     if before != after:
         await _react(cam.robot_id, "status", cam.report())
 
 
+async def _closer(cam, now):
+    if now - cam.last_closer >= CLOSER_EVERY_S:
+        cam.last_closer = now
+        await _react(cam.robot_id, "say", {"key": "come_closer"})
+
+
+async def distance(cam, labels, now):
+    """Too far from the camera: the face is small in the picture for FAR_S seconds."""
+    box = labels.get("face_box") if (labels.get("faces") or 0) > 0 else None
+    if box and len(box) == 4 and (box[2] - box[0]) < FAR_FACE_W:
+        cam.far_since = cam.far_since if cam.far_since is not None else now
+        if now - cam.far_since >= FAR_S:
+            await _closer(cam, now)
+    else:
+        cam.far_since = None
+
+
 async def reactions(cam, before, after, now):
-    """What Mab Cat does about the state. She never says what she saw ("you look sad" is never said)."""
+    """What Mab Cat does about the state. She asks the child, by name, to concentrate or to come closer; she
+    never says what she read from the face ("you look sad" is never said)."""
     if after == "away" and not cam.away:
         cam.away = True
         await _db(_event, cam.session_id, "SESSION_PAUSED", reason="child_away")
+        await _closer(cam, now)  # out of the picture: "{name}, please come a little closer so I can see you!"
     elif cam.away and after not in (None, "away"):
         cam.away = False
         await _db(_event, cam.session_id, "SESSION_RESUMED", reason="child_back")
         await _react(cam.robot_id, "say", {"key": "welcome_back"})
     elif after == "distracted":
         snap = vstate.snapshot(cam.session_id, now) or {}
-        if (snap.get("for_s") or 0) >= DISTRACTED_S and now - cam.last_nudge >= NUDGE_EVERY_S \
-                and await _db(_awaiting_answer, cam.session_id):
-            cam.last_nudge = now
-            await _react(cam.robot_id, "say", {"key": "look_together"})
+        if (snap.get("for_s") or 0) >= DISTRACTED_S and now - cam.last_nudge >= NUDGE_EVERY_S:
+            cam.last_nudge = now  # looking away or doing something else, during the lesson or a question
+            await _react(cam.robot_id, "say", {"key": "concentrate"})
 
 
 # ---- the camera's own connection --------------------------------------------------------------------------------

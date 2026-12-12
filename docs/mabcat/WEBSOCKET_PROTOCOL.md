@@ -605,4 +605,4 @@ previous one is still being read is dropped, never queued.
 
 Teaching socket, consoles only (never the robot): `{"type": "vision_state", "mode", "state", "camera_ok",
 "faults": [codes]}` when the state or the faults change. Mab Cat's camera reactions arrive as ordinary
-`teacher_response` messages with `engine: "camera"` and `reason` welcome_back \| look_together \| cant_see_signs.
+`teacher_response` messages with `engine: "camera"` and `reason` welcome_back \| concentrate \| come_closer \| cant_see_signs.
