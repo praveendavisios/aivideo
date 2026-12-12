@@ -419,6 +419,11 @@ words in every launch language.
 - A shape with `"g": i` belongs to `parts[i]`. When the picture is drawn, each part moves on its own (bob: up and
   down; sway: a small rocking; pulse: a small grow and shrink). Shapes without `g` (arrows) stay still. Stop the
   motion while there is ink on the picture.
+- A shape with `"at": ms` starts drawing that long after the picture starts (instead of evenly, one after
+  another). Maths scenes (`picture.name` `math-add`, `math-sub`, `math-mul`, `math-div`, `math-frac`) use it to
+  pause between the stages of working the problem out: the first group, then the second, then the ring and the
+  answer. `picture.math` is `{"op","a","b","reveal"}`; on a question `reveal` is false and the answer is not in
+  the picture. Clients that ignore `at` still draw the stages in the right order.
 - A **tap** on a part (the smallest box that holds the point) pokes it (a small jump) and shows its label, and
   the client sends `teach_tap`. A finger that moves more than about 3 box units is drawing: it leaves ink and
   sends nothing.

@@ -1,6 +1,8 @@
 """Interactive pictures for lesson steps: scenes, motion, tap to explore, "find it" and "draw it".
 
-Every step gets a picture, even when the curriculum has none: a scene made of one to three drawings from
+A step about a maths problem ("3 + 4", "share 12 sweets among 3") gets that problem worked out as an animation
+(mathscene.py); a question gets the problem without its answer. Every other step gets a picture, even when the
+curriculum has none: a scene made of one to three drawings from
 pictures.py that the step's own words name (sun + leaf + water for "leaves use sunlight and water"), with
 arrows between them when the words describe something turning into something else. Each drawing in the
 scene is a part:
@@ -22,7 +24,7 @@ Two activity steps are added to each lesson of three steps or more, before the r
 import hashlib
 import re
 
-from . import pictures
+from . import mathscene, pictures
 
 BUDGET = 64          # most shapes in one scene (the robot draws up to 96)
 ARROW = "#475569"
@@ -205,6 +207,12 @@ def for_step(st, lang="en"):
     if st.get("draw"):
         return {"name": "blank", "emoji": "", "shapes": [], "parts": []}
     text = step_text(st)
+    # a maths problem in the words: draw that problem being worked out (mathscene.py), not the abacus.
+    # Questions and "your turn" steps get the problem without its answer.
+    if st.get("kind") not in ("title", "done"):
+        sc = mathscene.scene(text, reveal=st.get("kind") not in ("quiz", "activity", "check"))
+        if sc:
+            return sc
     named = _named(text)
     main = st.get("picture") or next(iter(named), "book")
     extra = [n for n in named if n != main][:2] if st.get("kind") not in ("title", "done") else []

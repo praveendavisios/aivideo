@@ -1,7 +1,8 @@
 /* Mab Cat's whiteboard pictures as SVG (the same shape lists the robot draws with LVGL).
    Shapes are in a 100 x 100 box: circle, ellipse, rect, poly, line, arc (see backend/teaching/pictures.py).
    Pictures.svg(pic, {animate, paper}) returns an <svg> string; with animate every outline is drawn
-   like a pen stroke and the fill fades in after it, one shape after another. */
+   like a pen stroke and the fill fades in after it, one shape after another (or at its "at", ms, when
+   the picture gives one: maths scenes pause between the stages of working a problem out). */
 const Pictures = (() => {
   const num = (v) => Math.round(v * 10) / 10;
   const attr = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}="${v}"`).join(' ');
@@ -19,7 +20,7 @@ const Pictures = (() => {
     const base = { fill, stroke, 'stroke-width': stroke ? s.lw : undefined, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
     if (opts.animate) {
       base.class = 'pic-s'; base.pathLength = '1';
-      base.style = `--d:${(i * opts.step).toFixed(2)}s${stroke ? '' : ';--o:1'}`;
+      base.style = `--d:${(s.at != null ? s.at / 1000 : i * opts.step).toFixed(2)}s${stroke ? '' : ';--o:1'}`;
       if (!stroke && fill !== 'none') base.class += ' pic-fill';
     }
     switch (s.t) {
@@ -40,7 +41,8 @@ const Pictures = (() => {
     if (!pic || !pic.shapes) return '';
     const o = { animate: true, paper: '#fbfaf5', step: Math.min(0.18, 2.6 / Math.max(1, pic.shapes.length)), ...opts };
     if (o.faint) o.animate = false;
-    const drawn = o.animate ? (pic.shapes.length * o.step + 0.7).toFixed(2) : 0;
+    const last = Math.max(0, ...pic.shapes.map((s, i) => (s.at != null ? s.at / 1000 : i * o.step)));
+    const drawn = o.animate ? (last + 0.7).toFixed(2) : 0;
     let out = '', open = null;
     pic.shapes.forEach((s, i) => {
       const g = s.g ?? null;
