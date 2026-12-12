@@ -127,6 +127,7 @@ class Camera:
         self.analysed = 0
         self.last_labels = None
         self.interact = vinteract.Interact()
+        self.colour_safe = False
         self.ctx_cache = (-1e9, None)
         self.state_at = -1e9
         self.last_dark = -1e9
@@ -189,9 +190,10 @@ def _load(robot_id, session_id, student_id):
         consents = {"camera": bool(st and st.consent_learning and st.consent_camera),
                     "affect": bool(st and st.consent_camera and st.consent_affect),
                     "sign": bool(st and st.consent_camera and st.consent_sign)}
-        sign = accessibility.effective(st).get("sign_language", "none") if st else "none"
-        return {"consents": consents, "sign": sign, "owner": robot.owner_id if robot else None,
-                "paired": bool(paired)}
+        eff = accessibility.effective(st) if st else {}
+        return {"consents": consents, "sign": eff.get("sign_language", "none"), "owner": robot.owner_id if robot else None,
+                "paired": bool(paired), "gesture_answers": bool(eff.get("gesture_answers")),
+                "colour_safe": bool(eff.get("colour_safe"))}
 
 
 def _struggles(session_id):
@@ -255,7 +257,9 @@ async def session_started(robot_id, session_id, student_id):
     cam.paired = bool(info.get("paired") or cam.pull or cam.conn is not None)
     cam.told, cam.away, cam.last_nudge, cam.sign_until = set(), False, -1e9, 0.0
     cam.far_since, cam.last_closer = None, -1e9
-    cam.interact, cam.ctx_cache, cam.state_at = vinteract.Interact(), (-1e9, None), -1e9
+    cam.interact = vinteract.Interact(gesture_help=bool(info.get("gesture_answers")))
+    cam.colour_safe = bool(info.get("colour_safe"))
+    cam.ctx_cache, cam.state_at = (-1e9, None), -1e9
     cam.health.faults.clear()
     await cam.apply_mode()
     cam.health.expecting(cam.mode != "off")
@@ -431,7 +435,8 @@ async def after_labels(cam, labels, now=None):
 async def interactions(cam, labels, now):
     """Fingers as answers, thumbs, a raised hand, a wave, sitting too close, the games (interact.py)."""
     ctx = await context(cam, now)
-    for kind, a, b in cam.interact.update(labels, ctx, now, sign_mode=cam.mode == "sign"):
+    signing = cam.mode == "sign" and cam.sign_pref in ("isl", "asl")  # a child who signs: raised hands are signs
+    for kind, a, b in cam.interact.update(labels, ctx, now, sign_mode=signing):
         if kind == "say":
             await _react(cam.robot_id, "say", {"key": a, **b})
         else:  # "answer" (a question's answer) / "child" (yes, no, bye): as if the child had said it
@@ -443,6 +448,8 @@ async def start_game(robot_id, kind):
     cam = cameras.get(robot_id)
     if not cam or cam.mode == "off":
         return None
+    if kind == "colour" and cam.colour_safe:
+        kind = "shape"  # a colour-blind child: the shape game instead
     return cam.interact.start_game(kind, time.monotonic())
 
 

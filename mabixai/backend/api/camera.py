@@ -176,7 +176,12 @@ async def _reactor(robot_id, event, data):
         conn = wsmod.hub.teaching_session(robot_id)
         if not conn:
             return
+        if data["key"] == "hand_up":  # the child raised a hand: she stops talking and listens
+            await wsmod._stop_speaking(conn)
         await _say(conn, data["key"], **{k: v for k, v in data.items() if k != "key"})
+        if data["key"] == "hand_up":
+            from ..teaching.teacher import expression
+            await conn.send(expression("listening"))
     elif event in ("answer", "child"):  # held-up fingers / a thumbs up, thumbs down or wave
         conn = wsmod.hub.teaching_session(robot_id)
         if not conn:

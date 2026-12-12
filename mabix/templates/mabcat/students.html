@@ -24,6 +24,13 @@
   const { $, esc } = ui;
   const ROLE = mc.role(), canEdit = ROLE !== 'teacher';
   let students = [], parents = [], centers = [];
+  // teaching/accessibility.py NEED_LABELS: each changes how Mab Cat teaches (settings and teaching style)
+  const NEEDS = [['hearing', 'Deaf or hard of hearing'], ['vision', 'Blind or low vision'], ['colour_blind', 'Colour blind'],
+    ['speech', 'Finds speaking hard'], ['sign_only', 'Uses sign language only'], ['motor', 'Finds tapping or drawing hard (cerebral palsy, …)'],
+    ['learning', 'Needs more time and smaller steps'], ['dyslexia', 'Dyslexia (reading, spelling)'], ['dyscalculia', 'Dyscalculia (numbers, sums)'],
+    ['adhd', 'ADHD (attention)'], ['autism', 'Autism'], ['intellectual', 'Intellectual disability (Down syndrome, …)'],
+    ['seizures', 'Epilepsy / sensitive to flashing light'], ['anxiety', 'Anxious or very shy']];
+  const needName = (n) => (NEEDS.find(([k]) => k === n) || [n, n])[1];
   async function load() {
     [students, centers] = await Promise.all([mc.api('/students'), mc.centers()]);
     if (ROLE === 'admin') {
@@ -35,7 +42,8 @@
     const list = students.filter((s) => (!q || s.display_name.toLowerCase().includes(q)) && (!cid || s.center_id === cid));
     const pname = (id) => (parents.find((p) => p.id === id) || {}).email || (id ? 'admin-managed' : '—');
     $('#rows').innerHTML = list.length ? list.map((s) => `<tr>
-      <td><b>${esc(s.display_name)}</b><div class="subtle">${esc(s.preferred_language)}${s.age ? ' · age ' + s.age : ''}</div></td>
+      <td><b>${esc(s.display_name)}</b><div class="subtle">${esc(s.preferred_language)}${s.age ? ' · age ' + s.age : ''}</div>
+        ${(s.accessibility_needs || []).length ? `<div class="subtle" title="How Mab Cat teaches this child">♿ ${esc(s.accessibility_needs.map(needName).join(', '))}</div>` : ''}</td>
       <td>${esc(s.grade || '—')}</td><td>${esc(mc.centerName(centers, s.center_id))}</td>
       ${ROLE === 'admin' ? `<td class="subtle">${esc(pname(s.parent_id))}</td>` : ''}
       <td>${canEdit ? `<label class="check"><input type="checkbox" data-cl="${s.id}" ${s.consent_learning ? 'checked' : ''}> learning</label><br>
@@ -63,12 +71,21 @@
           .map((p) => `<option ${s && s.persona === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
         <div class="field"><label for="s-center">Center</label><select id="s-center">${mc.opts(centers.map((c) => ({ id: c.id, label: c.name })), s && s.center_id, '(none)')}</select></div>
         ${ROLE === 'admin' ? `<div class="field"><label for="s-parent">Parent account</label><select id="s-parent">${mc.opts(parents.map((p) => ({ id: p.id, label: p.email })), s && s.parent_id, '(managed by admin)')}</select></div>` : ''}
-      </div></div>`, footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="s-save">Save</button>' });
+      </div>
+      <div class="field"><label>Disabilities and learning needs <span class="subtle">(optional: Mab Cat changes how she teaches; fine-tune later with ♿ Accessibility)</span></label>
+        <div class="grid grid-2" id="s-needs">${NEEDS.map(([k, l]) => `<label class="check"><input type="checkbox" data-need="${k}" ${s && (s.accessibility_needs || []).includes(k) ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div></div>
+      </div>`, footer: '<button class="btn" data-x>Cancel</button><button class="btn primary" id="s-save">Save</button>' });
     $('#s-save', m.el).onclick = (e) => mc.guard(async () => {
       const body = { display_name: $('#s-name', m.el).value.trim(), grade: $('#s-grade', m.el).value.trim(), age: +$('#s-age', m.el).value || null,
         preferred_language: $('#s-lang', m.el).value, daily_limit_minutes: +$('#s-limit', m.el).value || 0, persona: $('#s-persona', m.el).value,
         center_id: $('#s-center', m.el).value || null, parent_id: $('#s-parent', m.el) ? $('#s-parent', m.el).value || null : null };
-      await mc.api(s ? '/students/' + s.id : '/students', { method: s ? 'PATCH' : 'POST', body });
+      const saved = await mc.api(s ? '/students/' + s.id : '/students', { method: s ? 'PATCH' : 'POST', body });
+      const needs = [...m.el.querySelectorAll('[data-need]:checked')].map((x) => x.dataset.need);
+      const before = (s && s.accessibility_needs) || [];
+      if (needs.length !== before.length || needs.some((n) => !before.includes(n))) {  // keep the hand-set settings and notes
+        const a = await mc.api(`/students/${saved.id}/accessibility`);
+        await mc.api(`/students/${saved.id}/accessibility`, { method: 'PUT', body: { needs, settings: a.settings, notes: a.notes } });
+      }
       m.close(); ui.toast('Student saved'); load();
     }, e.currentTarget, 'Saving…');
   }
@@ -89,6 +106,9 @@
     describe_board: ['Say the board aloud', 'Mab Cat reads out what is written on the board'],
     key_points: ['Repeat the key point', 'After each right answer Mab Cat says the main sentence again'],
     no_repeat_after: ['No "say it after me"', 'A tap or any answer is enough; she never asks the child to repeat a sentence'],
+    colour_safe: ['Colour-safe', 'Never colour alone: shapes, labels and places; no colour games'],
+    gesture_answers: ['Answer with fingers and thumbs', 'With the camera: fingers, thumbs up / down and a raised hand count as answers'],
+    no_flashing: ['Nothing flashes', 'For epilepsy or light sensitivity: no flashing on the screen'],
   };
   const SIGN_NAMES = { none: 'None', isl: 'Indian Sign Language (ISL)', asl: 'American Sign Language (ASL)' };
   async function accessibility(id) {

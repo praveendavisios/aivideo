@@ -16,6 +16,20 @@ hand, and only those hand changes are stored.
 | Finds speaking hard | tap answers, listen longer, **no "say it after me"** | one-word, yes/no or tap answers; never repeat a sentence; praise the trying |
 | Finds tapping or drawing hard | tap answers, no draw/find steps, text large | no drawing or quick pointing; answer by voice; plenty of time |
 | Needs more time and smaller steps | smaller steps, listen longer, voice 0.85×, **repeat the key point** | one small idea at a time, worked example first, same words each time, praise every step |
+| Colour blind | **colour-safe** (no colour games: the shape game instead) | never colour alone; name things by shape, size, place, number or label |
+| Uses sign language only | captions, visual "your turn", tap answers, no "say it after me", listen longer, **answer with fingers and thumbs** (the fingers hint sooner and more often) | never ask to say or read aloud; answers by tapping, fingers, thumbs up / down |
+| Dyslexia | dyslexia font, say the board aloud, text large, repeat the key point | few short written words, read out anything written, praise ideas not spelling |
+| Dyscalculia | smaller steps, repeat the key point | small numbers, real things to count, dots and number lines, check each step |
+| ADHD | smaller steps, repeat the key point | very short lively steps, one instruction at a time, praise often, answer by doing |
+| Autism | smaller steps, listen longer, repeat the key point | calm and predictable, say what comes next, literal words, no surprises |
+| Intellectual disability | smaller steps, listen longer, voice 0.85×, key point, tap answers, text large | very simple words, tiny ideas, real examples, repeat, celebrate every success |
+| Epilepsy / sensitive to flashing | **nothing flashes** (turns off the flashing "your turn") | never suggest flashing or fast-moving things |
+| Anxious or very shy | listen longer, no "say it after me" | warm, never rushed, mistakes feel safe, give choices |
+
+The needs can be ticked when the child is added (Students → New student / Add child) or later with ♿ Accessibility,
+where every setting can also be changed by hand. The table of students shows each child's needs under the name.
+Not done yet: the pictures on the robot and console still use their colours (a colour-blind child is taught by
+shape and label, but the drawings are not recoloured), and sign language itself is not recognised yet.
 
 Other settings:
 

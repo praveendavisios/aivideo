@@ -287,6 +287,7 @@ def test_vision_worker_down_lesson_goes_on_parent_told_once(client, home, camera
         send(ws, type="student_message", text="Okay", input="voice")  # the lesson carries on as always
         got = recv_until(ws, {"teach_show"})[0]
         assert got[-1]["step"] == 1
+        assert wait(lambda: db_events(started["session_id"], {"CAMERA_UNAVAILABLE"}))  # written in the background
         end(ws)
     assert db_events(started["session_id"], {"CAMERA_UNAVAILABLE"}) == [("CAMERA_UNAVAILABLE", {"fault": "vision_down"})]
     notes = client.get("/api/v1/notifications", headers=home["parent"]).json()["items"]
@@ -471,6 +472,15 @@ def test_show_and_tell_names_the_thing(client, home, camera, monkeypatch):
     consent(client, home, camera=False)
 
 
+def finished_lesson(session_id):
+    from mabixai.backend.db import session_scope
+    from mabixai.backend.models import TeachingSession
+    from mabixai.backend.teaching import stages
+    with session_scope() as db:
+        s = db.get(TeachingSession, session_id)
+        s.state = {**(s.state or {}), "stage": stages.LESSON_COMPLETED}
+
+
 def test_colour_game_by_voice_then_found_and_stopped(client, home, camera, monkeypatch):
     from mabixai.backend.vision import interact
     monkeypatch.setattr(interact, "GAME_GRACE_S", 0.0)
@@ -481,8 +491,13 @@ def test_colour_game_by_voice_then_found_and_stopped(client, home, camera, monke
     with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
             client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
         cam_connect(cam, camera)
-        open_session(ws, home)
+        started, _ = open_session(ws, home)
         mode(cam, "presence")
+        send(ws, type="student_message", text="let's play a colour game")  # a syllabus is assigned: lesson first
+        from mabixai.backend.conversation import phrases
+        assert phrases.P["en"]["game_after_lesson"] in [g.get("text") for g in until_said(ws)]
+        assert manager.get(ROBOT).interact.game is None
+        finished_lesson(started["session_id"])  # today's lesson done: free time
         send(ws, type="student_message", text="let's play a colour game")
         said_for(ws, "game_colour_start")
         target = manager.get(ROBOT).interact.game["targets"][0]

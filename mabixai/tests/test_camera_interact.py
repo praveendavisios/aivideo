@@ -69,11 +69,26 @@ def test_thumbs_are_yes_and_no_when_asked_and_a_thumbs_up_otherwise():
     assert run(it, [{"hands": 0}] + [thumb("thumbs_up")] * 4, {}, t0=5) == []  # not again so soon
 
 
-def test_a_raised_open_hand_is_a_question():
-    up = {**hand(5), "hands_up": True}
-    assert run(vi.Interact(), [up] * 6, {}) == [("say", "hand_up", {})]
-    assert run(vi.Interact(), [up] * 6, {}, sign_mode=True) == []   # in sign mode the hands are signing
-    assert run(vi.Interact(), [up] * 6, NUM) == [("answer", "5", "fingers")]  # five fingers for a sum: an answer
+def test_a_raised_hand_is_a_question():
+    face = {"faces": 1, "face_box": [0.35, 0.35, 0.65, 0.75]}
+    up = {**hand(5, (0.7, 0.5)), **face, "hands_up": True}
+    assert run(vi.Interact(), [up] * 5, {}) == [("say", "hand_up", {})]
+    one = {**hand(1, (0.7, 0.5)), **face, "hands_up": True}  # one finger up, as many children do
+    assert run(vi.Interact(), [one] * 5, {}) == [("say", "hand_up", {})]
+    assert run(vi.Interact(), [up] * 5, {}, sign_mode=True) == []   # a child who signs: the hands are signing
+    # while a number is waited for: at face height the fingers are the answer, above the head a question
+    assert run(vi.Interact(), [up] * 6, NUM) == [("answer", "5", "fingers")]
+    high = {**hand(5, (0.7, 0.2)), **face, "hands_up": True}
+    assert run(vi.Interact(), [high] * 6, NUM) == [("say", "hand_up", {})]
+    # a hand moving about is not a raised hand (a wave says hello instead)
+    moving = [{**hand(5, (0.6 + 0.12 * (i % 2), 0.5)), **face, "hands_up": True} for i in range(6)]
+    assert ("say", "hand_up", {}) not in run(vi.Interact(), moving, {})
+
+
+def test_gesture_children_get_the_fingers_hint_sooner():
+    it = vi.Interact(gesture_help=True)
+    out = run(it, [{"faces": 1}] * 14, NUM, dt=0.33)
+    assert out == [("say", "fingers_hint", {})]
 
 
 def test_a_wave_says_hello_and_bye_on_the_done_screen():
@@ -247,3 +262,32 @@ def test_notebook_page_numbers_are_read():
         assert r["value"] == n and r["confidence"] > 0.5, (n, r["text"])
     blank = hw.read_image(np.full((480, 640, 3), 230, np.uint8))
     assert blank["value"] is None
+
+
+# ---------------------------------------------------------------- disabilities
+def test_disabilities_change_how_she_teaches():
+    from mabixai.backend.teaching import accessibility as acc
+    assert {"colour_blind", "sign_only", "autism", "adhd", "dyslexia", "dyscalculia", "intellectual", "seizures",
+            "anxiety"} <= set(acc.NEEDS) and set(acc.STYLE) == set(acc.NEEDS) == set(acc.NEED_LABELS)
+    e = acc.effective({"needs": ["colour_blind"]})
+    assert e["colour_safe"] and not e["gesture_answers"]
+    e = acc.effective({"needs": ["sign_only"]})
+    assert e["gesture_answers"] and e["captions"] and e["tap_answers"] and e["no_repeat_after"]
+    e = acc.effective({"needs": ["hearing", "seizures"]})
+    assert e["no_flashing"] and e["visual_cues"] is False  # nothing flashes, even the "your turn" cue
+    assert "colour alone" in acc.style_prompt(type("S", (), {"accessibility": {"needs": ["colour_blind"]}})())
+    assert acc.clean({"needs": ["autism"], "settings": {"colour_safe": True}})["settings"] == {"colour_safe": True}
+    with pytest.raises(ValueError):
+        acc.clean({"needs": ["unknown"]})
+
+
+def test_colour_blind_child_gets_the_shape_game_instead():
+    import asyncio
+    from mabixai.backend.vision import manager
+    cam = manager.get("bot-colour-safe")
+    cam.mode, cam.colour_safe = "presence", True
+    try:
+        out = asyncio.run(manager.start_game("bot-colour-safe", "colour"))
+        assert out[0][1] == "game_shape_start" and cam.interact.game["kind"] == "shape"
+    finally:
+        manager.cameras.pop("bot-colour-safe", None)

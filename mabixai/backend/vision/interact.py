@@ -6,7 +6,9 @@ session). Pure logic: no I/O, an explicit clock, so it is tested without a camer
               Mab Cat says once or twice a session that fingers work too.
   thumbs      thumbs up / down held for THUMB_S -> "yes" / "no" when Mab Cat asked something (an offer, a yes/no
               question); otherwise a thumbs up gets "Thumbs up to you too!".
-  hand up     an open hand raised above the chin for HAND_UP_S -> "Yes, {name}? What would you like to ask?"
+  hand up     a hand raised above the chin and held still for HAND_UP_S -> Mab Cat stops talking: "Yes, {name}?
+              What would you like to ask?". While a number is waited for, only a hand raised above the head is a
+              question (fingers shown at face height are the answer). Not for a child whose profile signs (ISL/ASL).
   wave        an open hand moving side to side (2 turns in WAVE_S) -> "Hello!", or "bye" on the lesson's done screen.
   too close   the face wider than CLOSE_FACE_W of the picture for CLOSE_S -> "please sit back a little".
   games       colour ("Find something red!"), shape ("Show me a circle!") and finger ("Show me 3 fingers!") games:
@@ -22,8 +24,9 @@ FINGER_RAISED_Y = 0.72  # the hand held up (wrist above this share of the pictur
                         # the desk while working a sum out are not an answer
 FINGER_STILL = 0.08   # the wrist moved less than this (share of the picture's height): not a wave
 THUMB_S = 0.6
-HAND_UP_S = 1.5
-HAND_UP_EVERY_S = 30
+HAND_UP_S = 1.0       # a hand raised and held still this long: "Yes, {name}? What would you like to ask?"
+HAND_UP_EVERY_S = 15
+HIGH_NO_FACE_Y = 0.3  # with no face in the picture: a wrist above this is raised high
 WAVE_S = 2.5
 WAVE_AMP = 0.035
 WAVE_EVERY_S = 20
@@ -33,6 +36,7 @@ CLOSE_S = 4.0
 SIT_BACK_EVERY_S = 120
 FINGERS_HINT_AFTER_S = 8.0
 FINGERS_HINTS = 2
+GESTURE_HINT_AFTER_S, GESTURE_HINTS = 4.0, 6  # a child who answers with gestures (sign only, speech): sooner, more
 GAME_ROUNDS = 5
 GAME_HINT_S, GAME_SKIP_S = 15.0, 30.0
 GAME_GRACE_S = 2.5    # after a success or a new round: let the child put the last thing down
@@ -45,7 +49,9 @@ GAME_TARGETS = {"colour": ("red", "blue", "green", "yellow", "orange", "purple",
 
 
 class Interact:
-    def __init__(self):
+    def __init__(self, gesture_help=False):
+        self.gesture_help = gesture_help  # the child answers with gestures: the fingers hint comes sooner and more
+        self.hand_pos = deque()           # (t, x, y) of the raised hand
         self.fingers = deque()      # (t, count, wrist_x, wrist_y) since this count was first seen
         self.sent = None            # (question key, count) already answered with fingers
         self.qkey, self.q_since, self.hints = None, 0.0, 0
@@ -122,14 +128,20 @@ class Interact:
         out = []
         if self.game:
             return self._game_update(labels, now)  # during a game the hands are for the game
+        self._labels = labels
         hands = labels.get("hands") or 0
         n = labels.get("fingers") if hands else None
         shapes = labels.get("hand_shapes") or []
         wrist = shapes[0]["wrist"] if shapes else None
         out += self._fingers(n, wrist, ctx, now)
         out += self._thumbs(labels.get("gesture") if hands else None, ctx, now)
-        out += self._hand_up(labels, ctx, now, sign_mode)
-        out += self._wave(labels.get("gesture") if hands else None, wrist, ctx, now)
+        waved = self._wave(labels.get("gesture") if hands else None, wrist, ctx, now)
+        if waved:
+            self.hand_up_since = None
+            self.hand_pos.clear()
+            out += waved
+        else:
+            out += self._hand_up(labels, wrist, ctx, now, sign_mode)
         out += self._close(labels, now)
         return out
 
@@ -140,12 +152,13 @@ class Interact:
             self.fingers.clear()
             return []
         out = []
-        if self.qkey and self.hints < FINGERS_HINTS and now - self.q_since >= FINGERS_HINT_AFTER_S \
+        after_s, most = (GESTURE_HINT_AFTER_S, GESTURE_HINTS) if self.gesture_help else (FINGERS_HINT_AFTER_S, FINGERS_HINTS)
+        if self.qkey and self.hints < most and now - self.q_since >= after_s \
                 and (self.sent is None or self.sent[0] != self.qkey):
             self.hints += 1
             self.q_since = float("inf")  # once per question
             out.append(("say", "fingers_hint", {}))
-        if not n or wrist is None or wrist[1] > FINGER_RAISED_Y:
+        if not n or wrist is None or wrist[1] > FINGER_RAISED_Y or self._high(self._labels, wrist):
             self.fingers.clear()
             return out
         if self.fingers and self.fingers[-1][1] != n:
@@ -180,14 +193,35 @@ class Interact:
             return [("say", "thumbs_back", {})]
         return []
 
-    def _hand_up(self, labels, ctx, now, sign_mode):
-        up = bool(labels.get("hands_up")) and (labels.get("fingers") or 0) >= 4 and not ctx.get("numeric")
+    @staticmethod
+    def _high(labels, wrist):
+        """The wrist above the top of the face (above the head), or near the top of a picture with no face."""
+        if wrist is None:
+            return False
+        box = labels.get("face_box") if (labels.get("faces") or 0) > 0 else None
+        top = box[1] if box and len(box) == 4 else HIGH_NO_FACE_Y
+        return wrist[1] < top
+
+    def _hand_up(self, labels, wrist, ctx, now, sign_mode):
+        up = bool(labels.get("hands_up")) and (labels.get("fingers") or 0) >= 1 and wrist is not None
+        if up and ctx.get("numeric"):
+            up = self._high(labels, wrist)  # at face height those fingers are an answer
         if not up or sign_mode:
             self.hand_up_since = None
+            self.hand_pos.clear()
             return []
         self.hand_up_since = self.hand_up_since if self.hand_up_since is not None else now
+        self.hand_pos.append((now, wrist[0], wrist[1]))
+        while self.hand_pos and now - self.hand_pos[0][0] > HAND_UP_S + 0.5:
+            self.hand_pos.popleft()
+        xs, ys = [p[1] for p in self.hand_pos], [p[2] for p in self.hand_pos]
+        if max(xs) - min(xs) > FINGER_STILL or max(ys) - min(ys) > FINGER_STILL:
+            self.hand_up_since = now  # moving (a wave?): start again
+            self.hand_pos.clear()
+            return []
         if now - self.hand_up_since >= HAND_UP_S and now - self.last_hand_up >= HAND_UP_EVERY_S:
             self.last_hand_up = now
+            self.fingers.clear()
             return [("say", "hand_up", {})]
         return []
 

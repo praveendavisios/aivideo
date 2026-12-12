@@ -491,7 +491,19 @@ class ConversationOrchestrator:
             self.say(self._p("camera_needed"), "happy")
         return self._done()
 
+    def free_time(self):
+        """Syllabus first: games only when the child is free: no lesson going on, and either nothing assigned or
+        a lesson already finished in this session."""
+        from ..teaching import stages
+        if self._in_lesson():
+            return False
+        return self.fun_ok() or self.st.get("stage") == stages.LESSON_COMPLETED or bool(self.st.get("after"))
+
     def _i_camera_game(self, text, language, meta, it, ctx):
+        if not self.free_time():
+            self._log_student(text, language, meta, "camera_game")
+            self.say(self._p("game_lesson_first" if self._in_lesson() else "game_after_lesson"), "happy")
+            return self._done()
         return self._camera(text, language, meta, ctx, "camera_game", kind=it.get("kind"))
 
     def _i_notebook(self, text, language, meta, it, ctx):
