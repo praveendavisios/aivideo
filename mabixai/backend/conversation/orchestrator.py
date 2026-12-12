@@ -33,6 +33,7 @@ from sqlalchemy import select
 from ..db import utcnow
 from ..models import Curriculum, CurriculumNode, Progress, TeachingSession, Turn
 from ..curriculum import service
+from ..history import log as hlog
 from ..teaching import lesson_board, student_engine
 from ..teaching.teacher import expression
 from . import intents, phrases
@@ -325,6 +326,15 @@ class ConversationOrchestrator:
         it = intents.classify(text, in_lesson=self._in_lesson(), phase=self.st.get("phase"), offer=bool(offer),
                               paused=bool(self.conv.get("paused")))
         name = it["intent"]
+        if offer and offer.get("kind") == "feel" and name in ("statement", "friendly", "yes") and intents.feeling(text) \
+                and it.get("kind") not in ("wish", "birthday", "love", "thanks"):
+            # the answer to Mab Cat's "How are you?" in free time: "good!" / "not so good"
+            self.conv.pop("offer", None)
+            self._log_student(text, language, meta, "friendly_feeling")
+            bad = intents.feeling(text) == "bad"
+            self.say(self._p("f_share_bad" if bad else "chat_glad"), "empathetic" if bad else "happy", small_talk=True)
+            self.e.out.append(expression("listening"))
+            return self._done()
         if self.st.get("say_back") and name in ("statement", "yes", "no"):
             return self._pass(text, language, meta)  # the child repeats the answer we worked out together
         if name in ("yes", "no"):
@@ -430,6 +440,47 @@ class ConversationOrchestrator:
         return self._done()
 
     # ---------------------------------------------------------------- intents
+    FRIENDLY_EMOTION = {"ask_you": "happy", "wish": "excited", "birthday": "excited", "thanks": "happy", "love": "happy",
+                        "share_good": "excited", "share_bad": "empathetic"}
+
+    def _i_friendly(self, text, language, meta, it, ctx):
+        """Free time: Mab Cat just talks with the child ("How are you?", "Happy Christmas!", "My teacher scolded me").
+        Every third happy exchange in a row she gently offers to learn something; never after a sad one."""
+        kind = it.get("kind")
+        self._log_student(text, language, meta, "friendly_" + kind)
+        wish = it.get("wish") or ""
+        if kind == "wish" and wish.lower() == "same to you":
+            line = self._p("f_same")
+        elif kind == "wish" and re.search(r"birthday|जन्मदिन|ജന്മദിന|பிறந்தநாள்|ಹುಟ್ಟುಹಬ್ಬ|పుట్టినరోజు", wish, re.I):
+            line = self._p("f_thanks")  # they wished Mab Cat a happy birthday
+        else:
+            line = self._p("f_" + kind, wish=wish)
+        emotion = self.FRIENDLY_EMOTION.get(kind, "happy")
+        if kind == "ask_you":
+            self._offer({"kind": "feel"})
+        if kind == "share_bad":
+            self.conv["friendly_n"] = 0
+        else:
+            self.conv["friendly_n"] = self.conv.get("friendly_n", 0) + 1
+            if self.conv["friendly_n"] % 3 == 0 and kind != "ask_you":
+                return self._greet_offer(line, emotion=emotion)
+        self.say(line, emotion, small_talk=True)
+        self.e.out.append(expression("listening"))
+        return self._done()
+
+    def _i_worry(self, text, language, meta, it, ctx):
+        """The child says someone hurt, hit or bullied them: listen, say it is not their fault, tell a trusted
+        grown-up. Recorded for parents and teachers as WELLBEING_CONCERN (the category only; the words are in the
+        session's turns as always). A lesson in progress waits."""
+        self._log_student(text, language, meta, "worry")
+        hlog.event(self.db, self.session, "WELLBEING_CONCERN", self.st.get("node_id"), None, kind="hurt_or_bullied")
+        line = self._p("f_worry")
+        if self._in_lesson():
+            line += " " + self._p("f_worry_lesson")
+        self.say(line, "empathetic", small_talk=True)
+        self.e.out.append(expression("listening"))
+        return self._done()
+
     def _i_play_game(self, text, language, meta, it, ctx):
         self._log_student(text, language, meta, "play_game")
         if self.fun_ok():

@@ -98,7 +98,7 @@ def test_every_language_has_every_phrase_and_variants_rotate():
         for k, v in table.items():
             for x in (v if isinstance(v, list) else [v]):
                 x.format(name="A", title="T", last="L", next="N", subject="S", list="L", a="a", b="b", q="Q",
-                         answer="X", start="S", n=3, letter="c", x="X", right=1, total=2, seq="1, 2", c=3, t=10, p=13, u=2, g=4, s="S", term="T", line="L", w="W", clue="C")
+                         answer="X", start="S", n=3, letter="c", x="X", right=1, total=2, seq="1, 2", c=3, t=10, p=13, u=2, g=4, s="S", term="T", line="L", w="W", clue="C", wish="Happy Holi")
     mem = {}
     said = [phrases.pick("en", "praise", mem, name="Asha") for _ in range(12)]
     assert all(a != b for a, b in zip(said, said[1:]))  # never the same praise twice in a row
@@ -571,3 +571,38 @@ def test_sessions_start_in_english_and_switch_only_when_asked(client, home):
         assert m.observe("ഇല എങ്ങനെയാണ് ഭക്ഷണം ഉണ്ടാക്കുന്നത്?") is None
     assert m.active == "en" and m.stt_language("ml", 0.93) == "ml"  # she still understands Malayalam
     assert m.observe("നമുക്ക് മലയാളത്തിൽ സംസാരിക്കാമോ?")["language"] == "ml" and m.active == "ml"
+
+
+def test_free_time_friendly_talk_and_feelings(client, home):
+    """Outside a lesson Mab Cat just talks: how are you, festival wishes, thanks, school news, sad days."""
+    with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+        open_session(ws, home)
+        send(ws, type="student_message", text="not now", input="voice")
+        until_said(ws)
+        send(ws, type="student_message", text="Mab Cat, how are you?", input="voice")
+        reply = said(until_said(ws))
+        assert "Asha" in reply and ("How are you" in reply or "How about you" in reply)
+        send(ws, type="student_message", text="I'm good", input="voice")  # her answer to "How are you?"
+        assert said(until_said(ws)) and True
+        send(ws, type="student_message", text="Happy Christmas Mab Cat!", input="voice")
+        got = until_said(ws)
+        assert "Happy Christmas" in said(got) and not any(g["type"] == "teach_show" for g in got)
+        send(ws, type="student_message", text="my teacher scolded me today", input="voice")
+        got = until_said(ws)
+        assert "sorry" in said(got).lower() or "hard" in said(got).lower()
+        assert got[-1]["emotion"] == "empathetic" and not any(g["type"] == "teach_show" for g in got)
+        end(ws)
+
+
+def test_child_saying_someone_hurt_them_is_heard_and_recorded(client, home):
+    from mabixai.backend import db as dbm
+    from mabixai.backend.models import TeachingEvent
+    with client.websocket_connect("/ws/mabcat/mabcat-conv") as ws:
+        started, _ = open_session(ws, home)
+        send(ws, type="student_message", text="a boy hit me at school", input="voice")
+        reply = said(until_said(ws))
+        assert "not your fault" in reply and "grown-up" in reply
+        end(ws)
+    with dbm.session_scope() as s:
+        ev = s.query(TeachingEvent).filter_by(session_id=started["session_id"], event_type="WELLBEING_CONCERN").all()
+        assert len(ev) == 1 and ev[0].data == {"kind": "hurt_or_bullied"}

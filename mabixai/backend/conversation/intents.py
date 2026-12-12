@@ -12,7 +12,8 @@ from .language import requested_language
 
 INTENTS = ("greeting", "start_learning", "select_subject", "select_lesson", "ask_question", "request_explanation",
            "request_hint", "repeat_explanation", "next_step", "previous_step", "pause_learning", "resume_learning",
-           "change_language", "stop_learning", "end_session", "start_worksheet", "play_game", "yes", "no", "statement")
+           "change_language", "stop_learning", "end_session", "start_worksheet", "play_game", "yes", "no", "statement",
+           "friendly", "worry")
 
 WAKE = re.compile(r"\b(?:hey|hi|hello|ok|okay)?[\s,]*m[ae]b+[\s-]*(?:c|k)at+\b|mabcat|\bmab\s*kat\b"
                   r"|മാബ്\s*ക്യാറ്റ്|മാബ്\s*കാറ്റ്|मैब\s*कैट|माब\s*कैट|மேப்\s*கேட்|மாப்\s*கேட்|ಮ್ಯಾಬ್\s*ಕ್ಯಾಟ್|ಮಾಬ್\s*ಕ್ಯಾಟ್"
@@ -151,6 +152,8 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
     t = (text or "").strip()
     if not t:
         return {"intent": "statement"}
+    if WORRY.search(t) and _short(t, 30):  # someone hurt them: heard first, in a lesson or not
+        return {"intent": "worry"}
     lang = requested_language(t)
     if lang:
         return {"intent": "change_language", "language": lang}
@@ -187,6 +190,9 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
     if starts:
         return {"intent": "start_learning", "topic": True}
     greeted = bool(GREETING.search(t))
+    kind = None if in_lesson else social(t)
+    if kind and not (greeted and _short(t, 3)):  # free time: "how are you?", "happy Christmas!", "school was fun"
+        return {"intent": "friendly", "kind": kind, "wish": wish_words(t) if kind == "wish" else None}
     if greeted and _short(t, 5) and not question:
         return {"intent": "greeting"}
     if question:
@@ -225,4 +231,81 @@ def feeling(text):
         return "bad"
     if FEEL_GOOD.search(text or ""):
         return "good"
+    return None
+
+
+# ------------------------------------------------------------------ friendly talk in free time (outside a lesson)
+WORRY = re.compile(
+    r"\b(hit me|hits me|beat me|beats me|beaten|slapped me|kicked me|pushed me|hurt me|hurts me|touched me|touches me|"
+    r"bull(?:y|ies|ied|ying)|someone (?:hurt|hit)|nobody (?:likes|plays with) me|no one (?:likes|plays with) me|"
+    r"(?:they|he|she) (?:hit|beat|hurt|pushed|kicked) me|i'?m scared of)\b|"
+    r"मारा|मारती|मारता|पीटा|डराता|डराती|തല്ലി|അടിച്ചു|ഉപദ്രവ|அடித்தா|அடிச்சா|அடிக்கிறா|ಹೊಡೆದ|ಹೊಡೀತಾ|కొట్టా|కొడతా", re.I)
+WISH = re.compile(
+    r"\b(?:happy|merry)\s+(?:christmas|xmas|new year|diwali|deepavali|onam|eid|pongal|holi|vishu|ugadi|sankranti|"
+    r"easter|navratri|dussehra|raksha bandhan|independence day|children'?s day|teachers'? day|birthday|ramzan|ramadan)\b|"
+    r"\b(?:eid mubarak|season'?s greetings|same to you)\b|"
+    r"(?:क्रिसमस|दिवाली|दीपावली|होली|ईद|नया साल|नए साल|जन्मदिन)\s*(?:की|मुबारक|शुभकामनाएं|शुभकामनाएँ)[^.!?]*|हैप्पी\s+\S+|"
+    r"(?:ക്രിസ്മസ്|ഓണ|വിഷു|ദീപാവലി|പുതുവത്സര|ഈദ്|ജന്മദിന)\s*ആശംസകൾ|ഹാപ്പി\s+\S+|"
+    r"(?:கிறிஸ்துமஸ்|தீபாவளி|பொங்கல்|புத்தாண்டு|பிறந்தநாள்)\s*வாழ்த்துக்கள்|ஹேப்பி\s+\S+|"
+    r"(?:ಕ್ರಿಸ್ಮಸ್|ದೀಪಾವಳಿ|ಯುಗಾದಿ|ಹೊಸ ವರ್ಷ|ಹುಟ್ಟುಹಬ್ಬ)[^.!?]*ಶುಭಾಶಯ\w*|ಹ್ಯಾಪಿ\s+\S+|"
+    r"(?:క్రిస్మస్|దీపావళి|ఉగాది|సంక్రాంతి|నూతన సంవత్సర|పుట్టినరోజు)\s*శుభాకాంక్షలు|హ్యాపీ\s+\S+", re.I)
+MY_BIRTHDAY = re.compile(r"\b(?:it'?s|today is|is) my birthday\b|\bmy birthday (?:is )?today\b|मेरा जन्मदिन|എന്റെ ജന്മദിന|"
+                         r"என் பிறந்தநாள்|ನನ್ನ ಹುಟ್ಟುಹಬ್ಬ|నా పుట్టినరోజు", re.I)
+THANKS = re.compile(r"\b(thank you|thanks|thank u|thankyou|ty)\b|धन्यवाद|शुक्रिया|थैंक|നന്ദി|താങ്ക്|நன்றி|ಧನ್ಯವಾದ|"
+                    r"ధన్యవాదాలు|థ్యాంక్", re.I)
+LOVE = re.compile(r"\b(i love you|love you|i like you|i missed you|miss you|you(?:'re| are) (?:my )?(?:best )?friend|"
+                  r"you(?:'re| are) (?:so |very |really )?(?:nice|cute|sweet|kind|smart|funny|awesome|the best|lovely|good|cool)|"
+                  r"good (?:cat|kitty))\b|"
+                  r"मुझे तुम पसंद|आई लव यू|तुम मेरी दोस्त|ഐ ലവ് യൂ|എനിക്ക് നിന്നെ ഇഷ്ട|நான் உன்னை நேசி|உன்னை பிடிக்கும்|"
+                  r"ನೀನು ನನಗೆ ಇಷ್ಟ|నువ్వంటే ఇష్టం", re.I)
+ASK_HOW = re.compile(r"\b(how are you|how r u|how are u|how do you do|how'?s it going|what'?s up|wassup|are you (?:ok|okay|fine|happy|good)|"
+                     r"how was your day|did you miss me)\b|"
+                     r"तुम कैसी हो|आप कैसी हैं|कैसी हो|സുഖമാണോ|സുഖാണോ|എങ്ങനെയുണ്ട്|நீ எப்படி இருக்க|எப்படி இருக்கீங்க|"
+                     r"ನೀನು ಹೇಗಿದ್ದೀಯ|ಹೇಗಿದ್ದೀಯ|ఎలా ఉన్నావు|బాగున్నావా", re.I)
+# telling Mab Cat about their day, school, friends, family: a feeling and something personal
+PERSONAL = re.compile(r"\b(i|i'?m|i am|my|me|we|today|school|class|teacher|friends?|mom|mum|mummy|amma|dad|daddy|papa|achan|"
+                      r"brother|sister|exam|test|homework|marks?)\b|मैं|मेरा|मेरी|स्कूल|टीचर|ഞാൻ|എന്റെ|സ്കൂൾ|ടീച്ചർ|"
+                      r"நான்|என்|பள்ளி|டீச்சர்|ನಾನು|ನನ್ನ|ಶಾಲೆ|ಟೀಚರ್|నేను|నా|స్కూల్|టీచర్", re.I)
+SCHOOL_BAD = re.compile(r"\b(scolded|shouted at me|punished|failed|low marks|got less marks|lost|nobody|alone|lonely|crying|cried|"
+                        r"miss (?:my )?(?:mom|mum|dad|amma|papa|friend)|fight|fought|didn'?t (?:play|talk) with me|left me out|"
+                        r"teased|laughed at me|don'?t want to go to school|hate school|worried|nervous|afraid)\b|"
+                        r"डांटा|डाँटा|अकेला|अकेली|रोया|रोई|വഴക്ക് പറഞ്ഞ|ഒറ്റയ്ക്ക|കരഞ്ഞു|திட்டினா|தனியா|அழுதேன்|"
+                        r"ಬೈದರು|ಒಂಟಿ|ಅತ್ತೆ|తిట్టారు|ఒంటరి|ఏడ్చాను", re.I)
+SCHOOL_GOOD = re.compile(r"\b(got (?:a )?(?:star|stars|prize|medal|full marks|good marks|100)|won|first prize|new friend|"
+                         r"played|had fun|was fun|enjoyed|went to|we went|i went|got a new|learned|learnt|picnic|trip|holiday|"
+                         r"vacation|party)\b", re.I)
+
+
+def wish_words(text):
+    """The wish as the child said it, tidied: "happy christmas mab cat" -> "Happy Christmas"."""
+    m = WISH.search(text or "")
+    if not m:
+        return ""
+    w = m.group(0).strip(" .!,")
+    if w.isascii():
+        w = re.sub(r"\bxmas\b", "Christmas", w, flags=re.I)
+        return w.lower() if w.lower() == "same to you" else w.title()
+    return w
+
+
+def social(text):
+    """What kind of friendly talk this is, or None: ask_you | wish | birthday | thanks | love | share_good |
+    share_bad. Only for short, personal things said outside a lesson (the orchestrator checks that)."""
+    t = text or ""
+    if not _short(t, 25):
+        return None
+    if MY_BIRTHDAY.search(t):
+        return "birthday"
+    if WISH.search(t):
+        return "wish"
+    if SCHOOL_BAD.search(t) or (feeling(t) == "bad" and PERSONAL.search(t)):
+        return "share_bad"
+    if ASK_HOW.search(t):
+        return "ask_you"
+    if LOVE.search(t):
+        return "love"
+    if THANKS.search(t) and _short(t, 8):
+        return "thanks"
+    if SCHOOL_GOOD.search(t) and PERSONAL.search(t) or (feeling(t) == "good" and PERSONAL.search(t) and _short(t, 12)):
+        return "share_good"
     return None
