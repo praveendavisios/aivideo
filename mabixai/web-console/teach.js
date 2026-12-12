@@ -1,4 +1,14 @@
 (() => {
+
+  /* the camera's reading, live (vision_state from the server: consoles only) */
+  const VISION = { engaged: ['🙂 engaged', 'good'], present: ['🙂 here', 'good'], writing: ['✍️ writing', 'info'],
+    confused: ['🤔 confused', 'warn'], frustrated: ['😣 struggling', 'bad'], distracted: ['👀 distracted', 'warn'], away: ['🚶 away', 'bad'] };
+  function visionPill(m) {
+    const el = document.getElementById('vision'); if (!el) return;
+    if (!m.mode || m.mode === 'off') { el.classList.add('hidden'); return; }
+    const [label, tone] = m.faults && m.faults.length ? ['📷 ' + m.faults.join(', '), 'bad'] : (VISION[m.state] || ['📷 watching', 'info']);
+    el.textContent = 'Camera: ' + label; el.className = 'pill ' + tone;
+  }
   const { $, esc, api } = MC;
   let ws = null, sessionId = null, player = new MC.Player(), mic = null, micSeq = 0, logLines = [], bins = 0;
   let currentQuiz = null, lastTeacher = null, langInfo = {};
@@ -315,6 +325,7 @@
       case 'interrupt_ack': if (m.reason === 'voice') bubble('system', `✋ interrupted (${m.unsaid_sentences} sentence(s) not said yet)`); break;
       case 'speech_resumed': bubble('system', '↩ That was only a noise — Mab Cat goes on where she stopped'); break;
       case 'standby': bubble('system', m.on ? '😴 Resting — say "Hey Mab Cat"' : '👋 Awake'); break;
+      case 'vision_state': visionPill(m); break;
       case 'standby_ignored': break;  // resting: what was heard is not shown or kept
       case 'wake': bubble('system', '👋 "Hey Mab Cat" — awake'); break;
       case 'tts_error': bubble('system', `⚠ voice: ${esc(m.message || m.code || 'speech failed')}`); break;
