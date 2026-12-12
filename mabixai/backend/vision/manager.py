@@ -33,6 +33,8 @@ DISTRACTED_S = float(os.environ.get("MABCAT_DISTRACTED_S", "10"))         # look
 FAR_FACE_W = float(os.environ.get("MABCAT_FAR_FACE_W", "0.08"))           # face narrower than this share of the picture: too far
 FAR_S = float(os.environ.get("MABCAT_FAR_S", "4"))                        # ... for this long
 CLOSER_EVERY_S = float(os.environ.get("MABCAT_CLOSER_EVERY_S", "60"))     # "{name}, please come closer" at most this often
+# MABCAT_VISION_DEBUG=1: one terminal line per reading (no picture, nothing stored), to check the camera at home
+DEBUG = os.environ.get("MABCAT_VISION_DEBUG", "") not in ("", "0", "false", "no")
 STRUGGLE_WINDOW_S = 120
 TICK_S = 1.0
 BLOCKING = {"offline", "sensor_error", "capture_error", "dark", "overexposed", "frozen", "blurry", "vision_down"}
@@ -357,6 +359,13 @@ async def after_labels(cam, labels, now=None):
         else:
             cam.hands_up_since = None
         await cam.apply_mode()
+    if DEBUG:
+        cues = labels.get("cues") or {}
+        box = labels.get("face_box") or []
+        log.info("vision %s mode=%s faces=%s looking=%s writing=%s puzzled=%.2f upset=%.2f face_w=%s wrong_answers=%s -> %s",
+                 cam.robot_id, cam.mode, labels.get("faces"), labels.get("looking"), bool(labels.get("writing")),
+                 float(cues.get("puzzled") or 0), float(cues.get("upset") or 0),
+                 round(box[2], 2) if len(box) > 2 else "-", struggles, after)
     await reactions(cam, before, after, now)
     await distance(cam, labels, now)
     if before != after:
