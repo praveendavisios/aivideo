@@ -183,7 +183,9 @@ def test_parler_voices_and_fallback(monkeypatch):
         assert {k: v[:2] for k, v in out.items()} == {"ml": ("parler", "Anjali"), "hi": ("parler", "Divya"),
                                                       "ta": ("parler", "Kavitha"), "kn": ("parler", "Anu"),
                                                       "te": ("parler", "Lalitha")}
-        assert all(v[2] == 16000 for v in out.values())  # 0.5 s at 44.1 kHz resampled to 16 kHz s16
+        # 0.5 s at 44.1 kHz resampled to 16 kHz s16, then the even pause after every Parler sentence
+        gap = int(16000 * engines.SENTENCE_GAP_MS / 1000) * 2
+        assert all(v[2] == 16000 + gap for v in out.values())
         assert [r["speaker"] for r in FakeParler.requests[-5:]] == ["Anjali", "Divya", "Kavitha", "Anu", "Lalitha"]
     finally:
         srv.shutdown()

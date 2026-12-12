@@ -50,6 +50,11 @@ STYLE = os.environ.get("PARLER_STYLE", (
     "{speaker} speaks in a warm, friendly and expressive voice at a moderate pace, like a kind teacher "
     "talking to a young child. The recording is very clear and close up, with no background noise."))
 GPU_MB = int(os.environ.get("PARLER_GPU_MB", "3500"))   # free GPU memory needed to load and speak
+# Smooth, steady speech: the same seed and a lower temperature for every sentence, so the voice does not change
+# from one sentence to the next; a length limit so the model cannot ramble on (or fill the GPU) on a bad sample.
+SEED = int(os.environ.get("PARLER_SEED", "42"))
+TEMPERATURE = float(os.environ.get("PARLER_TEMPERATURE", "0.7"))
+CHARS_PER_S = float(os.environ.get("PARLER_CHARS_PER_S", "9"))   # slowest expected speech, for the length limit
 CACHE_SIZE = int(os.environ.get("PARLER_CACHE", "256"))  # repeated phrases ("Correct!") are served from memory
 
 state = {"model": None, "error": None, "device": None}
@@ -89,12 +94,38 @@ def load():
         desc_name = getattr(model.config.text_encoder, "_name_or_path", None) or MODEL_ID
         desc_tok = AutoTokenizer.from_pretrained(desc_name)
         state.update(model=model, prompt_tok=prompt_tok, desc_tok=desc_tok, device=device,
-                     rate=model.config.sampling_rate)
+                     rate=model.config.sampling_rate,
+                     frame_rate=getattr(getattr(model.config, "audio_encoder", None), "frame_rate", None) or 86)
         synth("Hello.", "en", None, None)  # warm-up
         log.info("Indic Parler-TTS ready on %s in %.0f s", device, time.time() - t0)
     except Exception as exc:  # reported by /health; the main server then uses its fallback voice
         log.exception("could not load %s", MODEL_ID)
         state["error"] = f"{type(exc).__name__}: {exc}"
+
+
+def trim(audio, rate, floor_db=-42.0, keep_ms=40):
+    """Cut the silence before and after the speech (each sentence then joins the next one evenly: the main server
+    adds the same short pause after every sentence)."""
+    if audio.size == 0:
+        return audio
+    peak = float(np.max(np.abs(audio))) or 1.0
+    win = max(1, int(rate * 0.01))
+    n = audio.size // win
+    if n < 3:
+        return audio
+    level = np.sqrt(np.mean(audio[:n * win].reshape(n, win) ** 2, axis=1)) / peak
+    loud = np.nonzero(level > 10 ** (floor_db / 20))[0]
+    if loud.size == 0:
+        return audio
+    keep = int(rate * keep_ms / 1000)
+    a, b = max(0, loud[0] * win - keep), min(audio.size, (loud[-1] + 1) * win + keep)
+    out = audio[a:b].copy()
+    fade = min(int(rate * 0.008), out.size // 2)  # no click at the cut
+    if fade:
+        ramp = np.linspace(0.0, 1.0, fade, dtype=out.dtype)
+        out[:fade] *= ramp
+        out[-fade:] *= ramp[::-1]
+    return out
 
 
 def synth(text, language, speaker, style):
@@ -108,10 +139,14 @@ def synth(text, language, speaker, style):
         return cache[key]
     d = state["desc_tok"](description, return_tensors="pt").to(state["device"])
     p = state["prompt_tok"](text, return_tensors="pt").to(state["device"])
+    rate = state.get("frame_rate") or 86  # audio codes per second
+    max_new = int(rate * (2.0 + len(text) / CHARS_PER_S)) + 16
     with gpu_lock, torch.inference_mode():
+        torch.manual_seed(SEED)
         out = state["model"].generate(input_ids=d.input_ids, attention_mask=d.attention_mask,
-                                      prompt_input_ids=p.input_ids, prompt_attention_mask=p.attention_mask)
-    audio = out.to(torch.float32).cpu().numpy().squeeze()
+                                      prompt_input_ids=p.input_ids, prompt_attention_mask=p.attention_mask,
+                                      do_sample=True, temperature=TEMPERATURE, max_new_tokens=max_new)
+    audio = trim(out.to(torch.float32).cpu().numpy().squeeze(), state["rate"])
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -165,5 +200,13 @@ def tts(req: TTSRequest, x_token: str | None = Header(None)):
     if lang not in SPEAKERS:
         raise HTTPException(422, f"language {lang!r} not configured")
     t0 = time.time()
-    wav = synth(req.text.strip(), lang, req.speaker, req.style)
+    try:
+        wav = synth(req.text.strip(), lang, req.speaker, req.style)
+    except RuntimeError as exc:  # CUDA out of memory: free what it held and let the main server use its fallback
+        if "out of memory" not in str(exc).lower():
+            raise
+        import torch
+        torch.cuda.empty_cache()
+        log.warning("GPU out of memory for a %d-character sentence: answered 503", len(req.text))
+        raise HTTPException(503, "GPU busy (out of memory): try again") from exc
     return Response(wav, media_type="audio/wav", headers={"X-Synthesis-Ms": str(round((time.time() - t0) * 1000))})

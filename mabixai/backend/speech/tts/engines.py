@@ -50,6 +50,9 @@ def sentences(text, max_len=220):
 
 
 FIRST_CLAUSE_MIN = int(os.environ.get("MABCAT_TTS_FIRST_CLAUSE", "70"))  # 0: off
+INDIC_SMOOTH = set(os.environ.get("MABCAT_TTS_SMOOTH_LANGS", "ml,hi,ta,kn,te").split(","))
+INDIC_MAX_LEN = int(os.environ.get("MABCAT_TTS_INDIC_MAX_LEN", "160"))
+SENTENCE_GAP_MS = int(os.environ.get("MABCAT_TTS_GAP_MS", "160"))  # the same short pause after every Parler sentence
 CLAUSE_RE = re.compile(r"[,;:]\s+|\s+[-–]\s+|،\s*")
 
 
@@ -278,6 +281,8 @@ def synth(sentence, lang, prefer=None, out_rate=16000, speed=1.0):
     if out_rate and sr != out_rate:
         x = pp.resample(x, sr, out_rate)
         sr = out_rate
+    if e.name == "parler" and SENTENCE_GAP_MS > 0:  # the service trims its silences: one even pause per sentence
+        x = np.concatenate([np.asarray(x, dtype=np.float32), np.zeros(int(sr * SENTENCE_GAP_MS / 1000), np.float32)])
     return {"pcm": pp.float_to_pcm16(x), "sample_rate": sr, "engine": e.name, "voice": v, "text": sentence,
             "language": b, "approximate": (e.name, b) in languages.APPROXIMATE}
 
@@ -285,5 +290,9 @@ def synth(sentence, lang, prefer=None, out_rate=16000, speed=1.0):
 def synthesize_stream(text, lang="en", prefer=None, out_rate=16000, speed=1.0):
     """Yield dicts {pcm: bytes (s16le @ out_rate), sample_rate, engine, voice, text, language} per sentence.
     speed: slower for a child who needs it (accessibility); Kokoro and espeak follow it, the Indic service not yet."""
-    for s in first_clause(sentences(text)):
+    indic = languages.base(lang) in INDIC_SMOOTH
+    # Indic voices (Parler): whole sentences, shorter pieces only when very long, and no early clause split. A
+    # sentence cut at a comma loses its tune and sounds choppy; Parler also speaks short inputs more steadily.
+    parts = sentences(text, max_len=INDIC_MAX_LEN) if indic else first_clause(sentences(text))
+    for s in parts:
         yield synth(s, sentence_language(s, lang), prefer, out_rate, speed)
