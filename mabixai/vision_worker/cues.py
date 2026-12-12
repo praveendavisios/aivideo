@@ -88,9 +88,60 @@ def hands_summary(hands, chin_y=None):
     return len(hands or []), up, low
 
 
+# ------------------------------------------------------------------ fingers and gestures
+# hand landmarks (MediaPipe Hand Landmarker, 21 points): 0 wrist; thumb 1-4; index 5-8; middle 9-12; ring 13-16;
+# pinky 17-20 (for each finger: knuckle, middle joint, top joint, tip)
+FINGERS = ((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20))  # knuckle, middle joint, tip
+
+
+def _d(a, b):
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+
+
+def hand_shape(h):
+    """One hand [(x, y), ... 21] in square units (x already multiplied by width / height) ->
+    {"fingers": 0-5, "gesture": "thumbs_up" | "thumbs_down" | "open" | "fist" | "point" | None, "wrist": [x, y]}.
+    A finger is up when its tip is clearly farther from the wrist than its middle joint; the thumb when its tip
+    is well away from the index knuckle."""
+    try:
+        wrist = h[WRIST]
+        palm = _d(wrist, h[9])
+    except (IndexError, TypeError):
+        return None
+    if palm < 1e-4:
+        return None
+    up = [_d(wrist, h[tip]) > 1.12 * _d(wrist, h[mid]) and _d(wrist, h[tip]) > 0.95 * palm for _, mid, tip in FINGERS]
+    thumb = _d(h[4], h[5]) > 0.62 * palm and _d(h[4], h[17]) > 1.05 * _d(h[2], h[17])
+    n = sum(up) + int(thumb)
+    gesture = None
+    if thumb and not any(up):
+        dy = h[4][1] - h[2][1]
+        if dy < -0.45 * palm:
+            gesture = "thumbs_up"
+        elif dy > 0.45 * palm:
+            gesture = "thumbs_down"
+    elif all(up):
+        gesture = "open"
+    elif not any(up) and not thumb:
+        gesture = "fist"
+    elif up == [True, False, False, False]:
+        gesture = "point"
+    return {"fingers": n, "gesture": gesture, "wrist": [round(wrist[0], 3), round(wrist[1], 3)]}
+
+
+def hands_detail(hands):
+    """Every hand's shape, and the fingers held up altogether (two hands: up to 10)."""
+    shapes = [x for x in (hand_shape(h) for h in hands or []) if x]
+    gesture = next((x["gesture"] for x in shapes if x["gesture"] in ("thumbs_up", "thumbs_down")), None) or \
+        (shapes[0]["gesture"] if len(shapes) == 1 else None)
+    return {"fingers": sum(x["fingers"] for x in shapes) if shapes else None, "gesture": gesture,
+            "hand_shapes": shapes}
+
+
 def labels(faces, blendshapes, hands, mode):
     """The answer of /analyze. faces: list of landmark lists (largest first); blendshapes: dict for the largest
-    face; hands: list of landmark lists. Only what the mode needs is computed and returned."""
+    face; hands: list of landmark lists (x in units of the picture's height). Only what the mode needs is computed
+    and returned; hands (fingers, gestures) in every mode but test."""
     affect = "affect" in mode
     sign = "sign" in mode
     out = {"faces": len(faces or [])}
@@ -100,10 +151,11 @@ def labels(faces, blendshapes, hands, mode):
     if affect and main is not None:
         out["looking"] = head_direction(main)
         out["cues"] = expression_cues(blendshapes or {})
-    if affect or sign:
+    if "test" not in mode:  # hands in every mode: fingers for answers, gestures, a raised hand
         chin = main[CHIN][1] if main is not None and len(main) > CHIN else None
         n, up, low = hands_summary(hands, chin)
         out.update({"hands": n, "hands_up": up})
+        out.update(hands_detail(hands))
         if affect:
             out["writing"] = bool(out.get("looking") == "down" and low)
     return out

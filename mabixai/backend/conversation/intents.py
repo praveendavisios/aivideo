@@ -13,7 +13,7 @@ from .language import requested_language
 INTENTS = ("greeting", "start_learning", "select_subject", "select_lesson", "ask_question", "request_explanation",
            "request_hint", "repeat_explanation", "next_step", "previous_step", "pause_learning", "resume_learning",
            "change_language", "stop_learning", "end_session", "start_worksheet", "play_game", "yes", "no", "statement",
-           "friendly", "worry")
+           "friendly", "worry", "camera_game", "notebook", "show_tell")
 
 WAKE = re.compile(r"\b(?:hey|hi|hello|ok|okay)?[\s,]*m[ae]b+[\s-]*(?:c|k)at+\b|mabcat|\bmab\s*kat\b"
                   r"|മാബ്\s*ക്യാറ്റ്|മാബ്\s*കാറ്റ്|मैब\s*कैट|माब\s*कैट|மேப்\s*கேட்|மாப்\s*கேட்|ಮ್ಯಾಬ್\s*ಕ್ಯಾಟ್|ಮಾಬ್\s*ಕ್ಯಾಟ್"
@@ -165,6 +165,13 @@ def classify(text, *, in_lesson=False, phase=None, offer=False, paused=False):
             return {"intent": "yes"}
     if BYE.search(t) and _short(t, 8):
         return {"intent": "end_session"}
+    if NOTEBOOK.search(t) and _short(t, 10):  # "check my notebook": one photo of the page, read and dropped
+        return {"intent": "notebook"}
+    game = camera_game(t)
+    if game and phase != "awaiting_answer":
+        return {"intent": "camera_game", "kind": game}
+    if SHOW_TELL.search(t) and _short(t, 7) and phase != "awaiting_answer":
+        return {"intent": "show_tell"}  # "what is this?" with something held up (only with the camera)
     if (not in_lesson or phase == "teaching") and not question and _short(t, 10) and wants_worksheet(t):
         return {"intent": "start_worksheet"}
     if not in_lesson and wants_play(t) and not subject_of(t):
@@ -309,3 +316,24 @@ def social(text):
     if SCHOOL_GOOD.search(t) and PERSONAL.search(t) or (feeling(t) == "good" and PERSONAL.search(t) and _short(t, 12)):
         return "share_good"
     return None
+
+
+# ------------------------------------------------------------------ the camera (with the parent's consent)
+NOTEBOOK = re.compile(r"\b(check|see|look at|read|mark)\b.{0,16}\b(my\s+)?(note\s*book|copy|exercise book|page|work|homework|"
+                      r"writing)\b|നോട്ട്\s*ബുക്ക്|നോട്ട്\s*ബുക്|ബുക്ക്\s*നോക്ക|എഴുതിയത്\s*നോക്ക|नोटबुक|कॉपी\s*(देख|चेक)"
+                      r"|मेरा\s*काम\s*देख|நோட்டு\s*புத்தக|நோட்டைப்\s*பார்|ನೋಟ್\s*ಬುಕ್|ನೋಟ್\s*ಪುಸ್ತಕ|నోట్\s*బుక్|నోట్\s*పుస్తక", re.I)
+SHOW_TELL = re.compile(r"\bwhat('?s|\s+is)\s+this\b|\bwhat\s+is\s+it\b|\bguess\s+what\s+(this|i\s+(have|got))\b"
+                       r"|\blook\s+what\s+i\s+(have|got)\b|\bshow\s+(and|&|n)\s+tell\b|\bcan\s+you\s+see\s+(this|what)\b"
+                       r"|ഇത്\s*എന്താ|ഇതെന്താ|यह\s*क्या\s*है|ये\s*क्या\s*है|இது\s*என்ன|ಇದು\s*ಏನು|ಇದೇನು|ఇది\s*ఏమిటి|ఇదేంటి", re.I)
+GAME_WORD = re.compile(r"\b(play|game|games|find|count|show)\b|കളി|खेल|விளையா|ಆಟ|ఆట", re.I)
+GAME_KIND = (("colour", re.compile(r"\bcolou?rs?\b|നിറ|रंग|நிற|ಬಣ್ಣ|రంగు", re.I)),
+             ("shape", re.compile(r"\bshapes?\b|ആകൃതി|आकार|आकृति|வடிவ|ಆಕಾರ|ఆకార", re.I)),
+             ("fingers", re.compile(r"\bfingers?\b|വിരൽ|उंगली|उँगली|उंगलियों|விரல்|ಬೆರಳ|వేలు|వేళ్ళ", re.I)))
+
+
+def camera_game(text):
+    """ "Let's play a colour game", "shape game", "finger counting": "colour" | "shape" | "fingers" | None."""
+    t = text or ""
+    if not _short(t, 10) or not GAME_WORD.search(t):
+        return None
+    return next((k for k, rx in GAME_KIND if rx.search(t)), None)

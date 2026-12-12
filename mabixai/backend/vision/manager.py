@@ -6,8 +6,10 @@ Frame sources (any of them; the first that gives pictures is used):
   * development only: MABCAT_CAMERA_PULL="robot_id=http://192.168.5.1/capture" (or just the URL, for every
     robot): the server fetches a picture each second from a camera on the home network (HiWonder factory firmware)
 
-Modes (sent to the camera as camera_mode): off, presence (1 fps: is the child there), affect (1 fps: attention and
-expression cues), sign (12 fps: hands, and an expression reading every 12th frame), test (self-test).
+Modes (sent to the camera as camera_mode): off, presence (3 fps: is the child there, fingers and gestures), affect
+(3 fps: + attention and expression cues, read once a second), sign (12 fps: hands, and an expression reading every
+12th frame), test (self-test). During a colour or shape game the worker is also asked for colours and shapes
+("+game"). Fingers, gestures, sitting too close and the games: interact.py.
 The mode follows the parent's consents; nothing is looked at outside a lesson.
 
 Teaching never waits for anything here. Every call from the teaching socket is wrapped so an error in the camera
@@ -19,13 +21,17 @@ import os
 import time
 
 from . import client as vclient
+from . import interact as vinteract
 from . import health as vhealth
 from . import quality
 from . import state as vstate
 
 log = logging.getLogger("mabcat.vision")
 
-FPS = {"off": 0, "presence": 1, "affect": 1, "sign": 12, "test": 5}
+FPS = {"off": 0, "presence": 3, "affect": 3, "sign": 12, "test": 5}  # 3 fps: a wave or held-up fingers are seen
+STATE_EVERY_S = 0.9     # the learning state is read about once a second whatever the frame rate
+CONTEXT_S = 0.7         # what the lesson is waiting for, asked again after this long
+DARK_EVERY_S = 180      # "It is a bit dark..." at most this often
 SIGN_HOLD_S = 20.0      # back from sign mode this long after the hands go down
 HANDS_UP_S = 1.0        # hands raised this long switch to sign mode
 NUDGE_EVERY_S = float(os.environ.get("MABCAT_NUDGE_EVERY_S", "60"))       # "{name}, please concentrate" at most this often
@@ -39,13 +45,33 @@ STRUGGLE_WINDOW_S = 120
 TICK_S = 1.0
 BLOCKING = {"offline", "sensor_error", "capture_error", "dark", "overexposed", "frozen", "blurry", "vision_down"}
 
-_reactor = None  # async fn(robot_id, event, data): "say" {"key"}, "status" {...}; set by api/camera.py
+_reactor = None  # async fn(robot_id, event, data): "say" {"key", ...}, "status" {...}, "answer" / "child" {"text", "input"}
+_context = None  # async fn(robot_id) -> what the lesson waits for (interact.Interact.update); set by api/camera.py
 cameras = {}
 
 
 def set_reactor(fn):
     global _reactor
     _reactor = fn
+
+
+def set_context(fn):
+    global _context
+    _context = fn
+
+
+async def context(cam, now):
+    t, ctx = cam.ctx_cache
+    if _context is None:
+        return {}
+    if now - t > CONTEXT_S or ctx is None:
+        try:
+            ctx = await _context(cam.robot_id) or {}
+        except Exception:  # noqa: BLE001
+            log.exception("camera context")
+            ctx = {}
+        cam.ctx_cache = (now, ctx)
+    return ctx
 
 
 async def _react(robot_id, event, data):
@@ -100,6 +126,11 @@ class Camera:
         self.dropped = 0
         self.analysed = 0
         self.last_labels = None
+        self.interact = vinteract.Interact()
+        self.ctx_cache = (-1e9, None)
+        self.state_at = -1e9
+        self.last_dark = -1e9
+        self.snaps = []               # futures waiting for the next picture (notebook, show and tell): never kept
 
     # ---- mode -----------------------------------------------------------------------------------------------
     def desired_mode(self, now=None):
@@ -224,6 +255,7 @@ async def session_started(robot_id, session_id, student_id):
     cam.paired = bool(info.get("paired") or cam.pull or cam.conn is not None)
     cam.told, cam.away, cam.last_nudge, cam.sign_until = set(), False, -1e9, 0.0
     cam.far_since, cam.last_closer = None, -1e9
+    cam.interact, cam.ctx_cache, cam.state_at = vinteract.Interact(), (-1e9, None), -1e9
     cam.health.faults.clear()
     await cam.apply_mode()
     cam.health.expecting(cam.mode != "off")
@@ -238,6 +270,7 @@ async def session_ended(robot_id):
         return
     sid = cam.session_id
     cam.session_id = None
+    cam.interact.stop_game()
     cam.health.expecting(False)
     await cam.apply_mode()
     if cam.task is not None:
@@ -248,14 +281,21 @@ async def session_ended(robot_id):
 
 
 async def _loop(cam):
+    last = -1e9
     while cam.session_id:
+        now = time.monotonic()
         try:
-            await tick(cam)
+            if now - last >= TICK_S - 0.05:
+                last = now
+                await tick(cam)
+            elif cam.pull and cam.conn is None and cam.mode != "off":
+                await pull_once(cam)  # more pictures between the health checks (FPS)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             log.exception("camera loop")
-        await asyncio.sleep(TICK_S)
+        fps = FPS.get(cam.mode, 1) if cam.pull and cam.conn is None else 1
+        await asyncio.sleep(max(0.05, 1.0 / max(1, min(fps, 4)) - (time.monotonic() - now)))
 
 
 def _grab(url):
@@ -268,16 +308,7 @@ def _grab(url):
 async def tick(cam):
     """Once a second during a lesson: fetch a picture (pull source), work out the faults, react to them."""
     if cam.pull and cam.mode not in ("off",) and cam.conn is None:
-        try:
-            jpeg = await asyncio.to_thread(_grab, cam.pull)
-            if not cam.health.connected:
-                cam.health.hello({"board": "pull", "firmware": "http"})
-            cam.pull_fails = 0
-            await on_frame(cam.robot_id, jpeg)
-        except Exception:  # noqa: BLE001
-            cam.pull_fails += 1
-            if cam.pull_fails >= 3:
-                cam.health.disconnected()
+        await pull_once(cam)
     await cam.apply_mode()
     cam.health.expecting(cam.mode != "off")
     worker_down = vclient.get().down and cam.mode in ("affect", "sign", "presence")
@@ -288,10 +319,26 @@ async def tick(cam):
         await _react(cam.robot_id, "status", cam.report())
 
 
+async def pull_once(cam):
+    try:
+        jpeg = await asyncio.to_thread(_grab, cam.pull)
+        if not cam.health.connected:
+            cam.health.hello({"board": "pull", "firmware": "http"})
+        cam.pull_fails = 0
+        await on_frame(cam.robot_id, jpeg)
+    except Exception:  # noqa: BLE001
+        cam.pull_fails += 1
+        if cam.pull_fails >= 3:
+            cam.health.disconnected()
+
+
 async def fault_started(cam, code):
     log.warning("camera %s fault: %s", cam.robot_id, code)
     if cam.owner_id:
         await _db(_notify_fault, cam.owner_id, cam.robot_id, code)
+    if code == "dark" and cam.session_id and time.monotonic() - cam.last_dark >= DARK_EVERY_S:
+        cam.last_dark = time.monotonic()  # "It is a bit dark. Can you switch on the light, please?"
+        await _react(cam.robot_id, "say", {"key": "too_dark"})
     if code not in BLOCKING or not cam.session_id:
         return
     vstate.stale(cam.session_id)  # the teacher stops using camera readings now: answers only
@@ -310,6 +357,8 @@ async def on_frame(robot_id, jpeg):
     if cam.mode == "off" and not cam.testing:
         cam.dropped += 1
         return "off"  # nothing is looked at outside a lesson or without consent
+    for f in [f for f in cam.snaps if not f.done()]:  # one picture for the notebook or show and tell
+        f.get_loop().call_soon_threadsafe(lambda f=f: f.done() or f.set_result(jpeg))
     q = await asyncio.to_thread(quality.measure, jpeg)
     cam.health.frame(q)
     for w in list(cam.waiters):  # a self-test waiting for pictures (it may run on another event loop)
@@ -326,6 +375,8 @@ async def on_frame(robot_id, jpeg):
     wmode = cam.mode
     if cam.mode == "sign" and cam.consents.get("affect") and cam.frame_n % 12 == 0:
         wmode = "sign+affect"
+    if cam.interact.game and cam.interact.game["kind"] in ("colour", "shape"):
+        wmode += "+game"  # colours and shapes in the middle of the picture
     cam.busy = True
     try:
         labels = await asyncio.to_thread(vclient.get().analyze, jpeg, wmode)
@@ -349,7 +400,11 @@ async def after_labels(cam, labels, now=None):
             cam.struggle_cache = (now, n)
         struggles = n
     before = vstate.current(cam.session_id, now)
-    after = vstate.update(cam.session_id, labels, struggles, affect=bool(cam.consents.get("affect")), now=now)
+    if now - cam.state_at >= STATE_EVERY_S or before is None:
+        cam.state_at = now
+        after = vstate.update(cam.session_id, labels, struggles, affect=bool(cam.consents.get("affect")), now=now)
+    else:
+        after = before
     # hands raised for a second: sign mode (with consent), back 20 s after the hands go down
     if cam.consents.get("sign"):
         if labels.get("hands_up") or (cam.mode == "sign" and (labels.get("hands") or 0) > 0):
@@ -365,11 +420,65 @@ async def after_labels(cam, labels, now=None):
         log.info("vision %s mode=%s faces=%s looking=%s writing=%s puzzled=%.2f upset=%.2f face_w=%s wrong_answers=%s -> %s",
                  cam.robot_id, cam.mode, labels.get("faces"), labels.get("looking"), bool(labels.get("writing")),
                  float(cues.get("puzzled") or 0), float(cues.get("upset") or 0),
-                 round(box[2], 2) if len(box) > 2 else "-", struggles, after)
+                 round(box[2] - box[0], 2) if len(box) > 3 else "-", struggles, after)
     await reactions(cam, before, after, now)
     await distance(cam, labels, now)
+    await interactions(cam, labels, now)
     if before != after:
         await _react(cam.robot_id, "status", cam.report())
+
+
+async def interactions(cam, labels, now):
+    """Fingers as answers, thumbs, a raised hand, a wave, sitting too close, the games (interact.py)."""
+    ctx = await context(cam, now)
+    for kind, a, b in cam.interact.update(labels, ctx, now, sign_mode=cam.mode == "sign"):
+        if kind == "say":
+            await _react(cam.robot_id, "say", {"key": a, **b})
+        else:  # "answer" (a question's answer) / "child" (yes, no, bye): as if the child had said it
+            cam.ctx_cache = (-1e9, None)
+            await _react(cam.robot_id, kind, {"text": a, "input": b})
+
+
+async def start_game(robot_id, kind):
+    cam = cameras.get(robot_id)
+    if not cam or cam.mode == "off":
+        return None
+    return cam.interact.start_game(kind, time.monotonic())
+
+
+def stop_game(robot_id):
+    cam = cameras.get(robot_id)
+    return cam.interact.stop_game() if cam else None
+
+
+def can_see(robot_id):
+    """A lesson with the camera consent, and pictures coming in."""
+    cam = cameras.get(robot_id)
+    return bool(cam and cam.mode not in ("off", "test") and (cam.conn is not None or cam.pull))
+
+
+async def snapshot(robot_id, timeout=4.0, wide=False):
+    """One picture, for the notebook or show and tell (the child asked). Returned to the caller only: not stored."""
+    cam = cameras.get(robot_id)
+    if not cam or cam.mode == "off":
+        return None
+    if cam.pull and cam.conn is None:
+        try:
+            return await asyncio.to_thread(_grab, cam.pull)
+        except Exception:  # noqa: BLE001
+            return None
+    fut = asyncio.get_running_loop().create_future()
+    cam.snaps.append(fut)
+    try:
+        if wide:  # writing needs more pixels than a face: one bigger picture, then back
+            await cam.conn.send({"type": "camera_mode", "mode": cam.mode, "fps": FPS[cam.mode], "max_width": 640})
+        return await asyncio.wait_for(fut, timeout)
+    except asyncio.TimeoutError:
+        return None
+    finally:
+        cam.snaps.remove(fut)
+        if wide:
+            await cam.send_mode()
 
 
 async def _closer(cam, now):

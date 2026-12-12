@@ -98,7 +98,8 @@ def test_every_language_has_every_phrase_and_variants_rotate():
         for k, v in table.items():
             for x in (v if isinstance(v, list) else [v]):
                 x.format(name="A", title="T", last="L", next="N", subject="S", list="L", a="a", b="b", q="Q",
-                         answer="X", start="S", n=3, letter="c", x="X", right=1, total=2, seq="1, 2", c=3, t=10, p=13, u=2, g=4, s="S", term="T", line="L", w="W", clue="C", wish="Happy Holi")
+                         answer="X", start="S", n=3, letter="c", x="X", right=1, total=2, seq="1, 2", c=3, t=10, p=13, u=2, g=4, s="S", term="T", line="L", w="W", clue="C", wish="Happy Holi",
+                             thing="ball", target="red", score=3)
     mem = {}
     said = [phrases.pick("en", "praise", mem, name="Asha") for _ in range(12)]
     assert all(a != b for a, b in zip(said, said[1:]))  # never the same praise twice in a row

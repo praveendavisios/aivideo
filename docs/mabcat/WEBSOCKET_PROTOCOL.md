@@ -590,7 +590,7 @@ Server → camera:
 | type | fields |
 |---|---|
 | `connected` | `robot_id`, `protocol`, `max_frame_bytes` (300 000) |
-| `camera_mode` | `mode` off \| presence \| affect \| sign \| test, `fps` (0, 1, 1, 12, 5), `max_width` (320, 640 in test) |
+| `camera_mode` | `mode` off \| presence \| affect \| sign \| test, `fps` (0, 3, 3, 12, 5), `max_width` (320; 640 in test, and for one notebook picture) |
 | `heartbeat_ack` | |
 | `error` | `code` bad_frame \| frame_too_large \| auth_failed … |
 

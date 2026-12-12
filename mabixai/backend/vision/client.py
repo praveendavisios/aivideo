@@ -81,6 +81,22 @@ class VisionClient:
         self.last_error = ""
         return out if isinstance(out, dict) else None
 
+    def objects(self, jpeg: bytes):
+        """Show and tell: [{"name", "score", "source"}] for one photo, or None. Slower than a frame (two models):
+        up to 4 s, and it does not count against the breaker (a slow first load is not a dead worker)."""
+        if self.down:
+            return None
+        headers = {"Content-Type": "image/jpeg"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            r = requests.post(f"{self.url}/objects", data=jpeg, headers=headers, timeout=max(4.0, self.timeout))
+            r.raise_for_status()
+            return (r.json() or {}).get("objects") or []
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = f"{exc.__class__.__name__}: {exc}"[:200]
+            return None
+
     def health(self):
         try:
             r = requests.get(f"{self.url}/health", timeout=self.timeout,

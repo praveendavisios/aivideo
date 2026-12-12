@@ -611,6 +611,7 @@ async def _start_lesson(conn, node_id=None, course=False):
         conn.board = None
         await conn.send({"type": "board_close", "reason": "lesson"})
     await _stop_speaking(conn)
+    camera.manager.stop_game(conn.device_id)
     out = await asyncio.to_thread(_run_teacher, conn.session_id, "start_lesson", node_id, course)
     await deliver(conn, out, getattr(conn, "language", "en"))
     return out
@@ -628,6 +629,8 @@ async def _student_said(conn, text, input_kind="text", language=None, meta=None,
     """Words from the child, typed or transcribed: the wake phrase, the conversation language, the math board,
     then the conversation orchestrator (which hands lessons, answers and questions to the AI teacher)."""
     meta = meta or {"input": input_kind}
+    if await camera.game_words(conn, text):  # "stop" during a colour, shape or finger game
+        return
     woke, rest = conv_intents.strip_wake(text)
     if woke:
         if not rest.strip():
@@ -644,13 +647,16 @@ async def _student_said(conn, text, input_kind="text", language=None, meta=None,
         if await _board_text(conn, text, input_kind, language, allow_start=False):
             return
     out = await asyncio.to_thread(_run_teacher, conn.session_id, "conv.handle", text[:2000], language, meta,
-                                  {"board": conn.board is not None, "features": sorted(conn.features)})
+                                  {"board": conn.board is not None, "features": sorted(conn.features),
+                                   "camera": camera.manager.can_see(conn.device_id)})
     actions = [m for m in out if m.get("type") == "_do"]
     await _board_from_teacher(conn, out)
     await deliver(conn, out, conn.language)
     for a in actions:
         if a["action"] == "math_practice":
             await _board_start(conn, language=conn.language)
+        elif a["action"] == "camera":  # a camera game, the notebook, show and tell: in the background
+            asyncio.create_task(camera.camera_action(conn, a))
         elif a["action"] == "end_session":
             spoken = " ".join(m.get("text", "") for m in out if m.get("type") == "teacher_response")
             conn.end_task = asyncio.create_task(_end_session_later(conn, spoken))

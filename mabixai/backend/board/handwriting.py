@@ -172,3 +172,116 @@ def mirrored(reading, expected):
         return []
     return [int(c) for d, c in zip(reading["digits"], expected)
             if int(c) not in SYMMETRIC and d["probs"][int(c)] < 0.3 and d["mirrored_probs"][int(c)] >= 0.8]
+
+
+# ------------------------------------------------------------------ a photo of a notebook (the camera)
+def _box_mean(img, r):
+    """Mean over a (2r+1) square around each pixel (integral image), edges clamped."""
+    p = np.pad(img, r + 1, mode="edge").astype(np.float64)
+    c = p.cumsum(0).cumsum(1)
+    k = 2 * r + 1
+    s = c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]
+    return (s / (k * k))[: img.shape[0], : img.shape[1]]
+
+
+def _label(mask):
+    """Connected regions (8-neighbour) -> label image and count; scipy when installed."""
+    try:
+        from scipy import ndimage
+        lab, n = ndimage.label(mask, structure=np.ones((3, 3)))
+        return lab, n
+    except ImportError:
+        lab = np.zeros(mask.shape, dtype=np.int32)
+        n = 0
+        for y0, x0 in zip(*np.nonzero(mask)):
+            if lab[y0, x0]:
+                continue
+            n += 1
+            stack = [(y0, x0)]
+            lab[y0, x0] = n
+            while stack:
+                y, x = stack.pop()
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        ny, nx = y + dy, x + dx
+                        if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not lab[ny, nx]:
+                            lab[ny, nx] = n
+                            stack.append((ny, nx))
+        return lab, n
+
+
+def _mnist(crop, size=28, box=20):
+    """A digit's ink (bool array) -> 28 x 28 MNIST-style: fitted into 20 x 20, centred by its centre of mass."""
+    h, w = crop.shape
+    scale = box / max(h, w)
+    nh, nw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+    ys = (np.arange(nh * 4) / (nh * 4) * h).astype(int)
+    xs = (np.arange(nw * 4) / (nw * 4) * w).astype(int)
+    big = crop[ys][:, xs].astype(np.float32)
+    small = big.reshape(nh, 4, nw, 4).mean(axis=(1, 3))
+    out = np.zeros((size, size), dtype=np.float32)
+    oy, ox = (size - nh) // 2, (size - nw) // 2
+    out[oy:oy + nh, ox:ox + nw] = small
+    m = out.sum()
+    if m > 0:
+        cy, cx = (np.indices(out.shape) * out).reshape(2, -1).sum(axis=1) / m
+        dy, dx = int(round(size / 2 - cy)), int(round(size / 2 - cx))
+        out = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
+    return np.clip(out * 1.6, 0, 1)
+
+
+def read_image(rgb, max_digits=3):
+    """A number written in dark pen or pencil on light paper, held up to the camera -> the same answer as
+    read_number. Only the middle of the picture is read; the biggest writing on one line counts."""
+    img = np.asarray(rgb, dtype=np.float32)
+    gray = img.mean(axis=2) if img.ndim == 3 else img
+    h, w = gray.shape
+    gray = gray[int(h * 0.12):int(h * 0.92), int(w * 0.12):int(w * 0.88)]
+    step = max(1, gray.shape[1] // 240)
+    gray = gray[::step, ::step]
+    if gray.size == 0 or gray.std() < 4:
+        return {"text": None, "value": None, "confidence": 0.0, "digits": []}
+    bg = _box_mean(gray, max(4, gray.shape[1] // 24))
+    ink = (gray < bg * 0.72) & (gray < np.percentile(gray, 60))
+    lab, n = _label(ink)
+    if not n:
+        return {"text": None, "value": None, "confidence": 0.0, "digits": []}
+    boxes = []
+    for i in range(1, n + 1):
+        ys, xs = np.nonzero(lab == i)
+        if len(ys) < 12:
+            continue
+        y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+        if y1 - y0 < 0.08 * gray.shape[0]:
+            continue  # specks, dots, the paper's lines seen edge-on
+        if (x1 - x0) > 0.6 * gray.shape[1] or (y1 - y0) > 0.9 * gray.shape[0]:
+            continue  # a ruled line, the page's edge or a shadow
+        boxes.append([x0, y0, x1, y1, i])
+    if not boxes:
+        return {"text": None, "value": None, "confidence": 0.0, "digits": []}
+    tallest = max(boxes, key=lambda b: b[3] - b[1])
+    mid, th = (tallest[1] + tallest[3]) / 2, tallest[3] - tallest[1]
+    line = [b for b in boxes if abs((b[1] + b[3]) / 2 - mid) < 0.6 * th and (b[3] - b[1]) > 0.35 * th]
+    line.sort(key=lambda b: b[0])
+    groups = []  # pieces that overlap left-right are one digit (a 4 or 5 in two strokes)
+    for b in line:
+        if groups and b[0] <= groups[-1][2] - 0.3 * (b[2] - b[0]):
+            g = groups[-1]
+            groups[-1] = [min(g[0], b[0]), min(g[1], b[1]), max(g[2], b[2]), max(g[3], b[3]), g[4] + [b[4]]]
+        else:
+            groups.append([b[0], b[1], b[2], b[3], [b[4]]])
+    if len(groups) > max_digits:
+        return {"text": None, "value": None, "confidence": 0.0, "digits": [], "too_many": len(groups)}
+    imgs = []
+    for x0, y0, x1, y1, ids in groups:
+        crop = np.isin(lab[y0:y1 + 1, x0:x1 + 1], ids)
+        thick = max(1, int(round(max(crop.shape) / 22)))  # thin pen at camera distance: thicken like MNIST
+        if thick > 1:
+            from numpy.lib.stride_tricks import sliding_window_view
+            p = np.pad(crop, thick // 2 + 1)
+            crop = sliding_window_view(p, (thick, thick)).max(axis=(2, 3))[:crop.shape[0] + 1, :crop.shape[1] + 1]
+        imgs.append(_mnist(crop))
+    probs = classify(np.stack(imgs))
+    digits = [{"digit": int(p.argmax()), "p": float(p.max()), "probs": p.round(4).tolist()} for p in probs]
+    text = "".join(str(d["digit"]) for d in digits)
+    return {"text": text, "value": int(text), "confidence": float(np.prod([d["p"] for d in digits])), "digits": digits}

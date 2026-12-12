@@ -29,6 +29,8 @@ router = APIRouter()
 AUTH_TIMEOUT = 10
 IDLE_TIMEOUT = 90
 MAX_FRAME = 300_000
+NOTEBOOK_WAIT_S = 3.5   # "Hold your notebook up..." then one picture
+SHOW_WAIT_S = 3.0       # "Show me! Hold it up..." then one picture
 
 
 async def _authenticate(ws, device_id):
@@ -161,7 +163,6 @@ async def lesson_ended(device_id):
 
 async def _reactor(robot_id, event, data):
     from . import websocket as wsmod
-    from ..conversation import phrases
     if event == "status":
         cam = data or {}
         msg = {"type": "vision_state", "mode": cam.get("mode"), "state": (cam.get("state") or {}).get("state"),
@@ -175,17 +176,16 @@ async def _reactor(robot_id, event, data):
         conn = wsmod.hub.teaching_session(robot_id)
         if not conn:
             return
-        lang = getattr(conn, "language", "en") or "en"
-        name = ""
-        if conn.student_id:
-            from ..models import Student
-            with session_scope() as db:
-                st = db.get(Student, conn.student_id)
-                name = st.display_name if st else ""
-        text = phrases.pick(lang, data["key"], name=name or "friend")
-        await wsmod.deliver(conn, [{"type": "teacher_response", "session_id": conn.session_id, "text": text,
-                                    "emotion": "happy", "engine": "camera", "sources": [],
-                                    "reason": data["key"]}], lang)
+        await _say(conn, data["key"], **{k: v for k, v in data.items() if k != "key"})
+    elif event in ("answer", "child"):  # held-up fingers / a thumbs up, thumbs down or wave
+        conn = wsmod.hub.teaching_session(robot_id)
+        if not conn:
+            return
+        if event == "answer":
+            await _as_answer(conn, data["text"], data.get("input", "fingers"))
+        else:
+            await wsmod._stop_speaking(conn)
+            await wsmod._student_said(conn, data["text"], data.get("input", "gesture"), conn.language)
 
 
 manager.set_reactor(_reactor)
@@ -233,3 +233,178 @@ def vision_diagnostics(user: User = Depends(current_user)):
     cl = vclient.get()
     return {"worker": cl.info() | {"health": cl.health()},
             "cameras": [cam.report() for cam in manager.cameras.values()]}
+
+
+# ---- fingers, gestures, games, the notebook, show and tell (vision/interact.py) ---------------------------------
+def _small(v):
+    try:
+        f = float(str(v).strip())
+    except (TypeError, ValueError):
+        return False
+    return f.is_integer() and 1 <= f <= 10
+
+
+def _lesson_context(session_id):
+    import time
+    from ..conversation.orchestrator import OFFER_TTL
+    from ..models import TeachingSession
+    with session_scope() as db:
+        s = db.get(TeachingSession, session_id)
+        state = dict(s.state) if s and isinstance(s.state, dict) else {}
+    offer = (state.get("conv") or {}).get("offer")
+    ctx = {"ask": bool(offer and (offer.get("kind") == "continue" or time.time() - float(offer.get("at") or 0) <= OFFER_TTL)),
+           "after": bool(state.get("after")), "numeric": False, "awaiting": False, "qkey": None}
+    if state.get("mode") == "lesson" and state.get("phase") == "awaiting_answer":
+        qs, i = state.get("questions") or [], int(state.get("q_index") or 0)
+        q = qs[i] if i < len(qs) else {}
+        ctx.update(awaiting=True, qkey=f"q{i}", numeric=_small(q.get("expected_answer")))
+    elif state.get("mode") == "lesson" and state.get("phase") == "teaching" and state.get("steps"):
+        i = int(state.get("step") or 0)
+        chk = (state["steps"][i] if i < len(state["steps"]) else {}).get("check") or {}
+        if chk.get("kind") == "ready":
+            ctx["ask"] = True  # "Are you ready?": a thumbs up is a yes
+        elif chk:
+            ctx.update(awaiting=True, qkey=f"s{i}", numeric=chk.get("kind") == "sum" and _small(chk.get("answer")))
+    return ctx
+
+
+async def _context(robot_id):
+    """What the lesson is waiting for: a small number (fingers), a yes or no (thumbs), the done screen (a wave)."""
+    from . import websocket as wsmod
+    conn = wsmod.hub.teaching_session(robot_id)
+    if not conn:
+        return {}
+    b = conn.board
+    if b and b.problem and not b.problem.solved:
+        walk = b.problem.walk or {}
+        return {"awaiting": True, "qkey": f"{b.problem.id}:{walk.get('i', -1)}", "numeric": _small(b.problem.expected),
+                "ask": b.problem.pending_confirm is not None, "after": False}
+    return await asyncio.to_thread(_lesson_context, conn.session_id)
+
+
+manager.set_context(_context)
+
+
+async def _say(conn, key, **kw):
+    """One camera reply, in the child's language: their name, the colour or shape in their words, and what comes
+    next ("then": (key, kw)) in the same breath."""
+    from . import websocket as wsmod
+    from ..conversation import phrases
+    lang = getattr(conn, "language", "en") or "en"
+    name = ""
+    if conn.student_id:
+        from ..models import Student
+        with session_scope() as db:
+            st = db.get(Student, conn.student_id)
+            name = st.display_name if st else ""
+
+    def one(k, a):
+        a = dict(a)
+        if isinstance(a.get("target"), str):
+            a["target"] = phrases.name_of(lang, a["target"])
+        a.pop("then", None)
+        if isinstance(a.get("thing"), str) and lang.startswith("en"):
+            a["thing"] = ("an " if a["thing"][:1].lower() in "aeiou" else "a ") + a["thing"]
+        return phrases.pick(lang, k, name=name or "friend", **a)
+
+    text = one(key, kw)
+    if kw.get("then"):
+        text += " " + one(*kw["then"])
+    await wsmod.deliver(conn, [{"type": "teacher_response", "session_id": conn.session_id, "text": text,
+                                "emotion": "happy", "engine": "camera", "sources": [], "reason": key}], lang)
+
+
+async def _as_answer(conn, text, input_kind):
+    """Fingers or a notebook page: the same as typing the answer in the answer field."""
+    from . import websocket as wsmod
+    lang = getattr(conn, "language", "en") or "en"
+    await wsmod._stop_speaking(conn)
+    if await wsmod._board_text(conn, text, input_kind, lang):
+        return
+    out = await asyncio.to_thread(wsmod._run_teacher, conn.session_id, "student_message", text, lang, {"input": input_kind})
+    await wsmod._board_from_teacher(conn, out)
+    await wsmod.deliver(conn, out, lang)
+
+
+def _read_page(jpeg):
+    import io
+    import numpy as np
+    from PIL import Image
+    from ..board import handwriting
+    with Image.open(io.BytesIO(jpeg)) as im:
+        rgb = np.asarray(im.convert("RGB"))
+    return handwriting.read_image(rgb)
+
+
+def _lesson_line(session_id, word):
+    """A sentence of today's lesson that names the thing the child showed, if there is one."""
+    import re
+    from ..models import TeachingSession
+    with session_scope() as db:
+        s = db.get(TeachingSession, session_id)
+        state = dict(s.state) if s and isinstance(s.state, dict) else {}
+    rx = re.compile(rf"\b{re.escape(word)}(e?s)?\b", re.I)
+    for st in state.get("steps") or []:
+        for line in re.split(r"(?<=[.!?])\s+", str(st.get("say") or "")):
+            if rx.search(line) and len(line) <= 180:
+                return line.strip()
+    return None
+
+
+async def camera_action(conn, action):
+    """The child asked for a camera game, to check the notebook, or "what is this?" (orchestrator: _do camera).
+    The photo for the notebook and show and tell is read in memory and dropped: never stored, never logged."""
+    from ..vision import interact
+    robot_id = conn.device_id
+    what = action.get("what")
+    try:
+        if not manager.can_see(robot_id):
+            await _say(conn, "camera_needed")
+            return
+        if what == "camera_game":
+            for kind, key, kw in await manager.start_game(robot_id, action.get("kind") or "colour") or []:
+                await _say(conn, key, **kw)
+            return
+        if what == "notebook":
+            await _say(conn, "notebook_hold")
+            await asyncio.sleep(NOTEBOOK_WAIT_S)
+            jpeg = await manager.snapshot(robot_id, wide=True)
+            reading = await asyncio.to_thread(_read_page, jpeg) if jpeg else None
+            jpeg = None
+            if not reading or reading.get("text") is None or reading.get("confidence", 0) < 0.5:
+                await _say(conn, "notebook_unsure")
+                return
+            ctx = await _context(robot_id)
+            if ctx.get("awaiting"):
+                await _as_answer(conn, reading["text"], "notebook")
+            else:
+                await _say(conn, "notebook_saw", answer=reading["text"])
+            return
+        if what == "show_tell":
+            await _say(conn, "show_hold")
+            await asyncio.sleep(SHOW_WAIT_S)
+            jpeg = await manager.snapshot(robot_id)
+            found = await asyncio.to_thread(vclient.get().objects, jpeg) if jpeg else None
+            jpeg = None
+            name, sure = interact.pick_object(found)
+            if not name:
+                await _say(conn, "show_unsure")
+                return
+            line = await asyncio.to_thread(_lesson_line, conn.session_id, name) if conn.session_id else None
+            await _say(conn, "show_is" if sure else "show_maybe", thing=name,
+                       **({"then": ("show_link", {"line": line})} if line else {}))
+    except Exception:  # noqa: BLE001 - the camera must never stop a lesson
+        log.exception("camera action %s", what)
+
+
+async def game_words(conn, text):
+    """During a camera game: "stop" ends it. Returns True when the words were for the game."""
+    from ..board import math_practice
+    from ..conversation import intents
+    if not (manager.cameras.get(conn.device_id) and manager.cameras[conn.device_id].interact.game):
+        return False
+    if math_practice.wants_stop(text) or intents.BYE.search(text or "") or intents.NO.search(text or ""):
+        manager.stop_game(conn.device_id)
+        await _say(conn, "game_stop")
+        return True
+    return False

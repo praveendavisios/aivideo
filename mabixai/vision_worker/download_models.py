@@ -1,4 +1,4 @@
-"""Download the two MediaPipe models (Apache-2.0, Google) the vision worker uses.
+"""Download the MediaPipe models (Apache-2.0, Google) the vision worker uses.
 
   python -m mabixai.vision_worker.download_models        -> ~/.cache/mabcat/vision (or MABCAT_VISION_MODELS)
 """
@@ -12,6 +12,9 @@ BASE = "https://storage.googleapis.com/mediapipe-models"
 FILES = {
     "face_landmarker.task": f"{BASE}/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
     "hand_landmarker.task": f"{BASE}/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task",
+    # show and tell: everyday things (COCO) and a wider list (ImageNet)
+    "efficientdet_lite0.tflite": f"{BASE}/object_detector/efficientdet_lite0/float16/latest/efficientdet_lite0.tflite",
+    "efficientnet_lite0.tflite": f"{BASE}/image_classifier/efficientnet_lite0/float32/latest/efficientnet_lite0.tflite",
 }
 
 

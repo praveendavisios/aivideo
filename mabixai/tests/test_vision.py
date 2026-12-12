@@ -171,7 +171,7 @@ def test_no_consent_no_looking_and_mode_follows_consent(client, home, camera):
         consent(client, home, camera=True)
         with client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
             open_session(ws, home)
-            assert mode(cam, "presence")["fps"] == 1
+            assert mode(cam, "presence")["fps"] == 3
             push(cam, 3)
             assert wait(lambda: fake.calls == ["presence"])
             end(ws)
@@ -205,6 +205,7 @@ def said_for(ws, reason, all_msgs=False, limit=20):
 # ---------------------------------------------------------------- away and back
 def test_away_then_welcome_back(client, home, camera, monkeypatch):
     monkeypatch.setattr(vstate, "AWAY_S", 0.3)
+    monkeypatch.setattr(manager, "STATE_EVERY_S", 0.0)  # every picture read (the test sends them fast)
     fake = FakeVision({"faces": 0})
     vclient.set_client(fake)
     consent(client, home, camera=True, affect=True)
@@ -355,3 +356,164 @@ def test_browser_webcam_for_own_robot_only(client, home):
     with client.websocket_connect(f"/ws/mabcat/camera/{ROBOT}") as ws:
         ws.send_text(json.dumps({"type": "auth", "user_token": other}))
         assert json.loads(ws.receive_text())["code"] == "auth_failed"
+
+
+# ---------------------------------------------------------------- fingers, notebook, show and tell, games, light
+def hand_labels(n, wrist=(0.5, 0.5)):
+    return {"faces": 1, "face_box": [0.4, 0.3, 0.6, 0.6], "hands": 1, "hands_up": False, "fingers": n,
+            "gesture": None, "hand_shapes": [{"fingers": n, "gesture": None, "wrist": list(wrist)}]}
+
+
+def keep_pushing(cam, stop, seed=100, every=0.25):
+    def go():
+        i = 0
+        while not stop.is_set():
+            try:
+                push(cam, seed + i)
+            except Exception:  # noqa: BLE001 - the socket closed at the end of the test
+                return
+            i += 1
+            time.sleep(every)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    return t
+
+
+def test_fingers_held_up_answer_the_board_problem(client, home, camera):
+    fake = FakeVision({"faces": 1, "face_box": [0.4, 0.3, 0.6, 0.6]})
+    vclient.set_client(fake)
+    consent(client, home, camera=True)
+    stop = threading.Event()
+    with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
+            client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        cam_connect(cam, camera)
+        open_session(ws, home)
+        assert mode(cam, "presence")["fps"] == 3
+        send(ws, type="student_message", text="What is 3 + 4?")
+        recv_until(ws, {"board_show"})
+        fake.labels = hand_labels(7)  # seven fingers held up, still
+        keep_pushing(cam, stop)
+        try:
+            res = recv_until(ws, {"board_result"})[0][-1]
+        finally:
+            stop.set()
+        assert res["status"] == "correct" and res["read"] == "7"
+        end(ws)
+    consent(client, home, camera=False)
+
+
+def _page_jpeg(n):
+    import io
+    from PIL import Image
+    from mabixai.tests.test_camera_interact import page
+    buf = io.BytesIO()
+    Image.fromarray(page(n, seed=n)).save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def test_check_my_notebook_reads_the_page_as_the_answer(client, home, camera, monkeypatch):
+    from mabixai.backend.api import camera as camera_api
+    monkeypatch.setattr(camera_api, "NOTEBOOK_WAIT_S", 0.0)
+    shots = []
+
+    async def one_picture(robot_id, timeout=4.0, wide=False):
+        shots.append(wide)
+        return _page_jpeg(12)
+    monkeypatch.setattr(manager, "snapshot", one_picture)
+    vclient.set_client(FakeVision({"faces": 1, "face_box": [0.4, 0.3, 0.6, 0.6]}))
+    consent(client, home, camera=True)
+    with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
+            client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        cam_connect(cam, camera)
+        open_session(ws, home)
+        mode(cam, "presence")
+        send(ws, type="student_message", text="What is 7 + 5?")
+        recv_until(ws, {"board_show"})
+        send(ws, type="student_message", text="check my notebook")
+        said_for(ws, "notebook_hold")
+        res = recv_until(ws, {"board_result"})[0][-1]
+        assert res["status"] == "correct" and res["read"] == "12" and shots == [True]
+        end(ws)
+    consent(client, home, camera=False)
+
+
+def test_notebook_and_games_need_the_camera(client, home):
+    consent(client, home, camera=False)
+    with client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        open_session(ws, home)
+        send(ws, type="student_message", text="check my notebook")
+        from mabixai.backend.conversation import phrases
+        assert phrases.P["en"]["camera_needed"] in [g.get("text") for g in until_said(ws)]
+        end(ws)
+
+
+def test_show_and_tell_names_the_thing(client, home, camera, monkeypatch):
+    from mabixai.backend.api import camera as camera_api
+    monkeypatch.setattr(camera_api, "SHOW_WAIT_S", 0.0)
+
+    async def one_picture(robot_id, timeout=4.0, wide=False):
+        return jpeg("ok", 7)
+    monkeypatch.setattr(manager, "snapshot", one_picture)
+    fake = FakeVision({"faces": 1, "face_box": [0.4, 0.3, 0.6, 0.6]})
+    fake.objects = lambda data: [{"name": "Band Aid", "score": 0.95, "source": "classifier"},
+                                 {"name": "Granny Smith", "score": 0.81, "source": "classifier"}]
+    vclient.set_client(fake)
+    consent(client, home, camera=True)
+    with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
+            client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        cam_connect(cam, camera)
+        open_session(ws, home)
+        mode(cam, "presence")
+        send(ws, type="student_message", text="what is this?")
+        said_for(ws, "show_hold")
+        assert said_for(ws, "show_is")["text"] == "That is an apple!"
+        end(ws)
+    consent(client, home, camera=False)
+
+
+def test_colour_game_by_voice_then_found_and_stopped(client, home, camera, monkeypatch):
+    from mabixai.backend.vision import interact
+    monkeypatch.setattr(interact, "GAME_GRACE_S", 0.0)
+    fake = FakeVision({"faces": 1, "face_box": [0.4, 0.3, 0.6, 0.6]})
+    vclient.set_client(fake)
+    consent(client, home, camera=True)
+    stop = threading.Event()
+    with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
+            client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        cam_connect(cam, camera)
+        open_session(ws, home)
+        mode(cam, "presence")
+        send(ws, type="student_message", text="let's play a colour game")
+        said_for(ws, "game_colour_start")
+        target = manager.get(ROBOT).interact.game["targets"][0]
+        fake.labels = {"faces": 1, "colours": {target: 0.4}}
+        keep_pushing(cam, stop)
+        try:
+            yes = said_for(ws, "game_colour_yes")
+        finally:
+            stop.set()
+        assert target in yes["text"] and "presence+game" in fake.calls
+        send(ws, type="student_message", text="stop")
+        said_for(ws, "game_stop")
+        assert manager.get(ROBOT).interact.game is None
+        end(ws)
+    consent(client, home, camera=False)
+
+
+def test_too_dark_asks_for_the_light(client, home, camera, monkeypatch):
+    from mabixai.backend.vision import health as vhealth
+    monkeypatch.setattr(vhealth, "LIGHT_S", 0.3)
+    vclient.set_client(FakeVision())
+    consent(client, home, camera=True)
+    with client.websocket_connect("/ws/mabcat/camera/cam-conv") as cam, \
+            client.websocket_connect(f"/ws/mabcat/{ROBOT}") as ws:
+        cam_connect(cam, camera)
+        open_session(ws, home)
+        mode(cam, "presence")
+        for i in range(8):
+            cam.send_bytes(protocol.pack(protocol.KIND_IMAGE, 1, 300 + i, jpeg("dark", i)))
+            time.sleep(0.2)
+        from mabixai.backend.conversation import phrases
+        assert said_for(ws, "too_dark")["text"] == phrases.P["en"]["too_dark"]
+        end(ws)
+    consent(client, home, camera=False)

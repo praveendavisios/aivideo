@@ -20,7 +20,7 @@ Decisions are rules (intents.py). The lesson itself - which lesson, which step, 
 only ever changes through TeacherEngine methods; no language model output changes it.
 
 Messages whose type starts with "_" are instructions for websocket.py (not sent to the client):
-    {"type": "_do", "action": "math_practice" | "end_session"}
+    {"type": "_do", "action": "math_practice" | "end_session" | "camera" (what: camera_game | notebook | show_tell)}
 """
 import datetime as dt
 import logging
@@ -480,6 +480,27 @@ class ConversationOrchestrator:
         self.say(line, "empathetic", small_talk=True)
         self.e.out.append(expression("listening"))
         return self._done()
+
+    # ---------------------------------------------------------------- the camera (with the parent's consent)
+    def _camera(self, text, language, meta, ctx, name, **do):
+        """Games, the notebook and show and tell need the camera: the socket does them (api/camera.py)."""
+        self._log_student(text, language, meta, name)
+        if (ctx or {}).get("camera"):
+            self._do("camera", what=name, **do)
+        else:
+            self.say(self._p("camera_needed"), "happy")
+        return self._done()
+
+    def _i_camera_game(self, text, language, meta, it, ctx):
+        return self._camera(text, language, meta, ctx, "camera_game", kind=it.get("kind"))
+
+    def _i_notebook(self, text, language, meta, it, ctx):
+        return self._camera(text, language, meta, ctx, "notebook")
+
+    def _i_show_tell(self, text, language, meta, it, ctx):
+        if not (ctx or {}).get("camera"):
+            return self._pass(text, language, meta)  # without the camera "what is this?" is just a question
+        return self._camera(text, language, meta, ctx, "show_tell")
 
     def _i_play_game(self, text, language, meta, it, ctx):
         self._log_student(text, language, meta, "play_game")
